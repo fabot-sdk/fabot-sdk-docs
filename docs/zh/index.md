@@ -2,7 +2,7 @@
 title: Fabot SDK 文档
 status: draft
 owner: fabot-core
-updated: 2026-11-20
+updated: 2026-11-23
 ---
 
 # Fabot SDK 文档
@@ -79,6 +79,19 @@ Idle Normal
 |------|------|----------|
 | [参考总览](./reference/python/index.md) | Robot 入口、诊断码、文本目录、通用类型、各能力模块，以及技能与平台服务的接口参考 | 应用开发 |
 | [更新日志](./changelog.md) | 各版本新增、变更、修复与兼容性说明 | 升级前查阅 |
+
+## 用 AI 读这份文档
+
+本站为 AI / LLM 提供机器可读的导出，把下面任意一行加进你的工具（ChatGPT、Claude、Cursor 等）即可：
+
+- **索引**：`https://fabot-sdk.github.io/fabot-sdk-docs/llms.txt` —— 全部 79 页的分组索引与一句话描述，适合先给 AI 看这一份
+- **全文**：`https://fabot-sdk.github.io/fabot-sdk-docs/llms-full.txt` —— 全站页面合并为单个 Markdown 文件，适合 AI 工具不支持按页抓取时一次喂入
+
+顶栏「下载」下拉也能直接下载这两个文件（以及任意页面的 Markdown）。当前页面想单独喂给 AI 时，直接把浏览器地址栏的 `.html` 换成 `.md` 即可。
+
+:::note
+典型用法：在支持站点的 AI 工具里添加 `https://fabot-sdk.github.io/fabot-sdk-docs/`（若支持则填 llms.txt 地址），然后直接问「怎么控制机械臂的关节速度」「fabot 报错 0x13010003 怎么排查」这类问题。
+:::
 
 ## 版本配套
 

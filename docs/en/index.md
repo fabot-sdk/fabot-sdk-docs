@@ -2,7 +2,7 @@
 title: Fabot SDK Documentation
 status: draft
 owner: fabot-core
-updated: 2026-11-20
+updated: 2026-11-23
 ---
 
 # Fabot SDK Documentation
@@ -79,6 +79,19 @@ The docs are organized into three chapters: **Getting Started** gets you running
 |------|---------|----------|
 | [Reference Overview](./reference/python/index.md) | Python API reference for the robot entry, diagnostic codes, every capability module, plus skills and platform services | Application developers |
 | [Changelog](./changelog.md) | What changed in each release, with compatibility notes | Read before upgrading |
+
+## Reading this documentation with AI
+
+This site ships machine-readable exports for AI / LLM tools — add either line below to your tool (ChatGPT, Claude, Cursor, …):
+
+- **Index**: `https://fabot-sdk.github.io/fabot-sdk-docs/llms.txt` — a grouped index of all 79 pages with a one-line description each; give this one to the AI first
+- **Full text**: `https://fabot-sdk.github.io/fabot-sdk-docs/llms-full.txt` — every page merged into one Markdown file, for tools that cannot fetch pages one by one
+
+The Download menu in the top bar also serves both files (plus the Markdown of any page). To feed just the current page to an AI, change `.html` in the address bar to `.md`.
+
+:::note
+Typical use: add `https://fabot-sdk.github.io/fabot-sdk-docs/` as a site in your AI tool (use the llms.txt URL if it asks for one), then ask things like "how do I set a joint velocity limit" or "what does error 0x13010003 mean".
+:::
 
 ## Version compatibility
 
