@@ -1,6 +1,7 @@
 ---
 title: Lift
 status: draft
+description: "Reference for the lift capability: read height / enable, speed and acceleration limits, absolute and relative height moves, homing, and setting the current position as zero. Slot robot.lift; heights are metres; write commands share the lift resource (queue policy). status() reports height, velocity, enable, homing and motion state."
 owner: fabot-core
 updated: 2026-11-19
 ---

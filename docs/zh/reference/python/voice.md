@@ -1,6 +1,7 @@
 ---
 title: 语音 Voice
 status: draft
+description: 语音硬件能力参考：状态与音量、唤醒词、麦克风采集会话与扬声器播放会话，都是流式接口。槽位 robot.voice；采集用 listen + capture() 通道，播放用 play_audio / begin_playback + write_audio + playback() 通道。语义能力（转写、意图识别、语义播报）在技能 robot.skills.voice_aiui，不在本模块。
 owner: fabot-core
 updated: 2026-11-16
 ---

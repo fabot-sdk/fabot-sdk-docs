@@ -1,6 +1,7 @@
 ---
 title: Hand
 status: draft
+description: "Reference for the dexterous-hand capability: per-joint opening, velocity / force limits, five-finger tactile arrays and long-running joint / opening motion. Slots robot.left_hand / robot.right_hand share one API as independent instances; motion Operations share the hand resource (queue policy). Opening and joint angles are ordered like the hand controller joints; move_opening interpolates between the open and closed configuration."
 owner: fabot-core
 updated: 2026-11-19
 ---

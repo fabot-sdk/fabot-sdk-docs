@@ -1,6 +1,7 @@
 ---
 title: 自检（Self-check）
 status: draft
+description: 自检把「这个槽位现在到底能不能用」变成一次可主动触发的诊断：向平台发 fabot.runtime.self_check，由适配器跑一遍自己的检查项，返回结构化报告。两级入口：robot.<slot>.self_check() 单槽位、robot.self_check() 按规格顺序逐个自检；技能与服务没有槽位 Proxy，不参与自检。
 owner: fabot-core
 updated: 2026-11-17
 ---

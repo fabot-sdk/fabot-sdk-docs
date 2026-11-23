@@ -1,6 +1,7 @@
 ---
 title: Power
 status: draft
+description: "Reference for the power capability: battery level, voltage, current, temperature and charging state. Slots robot.power_1 / robot.power_2 share one API as independent instances. The module has no Command / Operation and no data channel, only a status bag and the shared queries; the id property gives the rail index."
 owner: fabot-core
 updated: 2026-11-16
 ---

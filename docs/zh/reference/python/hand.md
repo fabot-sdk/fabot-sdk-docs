@@ -1,6 +1,7 @@
 ---
 title: 灵巧手 Hand
 status: draft
+description: 灵巧手能力参考：逐关节开合度、速度 / 力上限、五指触觉阵列与关节 / 开合度长时运动。槽位 robot.left_hand / robot.right_hand，左右手同一套 API、各自独立；运动 Operation 共用资源 hand（queue 策略）。开合度与关节角按手控制器 joints 顺序排列，move_opening 逐关节线性插值到开 / 闭配置。
 owner: fabot-core
 updated: 2026-11-19
 ---

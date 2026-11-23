@@ -1,13 +1,14 @@
 ---
 title: IO 示例
 status: draft
+description: IO 示例：先用 chips() 列出这台机器的 GPIO 芯片与线，再按「占用 → 读写 → 释放」完整走一遍——acquire 一条线、写电平、读回确认、release 释放。接口见 IO（GPIO 线与芯片）。
 owner: fabot-core
 updated: 2026-11-17
 ---
 
 # IO 示例
 
-占用一条 GPIO 线、写电平、再读回确认。接口见 [IO](../../reference/python/io.md)。
+占用一条 GPIO 线、写电平、再读回确认。接口见 [IO（GPIO 线与芯片）](../../reference/python/io.md)。
 
 一条线由芯片与片内线号共同确定，先看这台机器上有什么：
 

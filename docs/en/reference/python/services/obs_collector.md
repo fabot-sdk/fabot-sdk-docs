@@ -1,6 +1,7 @@
 ---
 title: Observability Collector ObsCollector
 status: draft
+description: "Reference for the observability collector service: log / metric / event persistence plus the flight recorder; its config governs quotas, per-kind capacity and retention, and the pre/post freeze windows. Entry robot.services.obs_collector. The process reads config only at startup: after set_config(), stop() then start() to apply; use robot.obs.store() for disk usage and the frozen-file list."
 owner: fabot-core
 updated: 2026-11-17
 ---

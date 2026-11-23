@@ -1,6 +1,7 @@
 ---
 title: 参考总览
 status: draft
+description: Python API 参考总览：全部公开接口分三类入口——能力 Capability（16 个模块 / 24 个槽位，经 robot.<slot> 访问）、技能 Skill（2 个，经 robot.skills.<name>）、平台服务 Service（2 个 + 1 个运行环境，经 robot.services.<name> / robot.environments.ros2）；外加不占槽位的整机入口 Robot 与两个纯客户端工具 Catalogs、坐标系 API。
 owner: fabot-core
 updated: 2026-11-17
 ---

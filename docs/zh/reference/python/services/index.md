@@ -1,6 +1,7 @@
 ---
 title: 平台服务概览
 status: draft
+description: 平台服务参考区总览：入口 robot.services / robot.environments。服务是机器人上的常驻进程，SDK 只暴露有限的平台操作（启停、状态查询与配置读写）；对客户端公开接口的服务有 ros2 与 obs_collector，environments 是运行环境配置（不是进程）。
 owner: fabot-core
 updated: 2026-11-17
 ---

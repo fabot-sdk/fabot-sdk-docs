@@ -1,6 +1,7 @@
 ---
 title: Motion
 status: draft
+description: "Reference for the whole-body motion capability: motion regime (MotionMode: HOLD / OCS2 / MOVEJ), whole-body joint / pose goals, homing and presets, plus whole-body control state and center-of-mass margin. Slot robot.motion; motion Operations share the motion_controller resource (queue policy, 60-second default budget). set_mode(COMPLIANCE) is rejected: the current stack has no reachable compliance state."
 owner: fabot-core
 updated: 2026-11-19
 ---

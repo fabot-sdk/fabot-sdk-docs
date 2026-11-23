@@ -1,6 +1,7 @@
 ---
 title: IO example
 status: draft
+description: "IO example: list this machine's GPIO chips and lines with chips(), then run the full acquire → read/write → release loop — acquire a line, write a level, read it back, release it. The API is in IO (GPIO Lines and Chips)."
 owner: fabot-core
 updated: 2026-11-17
 ---

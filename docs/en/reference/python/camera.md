@@ -1,6 +1,7 @@
 ---
 title: Camera
 status: draft
+description: "Reference for the camera capability: color, depth, registered depth, infrared, confidence, point cloud and IMU streams, plus calibration, imaging control and software trigger. Five slots (head_camera / chest_camera / waist_camera / left_wrist_camera / right_wrist_camera) share one API as independent instances; cameras start streaming automatically once active. Spatial registration uses registration_mode, temporal pairing uses enable_stream_sync — different axes."
 owner: fabot-core
 updated: 2026-11-16
 ---

@@ -12,7 +12,7 @@ Capability slots expose two kinds of calls:
 - **Command**: synchronous request/response; one blocking call returns a result or raises.
 - **Operation**: a long-running, cancelable task; returns a handle immediately and reports progress via polling or events.
 
-Each capability page in the [API reference](../../reference/python/index.md) labels the kind, and the signature blocks are authoritative for names and defaults.
+Each capability page in the [API reference overview](../../reference/python/index.md) labels the kind, and the signature blocks are authoritative for names and defaults.
 
 ## Command
 

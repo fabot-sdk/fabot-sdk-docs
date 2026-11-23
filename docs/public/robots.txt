@@ -1,0 +1,9 @@
+User-agent: *
+Allow: /
+
+# 供 LLM / agent 与爬虫发现的文档索引与全文快照
+# （英文版在 /en/llms.txt 与 /en/llms-full.txt）
+Sitemap: https://fabot-sdk.github.io/fabot-sdk-docs/llms.txt
+Sitemap: https://fabot-sdk.github.io/fabot-sdk-docs/llms-full.txt
+Sitemap: https://fabot-sdk.github.io/fabot-sdk-docs/en/llms.txt
+Sitemap: https://fabot-sdk.github.io/fabot-sdk-docs/en/llms-full.txt

@@ -1,6 +1,7 @@
 ---
 title: 灯效 Light
 status: draft
+description: 灯效能力参考：切换灯带模式、颜色、亮度与动画周期，最后一次写入生效。槽位 robot.light；写命令与 get_status 的返回类型同为 LightStatusApplied（outcome + status）。OFF 与 RAINBOW 忽略颜色；UNKNOWN 不是合法命令值。
 owner: fabot-core
 updated: 2026-11-16
 ---

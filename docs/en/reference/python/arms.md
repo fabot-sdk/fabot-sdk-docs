@@ -1,6 +1,7 @@
 ---
 title: Arms
 status: draft
+description: "Reference for the dual-arm capability: coupled motion, impedance drag, relative poses and synchronized trajectories, with left and right data paired in one call. Slot robot.arms; motion Operations share the arms resource (queue policy). ArmsMode.COUPLED holds the relative end-effector pose captured at coupling time; ImpedanceMode supports guided drag teaching."
 owner: fabot-core
 updated: 2026-11-19
 ---

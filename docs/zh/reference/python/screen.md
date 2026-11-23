@@ -1,6 +1,7 @@
 ---
 title: 面屏 Screen
 status: draft
+description: 面屏能力参考：叠加文本、图片、视频与播放停止，并可同步显示的电量百分比。槽位 robot.screen；除 get_status 外的写命令共用资源 display（queue 策略）。status() 给出当前内容类型（Activity：idle / image / video）。
 owner: fabot-core
 updated: 2026-11-16
 ---

@@ -1,6 +1,7 @@
 ---
 title: 底盘 Chassis
 status: draft
+description: 底盘能力参考：速度伺服、地图系绝对 / 相对位姿导航、站点导航，以及驻停、锁止、暂停等状态控制。槽位 robot.chassis；导航 Operation 共用资源 chassis（queue 策略，默认时限 180 秒）。ChassisMode.MANUAL 允许 servo_twist 与车体相对移动，AUTONOMOUS 允许地图导航；NavigationMode 只影响导航规划方式。
 owner: fabot-core
 updated: 2026-11-19
 ---

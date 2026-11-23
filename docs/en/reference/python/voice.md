@@ -1,6 +1,7 @@
 ---
 title: Voice
 status: draft
+description: "Reference for the voice hardware capability: status and volume, wake word, microphone capture and speaker playback, all stream-oriented. Slot robot.voice; capture uses listen plus the capture() channel, playback uses play_audio / begin_playback with write_audio and the playback() channel. Semantic features (transcripts, intents, synthesis) live in the robot.skills.voice_aiui skill, not this module."
 owner: fabot-core
 updated: 2026-11-16
 ---

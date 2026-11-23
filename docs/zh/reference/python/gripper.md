@@ -1,6 +1,7 @@
 ---
 title: 夹爪 Gripper
 status: draft
+description: 夹爪能力参考：归一化开合度（[0, 1]，0 全闭 1 全开）、速度与力上限、伺服与长时开合运动。槽位 robot.left_gripper / robot.right_gripper，左右夹爪同一套 API、各自独立。opening 与 joint[0] 在当前执行器上恒等映射。
 owner: fabot-core
 updated: 2026-11-19
 ---

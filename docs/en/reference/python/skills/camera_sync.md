@@ -1,6 +1,7 @@
 ---
 title: Multi-camera Sync CameraSync
 status: draft
+description: "Reference for the camera-sync skill: groups same-kind streams from several camera slots by timestamp into SyncedFrameSet, a same-instant multi-camera frame bundle. Entry robot.skills.camera_sync; confirm groups with get_sync_groups(), then capture once with capture_synced() or subscribe to synced_frames(). No Operation here — capture_synced is a short Command."
 owner: fabot-core
 updated: 2026-11-17
 ---

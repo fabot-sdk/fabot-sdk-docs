@@ -1,6 +1,7 @@
 ---
 title: IO（GPIO 线与芯片）
 status: draft
+description: GPIO 能力参考：占用（acquire）、释放（release）GPIO 线并读写电平（bool）。槽位 robot.io。一条线由芯片 chip（优先按内核标签匹配，如 tegra264-gpio，标签为空时按 gpiochipN）与片内线号 line（从 0 起）共同寻址；不确定接线时先用 chips() 列出芯片、每根线的名字与占用者。UNKNOWN 不是合法命令值。
 owner: fabot-core
 updated: 2026-11-17
 ---

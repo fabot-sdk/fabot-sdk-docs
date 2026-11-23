@@ -1,6 +1,7 @@
 ---
 title: 双臂 Arms
 status: draft
+description: 双臂能力参考：耦合模式、导纳拖拽、双臂相对位姿与同步轨迹，左右臂数据在同一次调用里成对给出。槽位 robot.arms；运动 Operation 共用资源 arms（queue 策略）。ArmsMode.COUPLED 保持开启耦合时刻的相对末端位姿，ImpedanceMode 用于导纳拖拽示教。
 owner: fabot-core
 updated: 2026-11-19
 ---

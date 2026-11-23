@@ -1,6 +1,7 @@
 ---
 title: 多相机同步 CameraSync
 status: draft
+description: 多相机同步技能参考：把多个相机槽位的同类流按时间戳配成一组，产出「同一时刻的多相机帧集合」SyncedFrameSet。入口 robot.skills.camera_sync；先用 get_sync_groups() 确认分组，再用 capture_synced() 单次抓取或订阅 synced_frames() 持续取帧集。本技能没有 Operation，capture_synced 是短 Command。
 owner: fabot-core
 updated: 2026-11-17
 ---

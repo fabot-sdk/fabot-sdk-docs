@@ -1,6 +1,7 @@
 ---
 title: Body
 status: draft
+description: "Reference for the body (waist) capability: 4-DoF joint goals, the degenerate planar waist pose, waist velocity servo and the body constraint mode under whole-body control. Slot robot.body; motion Operations share the body resource (queue policy, 60-second default budget). WaistPose describes the waist with x (forward) / z (lift) / phi (pitch)."
 owner: fabot-core
 updated: 2026-11-19
 ---

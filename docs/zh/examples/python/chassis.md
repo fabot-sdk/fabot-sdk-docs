@@ -7,7 +7,7 @@ updated: 2026-11-17
 
 # 底盘示例
 
-执行底盘导航任务并跟踪进度。长时任务模型见 [命令与长时操作](../../usage/basics/commands-operations.md)，接口见 [底盘](../../reference/python/chassis.md)。
+执行底盘导航任务并跟踪进度。长时任务模型见 [命令与长时操作](../../usage/basics/commands-operations.md)，接口见 [底盘 Chassis](../../reference/python/chassis.md)。
 
 ## 导航到站点
 

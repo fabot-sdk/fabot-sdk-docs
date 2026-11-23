@@ -71,9 +71,11 @@ npm run serve     # 构建 + 预览一步到位（要验证下载用这个）
 
 - 本页 Markdown：当前页面的 `.md`，随当前路由变化。
 - 全站 Markdown：`llms-full.txt`，全站内容合并为单个文件（英文为 `en/llms-full.txt`）。
-- 全站索引：`llms.txt`，按导航与侧栏顺序列出页面（英文为 `en/llms.txt`）。
+- 全站索引：`llms.txt`，按站点信息架构分组列出全部页面与一段摘要（英文为 `en/llms.txt`）。
 
-这些文件由 `rspress.config.ts` 中的 `llms: true` 生成，下拉入口在 `theme/DownloadMenu.tsx`，样式在 `theme/download-menu.css`。下拉项的文案 key 在 `i18n.json`（`downloadRelease` / `downloadPage` / `downloadFull` / `downloadIndex`）。
+这些文件由 `rspress.config.ts` 中的 `llms: true` 生成，`llms.txt` 的组装由 `theme/llmsRenderer.mjs` 接管（内置管线会把首页漏掉、全部页面落进单一 Others 桶，且没有摘要；渲染器负责补收首页、按「入门 / 常规操作 / 示例 / Python API 参考 / 运维与迁移」分组、在 H1 下写摘要块——SDK 版本基线读 `package.json`，并给出 `llms-full.txt` 与英文版入口）。`llms.txt` 条目的描述取各页 frontmatter 的 `description`（没有时回退到 Rspress 的自动首段提取），所以**内容以条目列表或表格开头的页面（全部 API 参考页）必须手写 `description`**，否则条目没有描述。frontmatter `description` 含半角「冒号+空格」时必须用双引号包裹整行，否则 YAML 解析会静默失败（整份 frontmatter 丢失、标题回退为空）。链接是绝对 URL，来自 `rspress.config.ts` 的 `siteOrigin`。`docs/public/robots.txt` 里声明了这四个文件供爬虫与 agent 发现。
+
+下拉入口在 `theme/DownloadMenu.tsx`，样式在 `theme/download-menu.css`。下拉项的文案 key 在 `i18n.json`（`downloadRelease` / `downloadPage` / `downloadFull` / `downloadIndex`）。
 
 文档导出的 Markdown 文件**只在构建阶段生成**：`npm run dev` 无法下载（开发服务器会把 `.md`、`llms*.txt` 等未知路径回退成 HTML 页面，浏览器随即报「无法从网站上读取文件」），此时下拉里对这三项显示提示文案。要本地验证下载，请用 `npm run serve`（等价于 `npm run build` + `npm run preview`）。
 

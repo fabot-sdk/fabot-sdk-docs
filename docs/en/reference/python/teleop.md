@@ -1,6 +1,7 @@
 ---
 title: Teleop
 status: draft
+description: "Reference for the teleop capability: start and stop a joystick teleop session. Slot robot.teleop, exactly one per robot. The session is itself a long-running Operation — cancelling it ends the session; the joystick_control resource uses reject policy, so a second start during a session fails immediately. Call stop_joystick_control() first or wait for it to end."
 owner: fabot-core
 updated: 2026-11-16
 ---

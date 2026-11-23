@@ -1,6 +1,7 @@
 ---
 title: 技能概览
 status: draft
+description: 技能参考区总览：入口 robot.skills，当前两个技能——多相机同步 camera_sync、语音语义 voice_aiui。技能 Proxy 与能力 Proxy 同构（slot_id / handle / events / status() / health() / lifecycle() / faults() / self_check() / ping() 与配置读写），但不出现在 robot.slots 里，也不经槽位解析。
 owner: fabot-core
 updated: 2026-11-17
 ---

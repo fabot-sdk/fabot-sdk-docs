@@ -1,6 +1,7 @@
 ---
 title: 语音语义 VoiceAiui
 status: draft
+description: 语音语义技能参考：在 voice 硬件能力之上提供转写、意图识别与语义播报。入口 robot.skills.voice_aiui；麦克风与扬声器本身的采集、播放仍在语音 Voice 能力，本技能负责语义。speak 是 Operation，占用资源 speaker（reject 策略，默认时限 30 秒，可取消）。
 owner: fabot-core
 updated: 2026-11-17
 ---

@@ -1,5 +1,6 @@
 ---
 title: 机械臂 Arm
+description: 单臂能力参考：关节运动、末端位姿运动、六维力读取与柔顺控制，以及速度上限的读写。槽位 robot.left_arm / robot.right_arm，左右臂同一套 API、各自独立；臂上运动 Operation 共用资源 arm（queue 策略，同臂排队不并发）。
 status: draft
 owner: fabot-core
 updated: 2026-11-19

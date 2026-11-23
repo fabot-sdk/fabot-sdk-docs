@@ -1,6 +1,7 @@
 ---
 title: ROS 2 服务 Ros2
 status: draft
+description: ROS 2 服务参考：在本机与机器人之间桥接 ROS 2 图——节点 / 话题 / 服务 / 动作查询、服务调用、消息发布订阅、参数读写与动作目标。入口 robot.services.ros2；唯一具有能力 Proxy 式槽位表面的服务句柄。所有载荷都是 JSON 字符串，不要在客户端假设具体消息类型的 Python 对象。
 owner: fabot-core
 updated: 2026-11-17
 ---

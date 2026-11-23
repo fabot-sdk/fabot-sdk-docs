@@ -1,6 +1,7 @@
 ---
 title: Platform Services Overview
 status: draft
+description: "Overview of the platform services reference section: entries robot.services / robot.environments. Services are resident processes on the robot exposed through a limited set of platform operations (start/stop, state and config read/write); the services with public client interfaces are ros2 and obs_collector, and environments holds run-environment configs, not processes."
 owner: fabot-core
 updated: 2026-11-17
 ---

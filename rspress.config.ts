@@ -1,6 +1,7 @@
 import * as path from 'node:path';
 import { defineConfig } from '@rspress/core';
 import mermaid from 'rspress-plugin-mermaid';
+import { renderLlmsTxt } from './theme/llmsRenderer.mjs';
 
 export default defineConfig({
   root: path.join(__dirname, 'docs'),
@@ -26,8 +27,15 @@ export default defineConfig({
       description: 'Fabot robot software platform SDK documentation (Python)',
     },
   ],
-  // 构建时额外输出每页 Markdown、llms.txt 与 llms-full.txt（下载入口见 theme/DownloadMenu.tsx）
-  llms: true,
+  // 发布地址：让 llms.txt / llms-full.txt 里的链接是绝对 URL（llms.txt 规范建议），
+  // 也用于规范化页面内的外部引用。不带尾斜杠。
+  siteOrigin: 'https://fabot-sdk.github.io',
+  // 构建时额外输出每页 Markdown、llms.txt 与 llms-full.txt（下载入口见 theme/DownloadMenu.tsx）。
+  // llmsTxt 渲染器接管 llms.txt 的组装：补收首页、按站点信息架构分组、加摘要块，
+  // 见 theme/llmsRenderer.mjs。
+  llms: {
+    llmsTxt: renderLlmsTxt,
+  },
   themeConfig: {
     // 下载入口放在顶栏，关闭内置在 H1 下的 LLMS UI
     llmsUI: false,

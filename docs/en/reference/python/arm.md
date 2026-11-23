@@ -1,5 +1,6 @@
 ---
 title: Arm
+description: "Reference for the single-arm capability — joint motion, end-effector pose motion, wrench reading and compliance control, plus velocity-limit accessors. Slots robot.left_arm / robot.right_arm share one API as independent instances; motion Operations share the arm resource (queue policy: same-arm tasks queue, never concurrently)."
 status: draft
 owner: fabot-core
 updated: 2026-11-19

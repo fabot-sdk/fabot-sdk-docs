@@ -1,6 +1,7 @@
 ---
 title: ROS 2 Service Ros2
 status: draft
+description: "Reference for the ROS 2 service: bridges the ROS 2 graph between your host and the robot — node / topic / service / action discovery, service calls, publish-subscribe, parameter read/write and action goals. Entry robot.services.ros2; the only service handle with a capability-proxy-style surface. All payloads are JSON strings; do not assume typed Python message objects on the client."
 owner: fabot-core
 updated: 2026-11-17
 ---

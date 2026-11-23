@@ -1,6 +1,7 @@
 ---
 title: 升降柱 Lift
 status: draft
+description: 升降柱能力参考：读高度 / 使能 / 速度与加速度上限，绝对与相对高度运动、回零、把当前位置设为零点。槽位 robot.lift；高度单位为米；写命令共用资源 lift（queue 策略）。status() 给出当前高度、速度、使能、回零与运动状态。
 owner: fabot-core
 updated: 2026-11-19
 ---

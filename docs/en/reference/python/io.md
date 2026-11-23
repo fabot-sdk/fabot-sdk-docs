@@ -1,6 +1,7 @@
 ---
 title: IO (GPIO Lines and Chips)
 status: draft
+description: "Reference for the GPIO capability: acquire, release, read and write line levels (bool). Slot robot.io. A line is addressed by a chip (kernel label first, for example tegra264-gpio, then gpiochipN) plus a line offset starting at 0; call chips() first to list chips, line names and consumers when the wiring is unknown. UNKNOWN is not a legal command value."
 owner: fabot-core
 updated: 2026-11-17
 ---

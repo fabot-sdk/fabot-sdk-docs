@@ -1,6 +1,7 @@
 ---
 title: 观测采集 ObsCollector
 status: draft
+description: 观测采集服务参考：日志 / 指标 / 事件的落盘与飞行记录器，配置管配额、各类数据的容量与保留天数、冻结快照的前后窗口。入口 robot.services.obs_collector。进程只在启动时读这份配置：set_config() 保存后要 stop() 再 start() 才生效；查磁盘占用与冻结文件用 robot.obs.store()。
 owner: fabot-core
 updated: 2026-11-17
 ---

@@ -1,6 +1,7 @@
 ---
 title: 运行环境配置 Ros2Environment
 status: draft
+description: 运行环境配置参考：ROS 2 运行环境的配置项（domain id、是否只监听本机、路由器归属），不是进程。入口 robot.environments.ros2；没有 start() / stop()，只有 get_config() / set_config() / edit_config()。与 ROS 2 服务 Ros2 的区别：这里是配置（图标识），那里是进程（图访问服务）。
 owner: fabot-core
 updated: 2026-11-17
 ---

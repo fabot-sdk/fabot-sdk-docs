@@ -1,6 +1,7 @@
 ---
 title: Head
 status: draft
+description: "Reference for the head capability: yaw / pitch joint goals, pose motion, pose servo and the head constraint mode under whole-body control. Slot robot.head; joint order is fixed as [yaw, pitch] in radians; motion Operations share the head resource (queue policy)."
 owner: fabot-core
 updated: 2026-11-19
 ---

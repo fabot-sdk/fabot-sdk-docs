@@ -1,6 +1,7 @@
 ---
 title: Voice Semantics VoiceAiui
 status: draft
+description: "Reference for the voice-semantics skill: transcripts, intent recognition and synthesized speech on top of the voice hardware capability. Entry robot.skills.voice_aiui; capture and playback themselves stay in the Voice capability, this skill owns the semantics. speak is an Operation on the speaker resource (reject policy, 30-second default budget, cancellable)."
 owner: fabot-core
 updated: 2026-11-17
 ---

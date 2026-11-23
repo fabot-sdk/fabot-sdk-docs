@@ -1,6 +1,7 @@
 ---
 title: Chassis
 status: draft
+description: "Reference for the chassis capability: velocity servo, map-frame absolute / relative navigation, station navigation, plus parking, lock and pause control. Slot robot.chassis; navigation Operations share the chassis resource (queue policy, 180-second default budget). ChassisMode.MANUAL allows servo_twist and body-relative moves, AUTONOMOUS allows map navigation; NavigationMode only selects the planning style."
 owner: fabot-core
 updated: 2026-11-19
 ---

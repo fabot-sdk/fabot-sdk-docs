@@ -1,6 +1,7 @@
 ---
 title: Self-check
 status: draft
+description: "A self-check turns 'can this slot work right now?' into a diagnostic you can trigger on demand: the SDK sends fabot.runtime.self_check, the adapter runs its own check items, and a structured report comes back. Two levels: robot.<slot>.self_check() for one slot, robot.self_check() to sweep enabled slots in spec order; skills and services have no slot proxy and do not participate."
 owner: fabot-core
 updated: 2026-11-17
 ---

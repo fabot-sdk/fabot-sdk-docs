@@ -1,6 +1,7 @@
 ---
 title: 遥操作 Teleop
 status: draft
+description: 遥操作能力参考：手柄遥操作会话的建立与停止。槽位 robot.teleop，整机只有一个遥操作槽位。会话本身是长时 Operation，取消它等价于结束会话；控制资源 joystick_control 策略为 reject，会话进行中再次发起会被立即拒绝，须先 stop_joystick_control() 或等会话结束。
 owner: fabot-core
 updated: 2026-11-16
 ---

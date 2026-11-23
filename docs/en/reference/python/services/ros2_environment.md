@@ -1,6 +1,7 @@
 ---
 title: Runtime Environment Ros2Environment
 status: draft
+description: "Reference for the ROS 2 run-environment config: domain id, local-only listening and router ownership — a configuration, not a process. Entry robot.environments.ros2; no start() / stop(), only get_config() / set_config() / edit_config(). Unlike the Ros2 service, this page owns the graph identity config while the service owns the graph access process."
 owner: fabot-core
 updated: 2026-11-17
 ---

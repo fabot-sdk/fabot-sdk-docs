@@ -1,6 +1,7 @@
 ---
 title: 运动 Motion
 status: draft
+description: 全身运动能力参考：运动体制（MotionMode：HOLD / OCS2 / MOVEJ）、全身关节 / 位姿目标、回零与预设构型，以及全身控制状态与质心稳定裕度。槽位 robot.motion；运动 Operation 共用资源 motion_controller（queue 策略，默认时限 60 秒）。set_mode(COMPLIANCE) 会被拒绝：当前控制栈没有可进入的顺应状态。
 owner: fabot-core
 updated: 2026-11-19
 ---

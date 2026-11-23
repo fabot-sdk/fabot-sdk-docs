@@ -1,6 +1,7 @@
 ---
 title: 躯干 Body
 status: draft
+description: 躯干（腰部）能力参考：4 自由度关节目标、简并平面位姿、腰部速度伺服与全身控制下的躯干约束模式。槽位 robot.body；运动 Operation 共用资源 body（queue 策略，默认时限 60 秒）。WaistPose 用 x（前探）/ z（升降）/ phi（俯仰）描述腰部。
 owner: fabot-core
 updated: 2026-11-19
 ---

@@ -1,6 +1,7 @@
 ---
 title: Screen
 status: draft
+description: "Reference for the screen capability: text overlay, image, video and stop, plus the battery percentage shown. Slot robot.screen; every write except get_status shares the display resource (queue policy). status() reports the current content kind (Activity: idle / image / video)."
 owner: fabot-core
 updated: 2026-11-16
 ---

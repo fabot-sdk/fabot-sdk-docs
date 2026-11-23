@@ -1,6 +1,7 @@
 ---
 title: Skills Overview
 status: draft
+description: "Overview of the skills reference section: entry point robot.skills, currently two skills — multi-camera sync camera_sync and voice semantics voice_aiui. A skill proxy mirrors a capability proxy (slot_id / handle / events / status() / health() / lifecycle() / faults() / self_check() / ping() plus config access) but never appears in robot.slots and bypasses slot resolution."
 owner: fabot-core
 updated: 2026-11-17
 ---

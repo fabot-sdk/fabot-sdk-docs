@@ -1,6 +1,7 @@
 ---
 title: Light
 status: draft
+description: "Reference for the light-strip capability: mode, color, brightness and animation period, last write wins. Slot robot.light; writes and get_status all return LightStatusApplied (outcome plus status). OFF and RAINBOW ignore the color; UNKNOWN is not a legal command value."
 owner: fabot-core
 updated: 2026-11-16
 ---

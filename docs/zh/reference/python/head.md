@@ -1,6 +1,7 @@
 ---
 title: 头部 Head
 status: draft
+description: 头部能力参考：俯仰 / 偏航关节目标、位姿运动、位姿伺服与全身控制下的头部约束模式。槽位 robot.head；关节顺序固定为 [yaw, pitch]，单位弧度；运动 Operation 共用资源 head（queue 策略）。
 owner: fabot-core
 updated: 2026-11-19
 ---

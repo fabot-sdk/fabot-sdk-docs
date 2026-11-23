@@ -1,6 +1,7 @@
 ---
 title: Gripper
 status: draft
+description: "Reference for the gripper capability: normalized opening ([0, 1], 0 closed / 1 open), velocity and force limits, servo and long-running opening motion. Slots robot.left_gripper / robot.right_gripper share one API as independent instances. opening and joint[0] map to the same actuator on the current adapter."
 owner: fabot-core
 updated: 2026-11-19
 ---

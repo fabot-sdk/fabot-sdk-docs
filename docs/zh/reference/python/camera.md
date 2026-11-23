@@ -1,6 +1,7 @@
 ---
 title: 相机 Camera
 status: draft
+description: 相机能力参考：彩色、深度、配准深度、红外、置信度、点云与 IMU 流，以及标定、成像控制与软件触发。五个槽位（head_camera / chest_camera / waist_camera / left_wrist_camera / right_wrist_camera）同一套 API、各自独立；能力激活后默认自动开流。空间配准用 registration_mode，时间配对用 enable_stream_sync，两者是不同维度。
 owner: fabot-core
 updated: 2026-11-16
 ---

@@ -1,6 +1,7 @@
 ---
 title: 电源 Power
 status: draft
+description: 电源能力参考：电池电量、电压、电流、温度与充电状态监控。槽位 robot.power_1 / robot.power_2，两路电源同一套 API、各自独立。本模块没有 Command / Operation 与数据通道，只有状态袋与公共查询；id 属性给出该槽位的电源编号。
 owner: fabot-core
 updated: 2026-11-16
 ---
