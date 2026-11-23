@@ -77,6 +77,8 @@ npm run serve     # 构建 + 预览一步到位（要验证下载用这个）
 
 下拉入口在 `theme/DownloadMenu.tsx`，样式在 `theme/download-menu.css`。下拉项的文案 key 在 `i18n.json`（`downloadRelease` / `downloadPage` / `downloadFull` / `downloadIndex`）。
 
+首页「用 AI 读这份文档」一节放了两张提示词卡片（索引 / 全文），组件是 `theme/LlmsPrompt.tsx`，基于 Rspress 内置的 `Prompt`（复制按钮、已复制反馈、折叠均由内置组件提供）。提示词正文来自 `i18n.json` 的 `llmsPrompt*` 键，`{{url}}` 由组件按当前语言替换；地址写死发布根 `https://fabot-sdk.github.io/fabot-sdk-docs`，因为本地构建的 `base` 是 `/`，用它拼出来的地址线上不存在。新增提示词卡片只需在 `.mdx` 页面 import `{ LlmsPrompt } from '@theme'` 后写 `<LlmsPrompt file="llms.txt" />`——**必须是 `.mdx`**：Rspress 对 `.md` 按纯 Markdown 编译，其中的组件标签会被当普通 HTML 原样输出。首页源文件方因此是 `index.mdx`；路由与导出的 `index.md` 名由 routePath 推导，与源扩展名无关。
+
 文档导出的 Markdown 文件**只在构建阶段生成**：`npm run dev` 无法下载（开发服务器会把 `.md`、`llms*.txt` 等未知路径回退成 HTML 页面，浏览器随即报「无法从网站上读取文件」），此时下拉里对这三项显示提示文案。要本地验证下载，请用 `npm run serve`（等价于 `npm run build` + `npm run preview`）。
 
 推送到 GitHub `main` 或 `v*` 后由 Actions 发布到 [GitHub Pages](https://fabot-sdk.github.io/fabot-sdk-docs/)。仓库 Settings → Pages → Source 选 **GitHub Actions**。

@@ -5,6 +5,8 @@ owner: fabot-core
 updated: 2026-11-23
 ---
 
+import { LlmsPrompt } from '@theme';
+
 # Fabot SDK Documentation
 
 The Fabot SDK is a client development kit for integrators: it connects to, controls and monitors a Fabot robot from your application. This documentation covers the client SDK (the `fabot-sdk` Python wheel) together with installing, configuring and operating the software on the robot host (the **robot system** below); it does not cover robot internals. The robot system usually ships with the robot — to install or reconfigure it yourself, see [Installing & Upgrading the Robot System](./getting-started/install/robot-system.md).
@@ -82,16 +84,13 @@ The docs are organized into three chapters: **Getting Started** gets you running
 
 ## Reading this documentation with AI
 
-This site ships machine-readable exports for AI / LLM tools — add either line below to your tool (ChatGPT, Claude, Cursor, …):
+This site ships machine-readable exports for AI / LLM tools. Click "Copy Prompt" and paste it into your assistant (ChatGPT, Claude, Cursor, …); it will read this documentation before answering. Give it the index first — the AI discovers pages from the index and fetches only what it needs, which costs far fewer tokens than ingesting the full text.
 
-- **Index**: `https://fabot-sdk.github.io/fabot-sdk-docs/llms.txt` — a grouped index of all 79 pages with a one-line description each; give this one to the AI first
-- **Full text**: `https://fabot-sdk.github.io/fabot-sdk-docs/llms-full.txt` — every page merged into one Markdown file, for tools that cannot fetch pages one by one
+<LlmsPrompt file="llms.txt" />
 
-The Download menu in the top bar also serves both files (plus the Markdown of any page). To feed just the current page to an AI, change `.html` in the address bar to `.md`.
+<LlmsPrompt file="llms-full.txt" />
 
-:::note
-Typical use: add `https://fabot-sdk.github.io/fabot-sdk-docs/` as a site in your AI tool (use the llms.txt URL if it asks for one), then ask things like "how do I set a joint velocity limit" or "what does error 0x13010003 mean".
-:::
+The Download menu in the top bar also serves both files, plus the Markdown of any page. To have the AI read just one page, change `.html` to `.md` in the address bar and hand it that URL.
 
 ## Version compatibility
 

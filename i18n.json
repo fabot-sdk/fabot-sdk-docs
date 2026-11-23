@@ -118,5 +118,33 @@
   "quickStart": {
     "zh": "快速开始",
     "en": "Quick Start"
+  },
+  "llmsPromptEyebrow": {
+    "zh": "给 AI 助手",
+    "en": "For your AI assistant"
+  },
+  "llmsPromptIndexTitle": {
+    "zh": "提示词 · 文档索引 llms.txt",
+    "en": "Prompt · documentation index (llms.txt)"
+  },
+  "llmsPromptIndexDesc": {
+    "zh": "复制后粘贴到常用的 AI 助手，让它先按索引发现全部页面再回答。",
+    "en": "Paste it into your AI assistant so it discovers every page through the index before answering."
+  },
+  "llmsPromptIndexBody": {
+    "zh": "> 在此获取完整文档索引：{{url}}\n> 请先使用此文件发现所有可用页面，再继续查阅具体内容。",
+    "en": "> Get the complete documentation index here: {{url}}\n> Use this file first to discover every available page, then continue reading the details."
+  },
+  "llmsPromptFullTitle": {
+    "zh": "提示词 · 全站全文 llms-full.txt",
+    "en": "Prompt · full site text (llms-full.txt)"
+  },
+  "llmsPromptFullDesc": {
+    "zh": "工具不支持按页抓取时用它：一次读入全站页面，无需再逐个链接。",
+    "en": "Use it when the tool cannot fetch pages one by one: read the whole site in one shot, no link following."
+  },
+  "llmsPromptFullBody": {
+    "zh": "> 在此获取完整文档全文：{{url}}\n> 这是本站全部页面合并成的单个 Markdown 文件，请据此回答我的问题。",
+    "en": "> Get the complete documentation full text here: {{url}}\n> This is every page of the site merged into one Markdown file; answer my questions from it."
   }
 }

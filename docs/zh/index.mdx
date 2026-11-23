@@ -5,6 +5,8 @@ owner: fabot-core
 updated: 2026-11-23
 ---
 
+import { LlmsPrompt } from '@theme';
+
 # Fabot SDK 文档
 
 Fabot SDK 是面向集成开发者的客户端开发包，用于在应用侧连接、控制并监控一台 Fabot 机器人。本文档覆盖客户端 SDK（`fabot-sdk` Python wheel），以及机器人主机上那套软件（下称**机器人系统**）的安装、配置与现场运维；不含机器人内部实现。机器人系统通常随机器人预装，需要自行安装或重配时见 [机器人系统安装与升级](./getting-started/install/robot-system.md)。
@@ -82,16 +84,13 @@ Idle Normal
 
 ## 用 AI 读这份文档
 
-本站为 AI / LLM 提供机器可读的导出，把下面任意一行加进你的工具（ChatGPT、Claude、Cursor 等）即可：
+本站为 AI / LLM 提供机器可读的导出。点「复制 Prompt」把提示词粘贴到常用的 AI 助手（ChatGPT、Claude、Cursor 等），它就会先读这份文档再回答。推荐先给索引——AI 按索引发现页面后按需读取，比一次塞进全文更省 token。
 
-- **索引**：`https://fabot-sdk.github.io/fabot-sdk-docs/llms.txt` —— 全部 79 页的分组索引与一句话描述，适合先给 AI 看这一份
-- **全文**：`https://fabot-sdk.github.io/fabot-sdk-docs/llms-full.txt` —— 全站页面合并为单个 Markdown 文件，适合 AI 工具不支持按页抓取时一次喂入
+<LlmsPrompt file="llms.txt" />
 
-顶栏「下载」下拉也能直接下载这两个文件（以及任意页面的 Markdown）。当前页面想单独喂给 AI 时，直接把浏览器地址栏的 `.html` 换成 `.md` 即可。
+<LlmsPrompt file="llms-full.txt" />
 
-:::note
-典型用法：在支持站点的 AI 工具里添加 `https://fabot-sdk.github.io/fabot-sdk-docs/`（若支持则填 llms.txt 地址），然后直接问「怎么控制机械臂的关节速度」「fabot 报错 0x13010003 怎么排查」这类问题。
-:::
+顶栏「下载」下拉也能直接下载这两个文件，以及任意页面的 Markdown。想让 AI 只读某一页时，把浏览器地址栏的 `.html` 换成 `.md` 再把地址给它。
 
 ## 版本配套
 

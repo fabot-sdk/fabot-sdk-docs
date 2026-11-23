@@ -14,4 +14,5 @@ const Layout = () => (
 );
 
 export { Layout };
+export { LlmsPrompt } from './LlmsPrompt';
 export * from '@rspress/core/theme-original';
