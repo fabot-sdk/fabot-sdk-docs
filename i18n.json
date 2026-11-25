@@ -107,6 +107,10 @@
     "zh": "全站索引（llms.txt）",
     "en": "Site index (llms.txt)"
   },
+  "downloadOffline": {
+    "zh": "整站离线包（zip）",
+    "en": "Offline bundle (zip)"
+  },
   "downloadDevHint": {
     "zh": "下载文件只在构建产物中生成，请执行 npm run build 后用 npm run preview 预览。",
     "en": "Download files are only generated in the production build. Run npm run build, then npm run preview."

@@ -1,7 +1,8 @@
-import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { OFFLINE_DOWNLOAD_DIR, offlineZipName } from './offline/downloads.mjs';
+import { writeZip } from './offline/zip.mjs';
 
 // 把 Rspress 的静态构建产物转成「双击 index.html 就能看」的离线包。
 //
@@ -9,6 +10,9 @@ import { fileURLToPath } from 'node:url';
 // 直接双击产物里的 index.html 会落到 404 页。产物本身是完整预渲染的 HTML，
 // 因此这里去掉打包器运行时，只补回少数交互（图表、搜索、代码复制、主题），
 // 并额外产出一个 zip。
+//
+// 打包后的 zip 同时复制到 doc_build/downloads/，随站点一起发布——线上顶栏
+// 「下载」下拉里的离线包入口指向它（见 theme/DownloadMenu.tsx）。
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const srcDir = path.join(repoRoot, 'doc_build');
@@ -16,6 +20,9 @@ const outRoot = path.join(repoRoot, 'offline_build');
 const bundleName = 'fabot-sdk-docs-offline';
 const stageDir = path.join(outRoot, bundleName);
 const assetsDir = path.join(repoRoot, 'scripts/offline');
+// 站点构建时用的 base（CI 上是 /fabot-sdk-docs/，本地是 /）；
+// 构建产物里的站内链接会带这个前缀，离线包里必须还原成相对路径
+const siteBase = (process.env.RSPRESS_BASE ?? '/').replace(/\/$/, '');
 
 function readPackageVersion() {
   try {
@@ -119,6 +126,46 @@ function fixDirectoryLinks(html) {
   });
 }
 
+// 站内绝对地址（/fabot-sdk-docs/foo/bar.html）换成相对当前页的地址。
+// base 为 / 时构建脚本已把链接改成相对路径，这里不需要处理；
+// CI 用 /fabot-sdk-docs/ 构建，HTML 里仍是绝对路径，file:// 下会指向磁盘根。
+function toRelativeUrl(file, urlPath) {
+  const cut = urlPath.search(/[?#]/);
+  const suffix = cut >= 0 ? urlPath.slice(cut) : '';
+  const pathPart = (cut >= 0 ? urlPath.slice(0, cut) : urlPath).replace(/^\//, '');
+  // 目录（含空路径）落到该目录的 index.html
+  const targetRel =
+    pathPart === '' || pathPart.endsWith('/') ? `${pathPart}index.html` : pathPart;
+  let rel = path
+    .relative(path.dirname(file), path.join(stageDir, targetRel))
+    .split(path.sep)
+    .join('/');
+  if (!rel.startsWith('.')) {
+    rel = `./${rel}`;
+  }
+  return `${rel}${suffix}`;
+}
+
+function rewriteBaseLinks(html, file) {
+  if (!siteBase) {
+    return html;
+  }
+  return html.replace(/(href|src)="([^"]*)"/g, (match, attr, value) => {
+    if (value !== siteBase && !value.startsWith(`${siteBase}/`)) {
+      return match;
+    }
+    return `${attr}="${toRelativeUrl(file, value.slice(siteBase.length))}"`;
+  });
+}
+
+// 离线包自己就是那个 zip，包内不再保留指向自身的下载项
+function stripOfflineDownload(html) {
+  return html.replace(
+    /<li>(?:(?!<\/li>)[\s\S])*?doc-download__item--offline(?:(?!<\/li>)[\s\S])*?<\/li>/g,
+    '',
+  );
+}
+
 function transformHtml(file, stats) {
   let html = readFileSync(file, 'utf8');
   const prefix = rootPrefix(file);
@@ -130,7 +177,8 @@ function transformHtml(file, stats) {
   html = html.replace(/<script\b[^>]*>(?:(?!<\/script>)[\s\S])*?rspress-visited(?:(?!<\/script>)[\s\S])*?<\/script>\s*/g, '');
   stats.removedBytes += before - html.length;
 
-  // 2. 注入离线样式与运行时
+  // 2. 绝对站内链接改成相对路径，注入离线样式与运行时
+  html = rewriteBaseLinks(html, file);
   const assets = [
     `<link rel="stylesheet" href="${prefix}static/offline/offline.css">`,
     `<script defer src="${prefix}static/offline/offline.js"></script>`,
@@ -138,9 +186,10 @@ function transformHtml(file, stats) {
   html = html.replace('</head>', `${assets}\n</head>`);
   html = html.replace('<html ', `<html data-offline-root="${prefix}" `);
 
-  // 3. 图表占位补源码、目录链接补 index.html
+  // 3. 图表占位补源码、目录链接补 index.html、去掉离线包自身的下载项
   html = injectDiagramSources(html, file);
   html = fixDirectoryLinks(html);
+  html = stripOfflineDownload(html);
 
   // 404 页没有对应的 Markdown 产物，去掉「本页 Markdown」避免死链
   if (!existsSync(file.replace(/\.html$/, '.md'))) {
@@ -214,6 +263,7 @@ function writeReadme(version) {
 - 中文在根目录，英文在 en/ 目录，右上角可切换。
 - 顶栏「搜索」（或 Ctrl/Cmd + K）在包内全文检索，不需要联网。
 - 「下载」下拉可以直接保存当前页 Markdown（.md）或全站 Markdown。
+  你手上的这个包就是站点上的「整站离线包」，包内不再重复提供下载项。
 - 版本下拉仅含打包时的这一版；历史版本请访问在线站点。
 - 图表在页面打开后由本地脚本渲染，首次打开含图表的页面会有短暂延迟。
 - 部分旧版浏览器会限制 file:// 下的本地脚本读取，若页面元素不完整，
@@ -309,22 +359,41 @@ function assertCleanBuild() {
 }
 
 function makeZip(version) {
-  const zipName = `fabot-sdk-docs-${version}-offline.zip`;
+  const zipName = offlineZipName(version);
   const zipPath = path.join(outRoot, zipName);
   if (existsSync(zipPath)) {
     rmSync(zipPath);
   }
+  // 包内路径统一带顶层目录名，解压后是一个完整目录，不会散落在当前目录
+  // （zip 里的路径相对 outRoot，stageDir 正好是 outRoot 的直接子目录）
+  const entries = walk(stageDir)
+    .map((file) => path.relative(outRoot, file).split(path.sep).join('/'))
+    .sort();
   try {
-    execFileSync('zip', ['-r', '-q', '-X', '-9', zipName, bundleName], {
-      cwd: outRoot,
-      stdio: 'inherit',
-    });
+    writeZip(outRoot, zipPath, entries);
   } catch (error) {
     console.error(`打包 zip 失败：${error.message}`);
     console.error(`产物目录仍在 ${stageDir}`);
     return null;
   }
   return zipPath;
+}
+
+// 把打好的 zip 复制进站点产物，随 Pages 一起发布；线上顶栏下载项指向它
+function publishZip(zipPath, version) {
+  const destDir = path.join(srcDir, OFFLINE_DOWNLOAD_DIR);
+  mkdirSync(destDir, { recursive: true });
+  const current = offlineZipName(version);
+  // 版本号推进后旧名的 zip 会残留在产物里，一并清掉，避免部署出无引用的历史包
+  for (const name of readdirSync(destDir)) {
+    if (name !== current && /^fabot-sdk-docs-.*-offline\.zip$/.test(name)) {
+      rmSync(path.join(destDir, name));
+    }
+  }
+  const dest = path.join(destDir, current);
+  cpSync(zipPath, dest);
+  console.log(`  已发布 ${path.relative(repoRoot, dest)}`);
+  return dest;
 }
 
 function directorySize(dir) {
@@ -341,10 +410,15 @@ function main() {
 
   const stats = { removedBytes: 0, copiedAssets: 0 };
 
-  // 复制除打包器 JS 与内部索引之外的所有产物
+  // 复制除打包器 JS、内部索引与已发布的 zip 之外的所有产物
   for (const file of walk(srcDir)) {
     const rel = path.relative(srcDir, file).split(path.sep).join('/');
     if (rel.startsWith('static/js/')) {
+      continue;
+    }
+    // 上一轮发布进 doc_build/downloads/ 的 zip 不能再被收进离线包。
+    // 本次的 zip 在下面生成后才放进 downloads/。
+    if (rel.startsWith(`${OFFLINE_DOWNLOAD_DIR}/`)) {
       continue;
     }
     if (rel === 'versions.json') {
@@ -375,6 +449,7 @@ function main() {
 
   const zipPath = makeZip(version);
   if (zipPath) {
+    publishZip(zipPath, version);
     const zipSize = statSync(zipPath).size;
     console.log(`\n完成：${path.relative(repoRoot, zipPath)}（${(zipSize / 1024 / 1024).toFixed(1)} MB）`);
     console.log(`解压后双击 ${bundleName}/index.html 即可离线浏览`);

@@ -32,8 +32,8 @@
 | `i18n.json` | 导航等共用文案 |
 | `theme/` | 顶栏版本切换器（读 `versions.json`） |
 | `scripts/build-all-versions.mjs` | CI 按 `main` + `v*` 分支拼站 |
-| `scripts/build-offline-bundle.mjs` | 由 `doc_build` 生成可双击打开的离线包，见「离线包」 |
-| `scripts/offline/` | 离线包的补充样式与运行时（`offline.css`、`offline.js`） |
+| `scripts/build-offline-bundle.mjs` | 由 `doc_build` 生成可双击打开的离线包，并发布 zip 到 `doc_build/downloads/`，见「离线包」 |
+| `scripts/offline/` | 离线包的补充样式与运行时（`offline.css`、`offline.js`）、命名规则（`downloads.mjs`）与 zip 写入器（`zip.mjs`） |
 | `rspress.config.ts` | 站点配置 |
 | `git-commit.md` | Git 提交规范（不进站点） |
 | `git-branch.md` | Git 分支管理规范（不进站点） |
@@ -58,21 +58,26 @@
 
 ```bash
 npm install
-npm run build         # 或 npm run dev 本地预览
-npm run build:offline # 另出可双击打开的离线包与 zip
+npm run build         # 或 npm run dev 本地预览；同时产出离线包与 doc_build/downloads/ 下的 zip
 ```
+
+> `build:offline` 保留为 `npm run build` 的别名（离线包已是常规构建的一部分）。
 
 ## 离线包
 
-`npm run build:offline` 先跑一次 `npm run build`，再由 `scripts/build-offline-bundle.mjs` 把 `doc_build/` 转成离线目录并打成 `offline_build/fabot-sdk-docs-<version>-offline.zip`（解压后双击 `index.html` 即可，无需服务器）。
+`npm run build` 在站点构建之后接着跑 `scripts/build-offline-bundle.mjs`：把 `doc_build/` 转成离线目录，打成 `offline_build/fabot-sdk-docs-<version>-offline.zip`，并复制到 `doc_build/downloads/`。线上顶栏「下载」→「整站离线包（zip）」就是这个文件，随 Pages 一起发布；所以**离线包不再只是本地产物，构建必须在无 `zip` 命令的环境也能跑通**（已改为 `scripts/offline/zip.mjs` 内置写入器）。
+
+文件名与目录由 `scripts/offline/downloads.mjs` 统一提供：`rspress.config.ts` 用 `builderConfig.source.define` 注入 `__OFFLINE_ZIP_NAME__`（类型在 `theme/env.d.ts`），打包脚本用同一函数命名并清理旧版本的 zip。推进 `package.json` 的 `version` 时两处自动一致，不要在前端手写版本号。
 
 **为什么不能直接压 `doc_build`**：在线站点由 Rspress 的 SPA 运行时接管路由，而 `file://` 下 History API 会被拒绝、`location.pathname` 是磁盘路径，路由匹配不上，直接双击产物里的 `index.html` 只会显示 404。构建产物本身是完整预渲染的 HTML，所以离线包的做法是**去掉 SPA 运行时**，改为静态页面 + `scripts/offline/offline.js` 补回少数交互：
 
 - 图表：预渲染只留空 `<div>`，打包时从同页 `.md` 取回 `mermaid` 源码写进页面，打开后由本地 `mermaid.min.js` 渲染（`static/offline/mermaid.min.js`，来自 `node_modules`，随包分发并记入 `THIRD-PARTY-NOTICES.txt`）。
 - 搜索：`search_index.*.json` 在 `file://` 下取不到，改成 `window.__OFFLINE_SEARCH_INDEX__` 的 JS 文件（`static/offline/search-{zh,en}.js`）。
 - 其余：代码复制与换行、侧栏分组折叠、移动端抽屉、目录滚动高亮、主题（跨页用 `localStorage` 恢复）。
-- 版本下拉在离线包里只有当前版，置灰并标注「离线版」。
+- 版本下拉在离线包里只有当前版，置灰并标注「离线版」；顶栏也不显示指向自身的离线包下载项（打包时按 `doc-download__item--offline` 摘掉）。
 
-**改动离线包时**：只改 `scripts/offline/` 或 `build-offline-bundle.mjs`，不要改 `doc_build/`（会被下一次构建覆盖）。升级 `mermaid` 后 mermaid 的 UMD 包要仍能在 `file://` 下直接以 `<script>` 加载（当前 10.9.8 无动态 `import()`）。改了页面 DOM 结构要同步 `offline.js` 里依赖的类名（如 `.rp-code-copy-button`、`.rp-sidebar-group`、`.rp-outline__toc`）。
+CI 用 `RSPRESS_BASE=/fabot-sdk-docs/` 构建，页面里的站内链接是带前缀的绝对路径。打包脚本按**同一次构建的 `RSPRESS_BASE`** 把这些链接改回相对路径（`siteBase` / `rewriteBaseLinks`），否则 `file://` 下会指向磁盘根。验证时 `RSPRESS_BASE=/fabot-sdk-docs/ npm run build` 与默认根路径构建都要跑一遍，确认离线包里没有残留 `href="/fabot-sdk-docs/...`。
+
+**改动离线包时**：只改 `scripts/offline/` 或 `build-offline-bundle.mjs`，不要改 `doc_build/`（会被下一次构建覆盖）。升级 `mermaid` 后 mermaid 的 UMD 包要仍能在 `file://` 下直接以 `<script>` 加载（当前 10.9.8 无动态 `import()`）。改了页面 DOM 结构要同步 `offline.js` 里依赖的类名（如 `.rp-code-copy-button`、`.rp-sidebar-group`、`.rp-outline__toc`），以及打包脚本里用来去掉「本页 Markdown」与离线下载项的匹配式。
 
 **验证**：脚本会检查全部页面里的相对链接与资源是否存在，缺失会在输出里列出。交付前建议实际解压并双击打开，确认首页、一份含图表的页、英文页都能显示，搜索（Ctrl/Cmd + K）能出结果。

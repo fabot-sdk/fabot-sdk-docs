@@ -13,6 +13,10 @@ import './download-menu.css';
 const RELEASE_PORTAL_URL =
   'https://app.five-ages.ai/downloads#p=0eec0050-0430-4e36-acb4-627be7bdd6ed';
 
+// 离线包发布在站点根的 downloads/ 下，文件名按 package.json 的 version 由
+// rspress.config.ts 在构建期注入（见 scripts/offline/downloads.mjs）。
+const OFFLINE_ZIP_HREF = withBase(`/downloads/${__OFFLINE_ZIP_NAME__}`);
+
 function llmsPath(lang: string, defaultLang: string, file: string): string {
   const prefix = lang && lang !== defaultLang ? `/${lang}` : '';
   return withBase(`${prefix}/${file}`);
@@ -101,6 +105,14 @@ export function DownloadMenu() {
             rel="noreferrer"
           >
             {t('downloadRelease')}
+          </a>
+        </li>
+        <li>
+          <a
+            className="doc-download__item doc-download__item--offline"
+            href={OFFLINE_ZIP_HREF}
+          >
+            {t('downloadOffline')}
           </a>
         </li>
         {links.map((link) => (

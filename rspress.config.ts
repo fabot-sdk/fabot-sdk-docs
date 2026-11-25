@@ -1,7 +1,16 @@
+import { readFileSync } from 'node:fs';
 import * as path from 'node:path';
 import { defineConfig } from '@rspress/core';
 import mermaid from 'rspress-plugin-mermaid';
 import { renderLlmsTxt } from './theme/llmsRenderer.mjs';
+import { offlineZipName } from './scripts/offline/downloads.mjs';
+
+// 离线包文件名由 package.json 的 version 决定，打包脚本按同一规则命名并放进
+// 构建产物的 downloads/，顶栏「下载」下拉据此链接（见 theme/DownloadMenu.tsx）。
+function offlineZipFileName(): string {
+  const pkg = JSON.parse(readFileSync(path.join(__dirname, 'package.json'), 'utf8'));
+  return offlineZipName(pkg.version || '0.0.0');
+}
 
 export default defineConfig({
   root: path.join(__dirname, 'docs'),
@@ -41,6 +50,12 @@ export default defineConfig({
     llmsUI: false,
   },
   builderConfig: {
+    // 顶栏下载项需要离线包文件名；用构建期常量注入，前端不读配置也不猜版本
+    source: {
+      define: {
+        __OFFLINE_ZIP_NAME__: JSON.stringify(offlineZipFileName()),
+      },
+    },
     performance: {
       buildCache: {
         // base 来自环境变量，rspress.config.ts 内容不变时不会让持久缓存失效，
