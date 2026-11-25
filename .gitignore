@@ -3,6 +3,9 @@ doc_build/
 dist/
 .version-worktrees/
 
+# 离线包（npm run build:offline 的产物）
+offline_build/
+
 # 旧 MkDocs 本地产物
 site/
 

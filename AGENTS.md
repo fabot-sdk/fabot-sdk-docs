@@ -32,6 +32,8 @@
 | `i18n.json` | 导航等共用文案 |
 | `theme/` | 顶栏版本切换器（读 `versions.json`） |
 | `scripts/build-all-versions.mjs` | CI 按 `main` + `v*` 分支拼站 |
+| `scripts/build-offline-bundle.mjs` | 由 `doc_build` 生成可双击打开的离线包，见「离线包」 |
+| `scripts/offline/` | 离线包的补充样式与运行时（`offline.css`、`offline.js`） |
 | `rspress.config.ts` | 站点配置 |
 | `git-commit.md` | Git 提交规范（不进站点） |
 | `git-branch.md` | Git 分支管理规范（不进站点） |
@@ -56,5 +58,21 @@
 
 ```bash
 npm install
-npm run build    # 或 npm run dev 本地预览
+npm run build         # 或 npm run dev 本地预览
+npm run build:offline # 另出可双击打开的离线包与 zip
 ```
+
+## 离线包
+
+`npm run build:offline` 先跑一次 `npm run build`，再由 `scripts/build-offline-bundle.mjs` 把 `doc_build/` 转成离线目录并打成 `offline_build/fabot-sdk-docs-<version>-offline.zip`（解压后双击 `index.html` 即可，无需服务器）。
+
+**为什么不能直接压 `doc_build`**：在线站点由 Rspress 的 SPA 运行时接管路由，而 `file://` 下 History API 会被拒绝、`location.pathname` 是磁盘路径，路由匹配不上，直接双击产物里的 `index.html` 只会显示 404。构建产物本身是完整预渲染的 HTML，所以离线包的做法是**去掉 SPA 运行时**，改为静态页面 + `scripts/offline/offline.js` 补回少数交互：
+
+- 图表：预渲染只留空 `<div>`，打包时从同页 `.md` 取回 `mermaid` 源码写进页面，打开后由本地 `mermaid.min.js` 渲染（`static/offline/mermaid.min.js`，来自 `node_modules`，随包分发并记入 `THIRD-PARTY-NOTICES.txt`）。
+- 搜索：`search_index.*.json` 在 `file://` 下取不到，改成 `window.__OFFLINE_SEARCH_INDEX__` 的 JS 文件（`static/offline/search-{zh,en}.js`）。
+- 其余：代码复制与换行、侧栏分组折叠、移动端抽屉、目录滚动高亮、主题（跨页用 `localStorage` 恢复）。
+- 版本下拉在离线包里只有当前版，置灰并标注「离线版」。
+
+**改动离线包时**：只改 `scripts/offline/` 或 `build-offline-bundle.mjs`，不要改 `doc_build/`（会被下一次构建覆盖）。升级 `mermaid` 后 mermaid 的 UMD 包要仍能在 `file://` 下直接以 `<script>` 加载（当前 10.9.8 无动态 `import()`）。改了页面 DOM 结构要同步 `offline.js` 里依赖的类名（如 `.rp-code-copy-button`、`.rp-sidebar-group`、`.rp-outline__toc`）。
+
+**验证**：脚本会检查全部页面里的相对链接与资源是否存在，缺失会在输出里列出。交付前建议实际解压并双击打开，确认首页、一份含图表的页、英文页都能显示，搜索（Ctrl/Cmd + K）能出结果。

@@ -9,6 +9,7 @@
     "preview": "rspress preview",
     "serve": "npm run build && npm run preview",
     "build:versions": "node scripts/build-all-versions.mjs",
+    "build:offline": "npm run build && node scripts/build-offline-bundle.mjs",
     "preview:versions": "RSPRESS_OUT_DIR=dist rspress preview",
     "serve:versions": "npm run build:versions && npm run preview:versions",
     "check:api": "python3 -I scripts/check-doc-api.py"
