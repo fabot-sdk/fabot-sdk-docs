@@ -3,7 +3,7 @@ title: 电源 Power
 status: draft
 description: 电源能力参考：电池电量、电压、电流、温度与充电状态监控。槽位 robot.power_1 / robot.power_2，两路电源同一套 API、各自独立。本模块没有 Command / Operation 与数据通道，只有状态袋与公共查询；id 属性给出该槽位的电源编号。
 owner: fabot-core
-updated: 2026-11-16
+updated: 2026-11-25
 ---
 
 # 电源 Power
@@ -61,11 +61,13 @@ updated: 2026-11-16
 
 | 字段 | 类型 | 默认 | 说明 |
 |------|------|------|------|
-| `energy` | `int` | `0` | 电量 |
-| `current` | `float` | `0.0` | 电流 |
-| `voltage` | `float` | `0.0` | 电压 |
-| `temperature` | `int` | `0` | 温度 |
+| `energy` | `int` | `0` | 电量（SOC），**0–100，单位 %**；越出 `0–100` 视为上游数据异常，按原样上报、不做截断 |
+| `current` | `float` | `0.0` | 电流，单位**安培（A）** |
+| `voltage` | `float` | `0.0` | 电压，单位**伏特（V）** |
+| `temperature` | `int` | `0` | 温度，单位**摄氏度（℃）** |
 | `is_charging` | `bool` | `False` | 是否正在充电 |
+
+单位属于接口约定：展示前不要对 `energy` / `current` / `voltage` / `temperature` 做换算。某一路电源报告电池不在位、未连接或未就位时，各字段保持默认值（`0` / `0.0` / `0` / `False`）——应把整个状态袋视为不可用，而不是把零值当成真实测量值。
 
 公共只读查询：
 

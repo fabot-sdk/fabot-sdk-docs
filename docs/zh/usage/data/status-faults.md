@@ -2,7 +2,7 @@
 title: 状态、故障与生命周期
 status: draft
 owner: fabot-core
-updated: 2026-11-16
+updated: 2026-11-25
 ---
 
 # 状态、故障与生命周期
@@ -70,7 +70,7 @@ for domain in st.domains:
 
 | 能力 | 状态袋字段 | 参考 |
 |------|-----------|------|
-| `robot.power_1` / `robot.power_2` | `energy` / `current` / `voltage` / `temperature` / `is_charging` | [电源 Power](../../reference/python/power.md) |
+| `robot.power_1` / `robot.power_2` | `energy`（%）/ `current`（A）/ `voltage`（V）/ `temperature`（℃）/ `is_charging` | [电源 Power](../../reference/python/power.md) |
 | `robot.head_camera` 等 5 个相机 | `state`（`disconnected` / `idle` / `streaming` / `fault`）/ `sync_mode` / `registration_mode` / `color_active` / `depth_active` / `infrared_active` / `imu_active` / `calibration_generation` / `temperature_c` | [相机 Camera](../../reference/python/camera.md) |
 | `robot.screen` | `activity`：`Activity.Idle` / `Image` / `Video`（StrEnum） | [面屏 Screen](../../reference/python/screen.md) |
 | `robot.voice` | `activity`：`Activity.Idle` / `Listening` / `Speaking`（StrEnum） | [语音 Voice](../../reference/python/voice.md) |
@@ -113,6 +113,61 @@ token = robot.events.faults_changed.subscribe(on_faults)
 :::note 事件 payload 与查询结果形态不同
 整机 `faults_changed` 事件的 payload 是类型化的 `RobotFaults`（按槽位分袋）；总线上同一事件的原始 payload 是扁平的 `RobotFaultSnapshot`（`revision` + 故障记录列表）。类型化入口已经替你完成组织，取原始事件自行解码时才需要处理扁平形态。
 :::
+
+### 故障事件脱敏样本
+
+订阅 `robot.events.faults_changed` 收到的类型化事件（脱敏后的示意值，`severity` 与 `HealthState` 对齐，数值越大越严重）：
+
+```python
+FaultsChangedEvent(
+    header=EventHeader(
+        name="fabot.faults.changed",
+        slot_id="",
+        capability_id="",
+        sequence=41,
+        timestamp_us=1766467200123456,   # 事件产生的微秒时间戳
+        trace_id="6f9c2e01-...",
+        node_id="fabot-manager",
+    ),
+    faults=RobotFaults(
+        revision=7,
+        chassis=Faults(
+            revision=7,
+            records=[
+                FaultState(
+                    code=0x02010001,     # 领域 0x02（chassis）、模块 0x01（控制器）诊断码
+                    source="chassis.driver",
+                    state=1,            # 故障状态位
+                    severity=2,        # 对应 HealthState.Degraded
+                    timestamp_us=1766467199000000,
+                )
+            ],
+        ),
+        # 其余 23 个槽位的 records 为空列表，此处省略
+    ),
+)
+```
+
+同一事件在总线上的原始 payload 是扁平 JSON（`RobotFaultSnapshot`）：
+
+```json
+{
+    "revision": 7,
+    "faults": [
+        {
+            "capability_id": "chassis",
+            "instance_id": "chassis-1",
+            "code": 33619969,
+            "source": "chassis.driver",
+            "state": 1,
+            "severity": 2,
+            "timestamp_us": 1766467199000000
+        }
+    ]
+}
+```
+
+两条形态描述的是同一件事：类型化入口把扁平记录按 `capability_id` 归入对应槽位的故障袋。处理原始事件时以上面的扁平形态为准；`instance_id` 是机器人侧实例编号，展示前按需脱敏。
 
 ## 生命周期与健康度
 

@@ -2,7 +2,7 @@
 title: Events & Data Channels
 status: draft
 owner: fabot-core
-updated: 2026-11-17
+updated: 2026-11-25
 ---
 
 # Events & Data Channels
@@ -164,11 +164,11 @@ Payload types and per-channel notes are in each module page ([Python API Referen
 
 | Value | Semantics |
 |-------|-----------|
-| `"latest"` | Keep only the newest frame; drop old ones when the consumer lags |
-| `"realtime"` | Lowest latency, frame loss allowed |
-| `"reliable"` | Best-effort delivery |
+| `"latest"` | Keep only the newest frame (depth 1); when the consumer lags the robot side drops the old frame and pushes the new one |
+| `"realtime"` | Lowest latency: depth 1 with drop-on-full, at the highest transport priority — frame loss is allowed |
+| `"reliable"` | Ordered delivery: the robot side keeps a small bounded queue (16 frames) and, when it is full, **blocks the producer** instead of dropping (upstream backpressure). Frame loss only occurs if the connection itself is lost; choose it when completeness matters more than latency |
 
-Any other value raises `ValueError`.
+All three deliver frames in sequence order. Any other value raises `ValueError`.
 
 ## Event type index
 

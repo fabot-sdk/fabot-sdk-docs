@@ -2,7 +2,7 @@
 title: Status, Faults & Lifecycle
 status: draft
 owner: fabot-core
-updated: 2026-11-16
+updated: 2026-11-25
 ---
 
 # Status, Faults & Lifecycle
@@ -70,7 +70,7 @@ Capabilities that provide `status() -> Status` (power / five cameras / screen / 
 
 | Capability | Status fields | Page |
 |------------|---------------|------|
-| `robot.power_1` / `robot.power_2` | `energy` / `current` / `voltage` / `temperature` / `is_charging` | [Power](../../reference/python/power.md) |
+| `robot.power_1` / `robot.power_2` | `energy` (%) / `current` (A) / `voltage` (V) / `temperature` (°C) / `is_charging` | [Power](../../reference/python/power.md) |
 | the five camera slots | `state` (`disconnected` / `idle` / `streaming` / `fault`) / `sync_mode` / `registration_mode` / `color_active` / `depth_active` / `infrared_active` / `imu_active` / `calibration_generation` / `temperature_c` | [Camera](../../reference/python/camera.md) |
 | `robot.screen` | `activity`: `Activity.Idle` / `Image` / `Video` (StrEnum) | [Screen](../../reference/python/screen.md) |
 | `robot.voice` | `activity`: `Activity.Idle` / `Listening` / `Speaking` (StrEnum) | [Voice](../../reference/python/voice.md) |
@@ -113,6 +113,61 @@ token = robot.events.faults_changed.subscribe(on_faults)
 :::note Event payload differs from the query result
 The robot-wide `faults_changed` event carries a typed `RobotFaults` (bags per slot); the raw payload on the bus for the same event is a flat `RobotFaultSnapshot` (`revision` plus a record list). The typed entry does the organizing for you; only handle the flat form when decoding raw events yourself.
 :::
+
+### Redacted fault-event sample
+
+The typed event a `robot.events.faults_changed` subscriber receives (redacted placeholder values; `severity` aligns with `HealthState`, higher is more severe):
+
+```python
+FaultsChangedEvent(
+    header=EventHeader(
+        name="fabot.faults.changed",
+        slot_id="",
+        capability_id="",
+        sequence=41,
+        timestamp_us=1766467200123456,   # event time, microseconds
+        trace_id="6f9c2e01-...",
+        node_id="fabot-manager",
+    ),
+    faults=RobotFaults(
+        revision=7,
+        chassis=Faults(
+            revision=7,
+            records=[
+                FaultState(
+                    code=0x02010001,     # domain 0x02 (chassis), module 0x01 (controller) diagnostic code
+                    source="chassis.driver",
+                    state=1,            # fault state bits
+                    severity=2,        # maps to HealthState.Degraded
+                    timestamp_us=1766467199000000,
+                )
+            ],
+        ),
+        # the other 23 slots carry empty records lists; omitted here
+    ),
+)
+```
+
+The raw bus payload of the same event is the flat JSON (`RobotFaultSnapshot`):
+
+```json
+{
+    "revision": 7,
+    "faults": [
+        {
+            "capability_id": "chassis",
+            "instance_id": "chassis-1",
+            "code": 33619969,
+            "source": "chassis.driver",
+            "state": 1,
+            "severity": 2,
+            "timestamp_us": 1766467199000000
+        }
+    ]
+}
+```
+
+Both shapes describe the same change: the typed entry files the flat record into the matching slot bag by `capability_id`. When processing raw events, treat the flat form above as the source of truth; `instance_id` is a robot-side instance identifier — redact it as needed before display.
 
 ## Lifecycle and health
 

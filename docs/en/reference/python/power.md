@@ -3,7 +3,7 @@ title: Power
 status: draft
 description: "Reference for the power capability: battery level, voltage, current, temperature and charging state. Slots robot.power_1 / robot.power_2 share one API as independent instances. The module has no Command / Operation and no data channel, only a status bag and the shared queries; the id property gives the rail index."
 owner: fabot-core
-updated: 2026-11-16
+updated: 2026-11-25
 ---
 
 # Power
@@ -61,11 +61,13 @@ For human-readable fault text use `Catalogs.format_fault(record)`; see [Catalogs
 
 | Field | Type | Default | Description |
 |------|------|------|------|
-| `energy` | `int` | `0` | Battery level |
-| `current` | `float` | `0.0` | Current |
-| `voltage` | `float` | `0.0` | Voltage |
-| `temperature` | `int` | `0` | Temperature |
+| `energy` | `int` | `0` | Battery level (state of charge), **0–100 in percent**; a value outside `0–100` marks invalid upstream data and is reported as-is, not clamped |
+| `current` | `float` | `0.0` | Current in **amperes (A)** |
+| `voltage` | `float` | `0.0` | Voltage in **volts (V)** |
+| `temperature` | `int` | `0` | Temperature in **degrees Celsius (°C)** |
 | `is_charging` | `bool` | `False` | Whether charging |
+
+Units are part of the contract: do not rescale `energy` / `current` / `voltage` / `temperature` before display. When a rail reports no battery present, connected or in place, the fields keep their defaults (`0` / `0.0` / `0` / `False`) — treat the whole bag as unavailable rather than reading the zeros as measurements.
 
 Shared read-only queries:
 
