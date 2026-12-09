@@ -71,6 +71,58 @@
     "zh": "Python API 参考",
     "en": "Python API Reference"
   },
+  "cppApi": {
+    "zh": "C++ API 参考",
+    "en": "C++ API Reference"
+  },
+  "pythonTrack": {
+    "zh": "Python 文档",
+    "en": "Python Documentation"
+  },
+  "cppTrack": {
+    "zh": "C++ 文档",
+    "en": "C++ Documentation"
+  },
+  "pythonTrackHome": {
+    "zh": "Python SDK",
+    "en": "Python SDK"
+  },
+  "cppTrackHome": {
+    "zh": "C++ SDK",
+    "en": "C++ SDK"
+  },
+  "robotSystemTrack": {
+    "zh": "机器人系统",
+    "en": "Robot System"
+  },
+  "robotSystemInstall": {
+    "zh": "安装与升级",
+    "en": "Install & Upgrade"
+  },
+  "robotSystemConfig": {
+    "zh": "配置",
+    "en": "Configuration"
+  },
+  "compatibility": {
+    "zh": "版本配套",
+    "en": "Version Compatibility"
+  },
+  "trackSwitch": {
+    "zh": "语言",
+    "en": "Language"
+  },
+  "examples": {
+    "zh": "示例",
+    "en": "Examples"
+  },
+  "apiReference": {
+    "zh": "API 参考",
+    "en": "API Reference"
+  },
+  "cppQuickStart": {
+    "zh": "第一个 C++ 程序",
+    "en": "Your First C++ Program"
+  },
   "troubleshooting": {
     "zh": "故障排除",
     "en": "Troubleshooting"

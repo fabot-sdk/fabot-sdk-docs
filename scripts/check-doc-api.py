@@ -59,13 +59,17 @@ def resolve_sdk(explicit: str | None) -> str | None:
 
 
 def collect(lang: str) -> set[tuple[str, str, str]]:
-    pages = glob.glob(str(REPO / "docs" / lang / "**/*.md"), recursive=True)
+    # Only the Python track documents Python API. C++ pages are checked by
+    # check-doc-api-cpp.py, and the shared robot-system pages carry no robot.* calls.
+    pages = glob.glob(str(REPO / "docs" / lang / "python" / "**" / "*.md"), recursive=True)
     found: set[tuple[str, str, str]] = set()
     for page in pages:
-        # Migration pages deliberately contain 1.0.x snippets.
-        if "migration-1.0-to-1.1" in page:
-            continue
         text = Path(page).read_text(encoding="utf-8")
+        # Migration pages deliberately show 1.0.x symbols that no longer exist, so
+        # they are exempt. Match on the page's own frontmatter title rather than the
+        # filename, since the page was renamed to the symmetric slot name.
+        if "1.0.x" in text[:600] or "1.0.x" in page:
+            continue
         rel = Path(page).relative_to(REPO / "docs" / lang).as_posix()
         for pattern in CALL_PATTERNS:
             for match in pattern.finditer(text):

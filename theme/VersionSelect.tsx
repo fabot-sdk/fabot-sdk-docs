@@ -71,7 +71,10 @@ function restPath(pathname: string, runtimeBase: string): string {
 function versionHome(catalog: VersionCatalog, version: VersionItem, rest: string): string {
   const root = normalizeBase(catalog.siteRoot);
   const prefix = `${root}${version.prefix}` || '/';
-  return rest.startsWith('/en') ? `${prefix}/en/` : `${prefix}/`;
+  // 除默认语言外，其余语言带前缀（目前只有 /en）。落版本首页时保留语言，
+  // 否则切版本会把英文读者送回中文站。
+  const localeMatch = rest.match(/^\/(en)(?=\/|$)/);
+  return localeMatch ? `${prefix}/${localeMatch[1]}/` : `${prefix}/`;
 }
 
 const FALLBACK_CATALOG: VersionCatalog = {

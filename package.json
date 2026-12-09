@@ -12,7 +12,9 @@
     "build:offline": "npm run build",
     "preview:versions": "RSPRESS_OUT_DIR=dist rspress preview",
     "serve:versions": "npm run build:versions && npm run preview:versions",
-    "check:api": "python3 -I scripts/check-doc-api.py"
+    "check:api": "python3 -I scripts/check-doc-api.py",
+    "check:api:cpp": "python3 -I scripts/check-doc-api-cpp.py",
+    "check:symmetry": "python3 -I scripts/check-track-symmetry.py"
   },
   "engines": {
     "node": "^20.19.0 || >=22.12.0"

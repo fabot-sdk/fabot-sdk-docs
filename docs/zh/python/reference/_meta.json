@@ -1,0 +1,36 @@
+[
+  "index",
+  "robot",
+  "catalogs",
+  "error-codes",
+  "frames",
+  "types",
+  "io",
+  "screen",
+  "chassis",
+  "motion",
+  "arm",
+  "arms",
+  "body",
+  "gripper",
+  "hand",
+  "head",
+  "light",
+  "power",
+  "teleop",
+  "voice",
+  "lift",
+  "camera",
+  {
+    "type": "dir",
+    "name": "skills",
+    "label": "技能",
+    "collapsed": true
+  },
+  {
+    "type": "dir",
+    "name": "services",
+    "label": "平台服务",
+    "collapsed": true
+  }
+]

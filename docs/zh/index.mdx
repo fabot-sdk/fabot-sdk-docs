@@ -9,78 +9,88 @@ import { LlmsPrompt } from '@theme';
 
 # Fabot SDK 文档
 
-Fabot SDK 是面向集成开发者的客户端开发包，用于在应用侧连接、控制并监控一台 Fabot 机器人。本文档覆盖客户端 SDK（`fabot-sdk` Python wheel），以及机器人主机上那套软件（下称**机器人系统**）的安装、配置与现场运维；不含机器人内部实现。机器人系统通常随机器人预装，需要自行安装或重配时见 [机器人系统安装与升级](./getting-started/install/robot-system.md)。
+fabot SDK 是面向集成开发者的客户端开发包，跑在你的应用进程里，用于连接、控制并监控一台 fabot 机器人。它有两种语言的产品入口，接口面基本对齐、同源同版本：
 
-- **Python**：`fabot-sdk`（import 名 `fabot`），要求 Python ≥ 3.12
-- 本站对应 SDK **1.2.0-dev.16**；与已安装版本不一致时以 `fabot.__version__` 为准，见 [版本配套](./getting-started/install/compatibility.md)
+- **Python** —— `fabot-sdk` wheel，import 名 `fabot`，要求 Python ≥ 3.12，提供同步与 asyncio 两套 API
+- **C++** —— `fabot-sdk-cpp` 归档，库 `libfabot_sdk.so`，要求 C++17 与 CMake ≥ 3.24，用 `find_package(fabot_sdk)` 集成
 
-## 一分钟上手
+两者通过 Zenoh native + FlatBuffers 与机器人上的控制面通信，**不依赖 ROS**，可以运行在任意满足依赖的主机上。机器人主机上那套提供控制面的软件（下称**机器人系统**）通常随机器人预装，它的安装、配置与现场运维另有一组页面。
 
-安装 SDK 后（见 [安装与配置](./getting-started/install/index.md)），几行代码即可连接机器人并调用能力：
+本站对应 SDK **1.2.0-dev.16**。与已安装版本不一致时以 `fabot.__version__` / `Robot::sdk_version()` 为准，见 [版本配套](./robot-system/compatibility.md)。
+
+## 选择你的语言
+
+两份文档逐页对应，顶栏右侧的「语言」下拉可以在任意页面之间直接切换。
+
+:::note Python 文档
+**适用**：应用侧脚本、数据处理、快速验证，或已经在用 Python 的服务。
+
+**入口**：[概述与架构](./python/getting-started/overview.md) · [安装 Python SDK](./python/getting-started/install.md) · [第一个程序](./python/getting-started/quickstart.md) · [API 参考](./python/reference/index.md)
+:::
+
+:::note C++ 文档
+**适用**：对时延敏感的控制回路、已有 C++ 代码库，或需要嵌入实时系统的场景。
+
+**入口**：[概述与架构](./cpp/getting-started/overview.md) · [安装 C++ SDK](./cpp/getting-started/install.md) · [第一个程序](./cpp/getting-started/quickstart.md) · [API 参考](./cpp/reference/index.md)
+:::
+
+## SDK 提供什么
+
+不论哪种语言，SDK 都提供同一套能力模型：
+
+| 概念 | 说明 |
+|------|------|
+| **能力 Capability** | 机器人上的领域功能单元，装在槽位（Slot）上。16 个模块、24 个槽位：机械臂、底盘、相机、语音、IO 等 |
+| **技能 Skill** | 跨多个能力组合出的高层语义单元：多相机时间同步、语音转写与意图 |
+| **平台服务 Service** | 机器人侧的常驻进程，SDK 只做启停与配置 |
+| **整机入口** | 连接、状态、急停、日志、指标、事件、坐标系、整机配置 |
+
+调用分三种形态：**Command**（同步请求-响应）、**Operation**（长时任务，可查进度、可取消）、**Channel**（服务端主动推送的数据流，带 QoS）。
+
+## 先跑通一条连接
+
+安装 SDK 后，最少的代码就能确认整条链路通不通：
 
 ```python
 from fabot import Robot
 
-# 显式端点：本机回环地址 + 控制面端口（默认 7557）
-with Robot.connect("127.0.0.1", 7557) as robot:
+with Robot.connect("127.0.0.1", 7557) as robot:   # 本机可省略地址：Robot.connect()
     robot.wait_ready()
     print(robot.version(), robot.sdk_version)
-    state = robot.state()
-    print(state.mode.name, state.health.name)
-    if robot.screen.has_adapter:
-        robot.screen.show_text("Hello, fabot!")
 ```
-
-SDK 与机器人控制面在同一台主机上时（例如在机器人本体上开发），不用记地址：`Robot.connect()` 按默认配置自动发现端点。
-
-```python
-from fabot import Robot
-
-with Robot.connect() as robot:      # 本机使用，不传 IP
-    robot.wait_ready()
-    print(robot.version())
-```
-
-预期输出（值随现场变化，能打印即说明连通；`RobotMode` / `HealthState` 是 `IntEnum`，直接打印是数字，所以用 `.name` 取名称）：
 
 ```console
 1.2.0-dev.16 1.2.0-dev.16
-Idle Normal
 ```
 
-:::note 先确认这台机器人装了什么
-`wait_ready()` 只等已绑定且标记为必需的槽位，未装的能力会被静默跳过。完整的三段式上手（连通 → 探测槽位 → 调用能力）见 [第一个程序](./getting-started/quickstart.md)。
-:::
+C++ 的等价写法（`connect` 返回 `Future<Result<Robot>>`）：
 
-没有机器人也可以先离线开发：`Robot.mock()` 提供无需硬件的仿真入口，见 [Mock 测试](./usage/testing/mock.md)。
+```cpp
+auto result = fabot::Robot::connect("127.0.0.1", 7557).get();
+if (!result) {
+    return 1;
+}
+auto robot = std::move(result.value());
+robot.wait_ready();
+std::cout << robot.version() << ' ' << fabot::Robot::sdk_version() << '\n';
+```
 
-## 阅读导航
+没有机器人也能开发：`Robot.mock()` / `Robot::mock()` 不打开传输，见 [Python Mock](./python/usage/testing/mock.md) 与 [C++ Mock](./cpp/usage/testing/mock.md)。
 
-文档分三大章节：**入门**先跑起来，**章节**讲透通用机制与示例，**参考**供查阅。
+## 机器人系统
 
-**入门（Getting Started）**
+SDK 连的是机器人主机上的**机器人系统**，它负责控制面、能力实现、技能与平台服务。通常是预装的，应用开发不需要部署；需要自己装机、升级、改配置或现场排障时看这里：
 
 | 页面 | 内容 |
 |------|------|
-| [概述与架构](./getting-started/overview.md) | SDK 在系统中的位置、术语、两层 API |
-| [安装与配置](./getting-started/install/index.md) | 环境要求、Python 安装、机器人系统安装与配置、版本配套 |
-| [快速开始](./getting-started/quickstart.md) | 三段式上手：连通、探测槽位、调用能力 |
+| [安装与升级](./robot-system/install.md) | 发行物内容、安装、备用槽升级与回滚、卸载 |
+| [配置](./robot-system/config.md) | 配置来源、端口与环境变量、首次开机配置 |
+| [版本配套](./robot-system/compatibility.md) | 两端版本核对、版本号读法 |
+| [运维与本地控制台](./robot-system/operations.md) | `fabot` 命令、`fabot console` 界面 |
 
-**章节（Sections）**
+## 两套 SDK 的差异
 
-| 页面 | 内容 | 适合人群 |
-|------|------|----------|
-| [常规操作](./usage/index.md) | 五个主题章：基础机制、数据与状态、错误与诊断、配置技能与服务、测试迁移与背景 | 所有读者 |
-| [Python 示例](./examples/python/index.md) | 按能力的完整 Python 示例 | 应用开发 |
-| [机器人系统运维与本地控制台](./usage/testing/robot-system.md) | `fabot` 命令、`fabot console` 界面、服务启停 | 现场运维 |
-| [故障排除](./troubleshooting.md) | 连不上、`wait_ready`、Operation 失败、急停恢复、坐标系、抓帧与升降柱问题 | 所有读者 |
-
-**参考（Reference）**
-
-| 页面 | 内容 | 适合人群 |
-|------|------|----------|
-| [参考总览](./reference/python/index.md) | Robot 入口、诊断码、文本目录、通用类型、各能力模块，以及技能与平台服务的接口参考 | 应用开发 |
-| [更新日志](./changelog.md) | 各版本新增、变更、修复与兼容性说明 | 升级前查阅 |
+C++ 与 Python 同源同版本，但有若干刻意的不同：`Result` / `Future` 错误传递、运动接口只收 request 对象、坐标系接口少三个方法、Mock 通道需要注入。完整对照见 [C++ 从 Python 迁移](./cpp/usage/testing/migration.md)。
 
 ## 用 AI 读这份文档
 
@@ -91,7 +101,3 @@ Idle Normal
 <LlmsPrompt file="llms-full.txt" />
 
 顶栏「下载」下拉也能直接下载这两个文件，以及任意页面的 Markdown。想让 AI 只读某一页时，把浏览器地址栏的 `.html` 换成 `.md` 再把地址给它。
-
-## 版本配套
-
-两端版本的查看方式与同版本发布的约定见 [版本配套](./getting-started/install/compatibility.md)。

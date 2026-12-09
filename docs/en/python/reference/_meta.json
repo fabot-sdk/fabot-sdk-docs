@@ -1,0 +1,36 @@
+[
+  "index",
+  "robot",
+  "catalogs",
+  "error-codes",
+  "frames",
+  "types",
+  "io",
+  "screen",
+  "chassis",
+  "motion",
+  "arm",
+  "arms",
+  "body",
+  "gripper",
+  "hand",
+  "head",
+  "light",
+  "power",
+  "teleop",
+  "voice",
+  "lift",
+  "camera",
+  {
+    "type": "dir",
+    "name": "skills",
+    "label": "Skills",
+    "collapsed": true
+  },
+  {
+    "type": "dir",
+    "name": "services",
+    "label": "Platform Services",
+    "collapsed": true
+  }
+]

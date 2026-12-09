@@ -1,0 +1,79 @@
+---
+title: 诊断码参考
+status: draft
+description: C++ SDK 的诊断码：FabotError.code 的编码结构、ErrorCategory 分类、如何查文案，以及 Python 文本目录在 C++ 侧的替代做法。
+owner: fabot-core
+updated: 2026-12-09
+---
+
+# 诊断码参考
+
+C++ SDK 的错误码与 Python 共用同一套 32 位诊断码。C++ 不提供 `Catalogs` 那样的本地化文本目录，但码本身、编码结构以及查文案的方式都一样。
+
+## 编码结构
+
+诊断码是 32 位整数，按域 / 模块 / 序号分段：
+
+| 位段 | 含义 |
+|------|------|
+| 高字节 | 领域（domain） |
+| 次字节 | 模块（module） |
+| 低 16 位 | 该模块内序号 |
+
+域的划分与模块归属与 Python 完全一致，见 [Python 诊断码参考](../../python/reference/error-codes.md) 的「领域」「模块」两张表。C++ 侧不需要另记一份。
+
+## 在 C++ 里拿到诊断码
+
+同步层抛 `std::runtime_error` 时**只带 message，不带码**。要拿码，走传输层：
+
+```cpp
+auto resolved = robot._client().resolve("arm").get();
+if (!resolved) {
+    const auto error = resolved.error();
+    std::cout << "0x" << std::hex << error.code << ' '
+              << static_cast<int>(error.category) << ' '
+              << error.message << '\n';
+}
+```
+
+`FabotError` 的字段：
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `code` | `std::uint32_t` | 32 位诊断码 |
+| `message` | `std::string` | 服务端给的文本；构造时若未给，是 `0x%08X` 形式的码 |
+| `category` | `ErrorCategory` | 客户端本地分类，**不随协议传递** |
+
+`ErrorCategory` 的 10 个取值与含义见 [命令与长时操作](../usage/basics/commands-operations.md) 的错误一节。
+
+## 查文案
+
+C++ 没有文本目录 API。三种做法：
+
+| 做法 | 适用 |
+|------|------|
+| 用码查 [Python 诊断码参考](../../python/reference/error-codes.md) | 开发期对照；码表两套 SDK 共用 |
+| 在机器人主机上 `fabot doctor` 或查日志 | 现场定位，机器人系统会把码渲染成文本 |
+| 自己按码维护一张文案表 | 需要在应用界面上展示可读错误时 |
+
+应用侧建议：把 `code` 原样记进日志（它是稳定标识），把 `message` 只当辅助信息——服务端文本可能随版本变化。
+
+## 处置策略
+
+按 `category` 分流：
+
+| category | 建议 |
+|----------|------|
+| `Timeout` / `TransportError` / `Unavailable` | 可重试；退避后重连 |
+| `ResourceConflict` | 等占用方释放，或改用排队 |
+| `InvalidArgument` | 不重试，修参数 |
+| `NotFound` / `Unauthorized` | 不重试，修配置或权限 |
+| `ProtocolIncompatible` | 两端版本不一致，先对齐版本 |
+| `Canceled` | 调用方主动取消，不算故障 |
+| `Internal` | 记录完整码与上下文，报给支持 |
+
+## 相关
+
+- [错误处理](../usage/diagnostics/errors.md)：完整错误模型与重试写法
+- [Python 诊断码参考](../../python/reference/error-codes.md)：码表与文案
+- [命令与长时操作](../usage/basics/commands-operations.md)：`Result` 与同步层的差异

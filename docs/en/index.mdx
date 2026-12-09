@@ -9,78 +9,88 @@ import { LlmsPrompt } from '@theme';
 
 # Fabot SDK Documentation
 
-The Fabot SDK is a client development kit for integrators: it connects to, controls and monitors a Fabot robot from your application. This documentation covers the client SDK (the `fabot-sdk` Python wheel) together with installing, configuring and operating the software on the robot host (the **robot system** below); it does not cover robot internals. The robot system usually ships with the robot — to install or reconfigure it yourself, see [Installing & Upgrading the Robot System](./getting-started/install/robot-system.md).
+The fabot SDK is a client development kit for integrators. It runs inside your application process and connects to, controls and monitors a fabot robot. It ships two language entry points that share one version line and a largely aligned interface:
 
-- **Python**: `fabot-sdk` (import name `fabot`), requires Python ≥ 3.12
-- This site documents **fabot-sdk 1.2.0-dev.16**; when it disagrees with your installation, `fabot.__version__` wins — see [Version Compatibility](./getting-started/install/compatibility.md)
+- **Python** — the `fabot-sdk` wheel, import name `fabot`, requires Python ≥ 3.12, with both synchronous and asyncio APIs
+- **C++** — the `fabot-sdk-cpp` archive, library `libfabot_sdk.so`, requires C++17 and CMake ≥ 3.24, consumed via `find_package(fabot_sdk)`
 
-## One-minute quick start
+Both talk to the robot control plane over Zenoh native plus FlatBuffers and **do not depend on ROS**, so they run on any host that meets the dependencies. The software on the robot host that provides the control plane (the **robot system**) normally ships with the robot; its install, configuration and on-site operations have their own pages.
 
-After installing the SDK (see [Installation & Configuration](./getting-started/install/index.md)), a few lines connect to the robot and call a capability:
+This site documents SDK **1.2.0-dev.16**. When it disagrees with your installation, `fabot.__version__` / `Robot::sdk_version()` wins — see [Version Compatibility](./robot-system/compatibility.md).
+
+## Pick your language
+
+The two documentation tracks are page-for-page counterparts; the "Language" dropdown at the top right switches between them from any page.
+
+:::note Python documentation
+**Best for**: application scripts, data processing, quick validation, or services already written in Python.
+
+**Start here**: [Overview & Architecture](./python/getting-started/overview.md) · [Installing the Python SDK](./python/getting-started/install.md) · [Your First Program](./python/getting-started/quickstart.md) · [API Reference](./python/reference/index.md)
+:::
+
+:::note C++ documentation
+**Best for**: latency-sensitive control loops, existing C++ codebases, or embedding into real-time systems.
+
+**Start here**: [Overview & Architecture](./cpp/getting-started/overview.md) · [Installing the C++ SDK](./cpp/getting-started/install.md) · [Your First Program](./cpp/getting-started/quickstart.md) · [API Reference](./cpp/reference/index.md)
+:::
+
+## What the SDK gives you
+
+Whichever language you pick, the capability model is the same:
+
+| Concept | Meaning |
+|---------|---------|
+| **Capability** | A domain feature unit on the robot, installed into a slot. 16 modules across 24 slots: arms, chassis, cameras, voice, IO, and more |
+| **Skill** | A higher-level semantic unit composed from several capabilities: multi-camera time sync, voice transcription and intent |
+| **Platform service** | A resident robot-side process; the SDK only manages its lifecycle and config |
+| **Robot entries** | Connection, state, e-stop, logs, metrics, events, frames, whole-robot config |
+
+Calls come in three shapes: **Command** (synchronous request/response), **Operation** (long-running, with progress and cancellation), and **Channel** (server-pushed streams with QoS).
+
+## Prove the connection first
+
+Once the SDK is installed, the smallest program confirms the whole chain:
 
 ```python
 from fabot import Robot
 
-# Explicit endpoint: loopback address plus the control-plane port (7557 by default)
-with Robot.connect("127.0.0.1", 7557) as robot:
+with Robot.connect("127.0.0.1", 7557) as robot:   # on the same host: Robot.connect()
     robot.wait_ready()
     print(robot.version(), robot.sdk_version)
-    state = robot.state()
-    print(state.mode.name, state.health.name)
-    if robot.screen.has_adapter:
-        robot.screen.show_text("Hello, fabot!")
 ```
-
-When the SDK and the robot control plane run on the same host (for example, developing on the robot itself), skip the address — `Robot.connect()` discovers the endpoint from the default configuration:
-
-```python
-from fabot import Robot
-
-with Robot.connect() as robot:      # local use, no IP needed
-    robot.wait_ready()
-    print(robot.version())
-```
-
-Expected output (values follow the live state; anything that prints proves connectivity — `RobotMode` / `HealthState` are `IntEnum`s, so print `.name` to get names instead of numbers):
 
 ```console
 1.2.0-dev.16 1.2.0-dev.16
-Idle Normal
 ```
 
-:::note Check what this robot actually carries
-`wait_ready()` only waits for slots that are bound and marked essential; capabilities that are not installed are skipped silently. The full three-stage walkthrough (connect → probe slots → call capabilities) is in [Your First Program](./getting-started/quickstart.md).
-:::
+The C++ equivalent (`connect` returns `Future<Result<Robot>>`):
 
-No robot at hand? Develop offline first: `Robot.mock()` gives you a hardware-free entry, see [Mock Testing](./usage/testing/mock.md).
+```cpp
+auto result = fabot::Robot::connect("127.0.0.1", 7557).get();
+if (!result) {
+    return 1;
+}
+auto robot = std::move(result.value());
+robot.wait_ready();
+std::cout << robot.version() << ' ' << fabot::Robot::sdk_version() << '\n';
+```
 
-## Reading guide
+No robot at hand? `Robot.mock()` / `Robot::mock()` opens no transport — see [Python Mock](./python/usage/testing/mock.md) and [C++ Mock](./cpp/usage/testing/mock.md).
 
-The docs are organized into three chapters: **Getting Started** gets you running, **Sections** covers the shared mechanics and examples in depth, and **Reference** is for lookup.
+## Robot system
 
-**Getting Started**
+What the SDK connects to is the **robot system** on the robot host: it provides the control plane, capability implementations, skills and platform services. It is normally preinstalled, so application development does not need it. For installing, upgrading, reconfiguring or troubleshooting on site:
 
-| Page | Content |
-|------|---------|
-| [Overview & Architecture](./getting-started/overview.md) | Where the SDK sits, terminology, the two API layers |
-| [Installation & Configuration](./getting-started/install/index.md) | Requirements, Python install, robot-system install and configuration, version compatibility |
-| [Quick Start](./getting-started/quickstart.md) | Three stages: connect, probe slots, call capabilities |
+| Page | Contents |
+|------|----------|
+| [Install & Upgrade](./robot-system/install.md) | Release contents, install, standby-slot upgrade and rollback, uninstall |
+| [Configuration](./robot-system/config.md) | Config sources, ports and environment variables, first-boot setup |
+| [Version Compatibility](./robot-system/compatibility.md) | Checking both versions, reading a version number |
+| [Operations & Local Console](./robot-system/operations.md) | The `fabot` command and the `fabot console` UI |
 
-**Sections**
+## Where the two SDKs differ
 
-| Page | Content | Audience |
-|------|---------|----------|
-| [Usage](./usage/index.md) | Five themed chapters: basics, data & status, errors & diagnostics, configuration / skills / services, testing / migration / background | Everyone |
-| [Python Examples](./examples/python/index.md) | Complete examples per capability | Application developers |
-| [Robot System Operations & Local Console](./usage/testing/robot-system.md) | The `fabot` command, the `fabot console` UI, service start and stop | On-site operations |
-| [Troubleshooting](./troubleshooting.md) | Connection failures, `wait_ready`, Operation failures, e-stop recovery, frames, camera capture and lift motion | Everyone |
-
-**Reference**
-
-| Page | Content | Audience |
-|------|---------|----------|
-| [Reference Overview](./reference/python/index.md) | Python API reference for the robot entry, diagnostic codes, every capability module, plus skills and platform services | Application developers |
-| [Changelog](./changelog.md) | What changed in each release, with compatibility notes | Read before upgrading |
+C++ and Python share one version line but differ in deliberate ways: `Result` / `Future` error propagation, request objects for motion calls, three missing frames methods, and mock channels needing injection. The full comparison is in [C++ Migrating from Python](./cpp/usage/testing/migration.md).
 
 ## Reading this documentation with AI
 
@@ -91,7 +101,3 @@ This site ships machine-readable exports for AI / LLM tools. Click "Copy Prompt"
 <LlmsPrompt file="llms-full.txt" />
 
 The Download menu in the top bar also serves both files, plus the Markdown of any page. To have the AI read just one page, change `.html` to `.md` in the address bar and hand it that URL.
-
-## Version compatibility
-
-See [Version Compatibility](./getting-started/install/compatibility.md) for how to check both versions and the one-version-number release convention.

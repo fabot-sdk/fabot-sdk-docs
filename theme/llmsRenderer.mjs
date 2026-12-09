@@ -23,17 +23,17 @@ function sdkVersion() {
 // 兜底组非空时构建期在 stderr 提示，提醒补充规则而不是悄悄堆进大桶。
 const GROUP_RULES_ZH = [
   ['入门', ['/', 'getting-started/']],
-  ['常规操作', ['usage/']],
-  ['示例', ['examples/']],
-  ['Python API 参考', ['reference/']],
+  ['Python 文档', ['python/']],
+  ['C++ 文档', ['cpp/']],
+  ['机器人系统', ['robot-system/']],
   ['运维与迁移', ['troubleshooting', 'changelog']],
 ];
 
 const GROUP_RULES_EN = [
   ['Getting Started', ['/', 'getting-started/']],
-  ['Usage', ['usage/']],
-  ['Examples', ['examples/']],
-  ['Python API Reference', ['reference/']],
+  ['Python Documentation', ['python/']],
+  ['C++ Documentation', ['cpp/']],
+  ['Robot System', ['robot-system/']],
   ['Operations & Migration', ['troubleshooting', 'changelog']],
 ];
 
@@ -56,16 +56,16 @@ function absoluteUrl(siteOriginValue, path) {
 }
 
 const SUMMARY_ZH = version => [
-  '> fabot 机器人的 Python 客户端 SDK（wheel 名 fabot-sdk，import 名 fabot）文档索引。',
-  `> 本站对应 SDK ${version}，要求 Python ≥ 3.12；纯 Python，不依赖 ROS。`,
+  '> fabot 机器人的客户端 SDK 文档索引：Python（wheel 名 fabot-sdk，import 名 fabot）与 C++（发行包 fabot-sdk-cpp，库 libfabot_sdk.so）。',
+  `> 本站对应 SDK ${version}。Python 要求 ≥ 3.12；C++ 要求 C++17 与 CMake ≥ 3.24，经 find_package(fabot_sdk) 集成。两套 SDK 同源同版本，不依赖 ROS。`,
   '> 全文快照（全部页面合并为单个 Markdown 文件）：{llmsFull}',
   '> 英文版：{otherLlms}',
 ].join('\n');
 
 const SUMMARY_EN = version => [
-  '> Document index for the Python client SDK of fabot robots (wheel fabot-sdk, import name fabot).',
-  `> This site documents SDK ${version}; requires Python ≥ 3.12, pure Python, no ROS dependency.`,
-  '> Full-text snapshot (all pages merged into one Markdown file): {llmsFull}',
+  '> Document index for the fabot robot client SDKs: Python (wheel fabot-sdk, import name fabot) and C++ (archive fabot-sdk-cpp, library libfabot_sdk.so).',
+  `> This site documents SDK ${version}. Python requires ≥ 3.12; C++ requires C++17 and CMake ≥ 3.24, consumed via find_package(fabot_sdk). Both SDKs share one version line and do not depend on ROS.`,
+  '> Full-text snapshot (all pages merged into a single Markdown file): {llmsFull}',
   '> 中文版: {otherLlms}',
 ].join('\n');
 

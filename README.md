@@ -1,6 +1,6 @@
 # fabot_sdk_docs
 
-fabot SDK（`fabot-sdk` Python wheel）与机器人系统的用户文档仓库，使用 [Rspress](https://rspress.rs/) 构建中英双语静态站点。当前站点只发布 Python 文档。
+fabot SDK（Python wheel `fabot-sdk` 与 C++ 归档 `fabot-sdk-cpp`）与机器人系统的用户文档仓库，使用 [Rspress](https://rspress.rs/) 构建中英双语静态站点。
 
 - 范围：SDK 用户面（应用侧如何连接、控制、监控机器人），以及机器人主机上那套软件（**机器人系统**）的安装、配置与现场运维。
 - 不覆盖：机器人系统内部设计、发行流程与 CI 细节。
@@ -9,27 +9,24 @@ fabot SDK（`fabot-sdk` Python wheel）与机器人系统的用户文档仓库�
 
 ```text
 docs/
-├── zh/                     # 中文（默认语言，URL 无前缀）
-│   ├── index.md            # 首页
-│   ├── getting-started/    # 入门
-│   │   ├── overview.md     # 概览（SDK 位置、术语、两层 API）
-│   │   ├── install/        # 安装与配置
-│   │   │   ├── index.md            # 安装总览（SDK + 机器人系统两条线）
-│   │   │   ├── requirements.md     # 环境要求
-│   │   │   ├── python.md           # 安装 Python SDK
-│   │   │   ├── robot-system.md     # 机器人系统安装与升级
-│   │   │   ├── robot-system-config.md  # 机器人系统配置
-│   │   │   └── compatibility.md    # 版本配套
-│   │   └── quickstart.md   # 第一个程序
-│   ├── usage/              # 常规操作（基础机制、数据与状态、错误与诊断、配置技能与服务、测试迁移）
-│   ├── examples/python/    # 使用示例（index + 按能力的完整示例）
-│   ├── reference/python/   # 接口参考（Robot 入口 + 16 个能力模块 + 技能 + 平台服务）
-│   ├── troubleshooting.md  # 故障排除
-│   └── changelog.md        # 更新日志（按版本倒序）
-└── en/                     # 英文（URL 前缀 /en/），页面路径与 zh 一一对应
+├── zh/                       # 中文（默认语言，URL 无前缀）
+│   ├── index.mdx             # 首页：三条入口
+│   ├── getting-started/      # 安装总览（两套 SDK + 机器人系统）
+│   ├── python/               # Python 文档轨（与 cpp/ 逐路径对称）
+│   │   ├── getting-started/  #   overview · requirements · install · quickstart
+│   │   ├── usage/            #   basics / data / diagnostics / configuration / testing
+│   │   ├── examples/         #   21 页，按能力分页
+│   │   ├── reference/        #   Robot + 诊断码 + 16 模块 + skills/ + services/
+│   │   ├── troubleshooting.md
+│   │   └── changelog.md
+│   ├── cpp/                  # C++ 文档轨（槽位与 python/ 完全相同）
+│   │   └── …                 #   同 74 个页面槽位
+│   └── robot-system/         # 机器人系统（语言无关，两轨共用）
+│       ├── install.md · config.md · compatibility.md · operations.md
+└── en/                       # 英文（URL 前缀 /en/），页面路径与 zh 一一对应
 ```
 
-示例与 API 在 `examples/python/`、`reference/python/`。概念页（`overview` / `usage` / `troubleshooting` / `changelog`）只写 Python；`install/` 同时覆盖 SDK 与机器人系统。
+**两轨完全对称**：`docs/<lang>/python/` 与 `docs/<lang>/cpp/` 的页面槽位逐一对应（各 74 页），顶栏「语言」下拉按路径一一跳转。内容各自按该 SDK 重写，不是复制：C++ 侧讲 `Result` / `Future`、request 对象式运动接口、坐标系缺口等差异；Python 侧是既有的 `fabot.Robot` 写法。机器人系统不属于任一 SDK，单独放在 `robot-system/`，两轨共用。`npm run check:symmetry` 会校验两轨路径集合完全相等。
 
 ## 多语言约定
 
@@ -51,7 +48,9 @@ docs/
 npm install
 
 npm run dev       # 本地预览（含热重载），右上角切换语言
-npm run check:api  # 校验文档里出现的 robot.<slot>.<method> 在当前 SDK 上都存在
+npm run check:api      # 校验 Python 文档里的 robot.<slot>.<method> 在当前 SDK 上都存在
+npm run check:api:cpp  # 校验 C++ 文档里的方法名在生成头中都存在
+npm run check:symmetry # 校验 python/ 与 cpp/ 两轨页面槽位完全对称
 npm run build     # 只构建，输出 doc_build/（中文无前缀，英文在 en/），不启动服务
 npm run preview   # 用本地 HTTP 服务预览已构建的 doc_build/
 npm run serve     # 构建 + 预览一步到位（要验证下载用这个）
@@ -74,7 +73,7 @@ npm run serve     # 构建 + 预览一步到位（要验证下载用这个）
 - 全站索引：`llms.txt`，按站点信息架构分组列出全部页面与一段摘要（英文为 `en/llms.txt`）。
 - 整站离线包：`downloads/fabot-sdk-docs-<version>-offline.zip`，解压后双击 `index.html` 即可离线浏览（见下节）。
 
-这些文件由 `rspress.config.ts` 中的 `llms: true` 生成，`llms.txt` 的组装由 `theme/llmsRenderer.mjs` 接管（内置管线会把首页漏掉、全部页面落进单一 Others 桶，且没有摘要；渲染器负责补收首页、按「入门 / 常规操作 / 示例 / Python API 参考 / 运维与迁移」分组、在 H1 下写摘要块——SDK 版本基线读 `package.json`，并给出 `llms-full.txt` 与英文版入口）。`llms.txt` 条目的描述取各页 frontmatter 的 `description`（没有时回退到 Rspress 的自动首段提取），所以**内容以条目列表或表格开头的页面（全部 API 参考页）必须手写 `description`**，否则条目没有描述。frontmatter `description` 含半角「冒号+空格」时必须用双引号包裹整行，否则 YAML 解析会静默失败（整份 frontmatter 丢失、标题回退为空）。链接是绝对 URL，来自 `rspress.config.ts` 的 `siteOrigin`。`docs/public/robots.txt` 里声明了这四个文件供爬虫与 agent 发现。
+这些文件由 `rspress.config.ts` 中的 `llms: true` 生成，`llms.txt` 的组装由 `theme/llmsRenderer.mjs` 接管（内置管线会把首页漏掉、全部页面落进单一 Others 桶，且没有摘要；渲染器负责补收首页、按「入门 / Python 文档 / C++ 文档 / 机器人系统 / 运维与迁移」分组、在 H1 下写摘要块——SDK 版本基线读 `package.json`，并给出 `llms-full.txt` 与英文版入口）。`llms.txt` 条目的描述取各页 frontmatter 的 `description`（没有时回退到 Rspress 的自动首段提取），所以**内容以条目列表或表格开头的页面（全部 API 参考页）必须手写 `description`**，否则条目没有描述。frontmatter `description` 含半角「冒号+空格」时必须用双引号包裹整行，否则 YAML 解析会静默失败（整份 frontmatter 丢失、标题回退为空）。链接是绝对 URL，来自 `rspress.config.ts` 的 `siteOrigin`。`docs/public/robots.txt` 里声明了这四个文件供爬虫与 agent 发现。
 
 下拉入口在 `theme/DownloadMenu.tsx`，样式在 `theme/download-menu.css`。下拉项的文案 key 在 `i18n.json`（`downloadRelease` / `downloadPage` / `downloadFull` / `downloadIndex` / `downloadOffline`）。
 

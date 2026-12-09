@@ -4,6 +4,7 @@ import { defineConfig } from '@rspress/core';
 import mermaid from 'rspress-plugin-mermaid';
 import { renderLlmsTxt } from './theme/llmsRenderer.mjs';
 import { offlineZipName } from './scripts/offline/downloads.mjs';
+import { buildSidebar } from './scripts/track-sidebar.mjs';
 
 // 离线包文件名由 package.json 的 version 决定，打包脚本按同一规则命名并放进
 // 构建产物的 downloads/，顶栏「下载」下拉据此链接（见 theme/DownloadMenu.tsx）。
@@ -27,13 +28,13 @@ export default defineConfig({
       lang: 'zh',
       label: '简体中文',
       title: 'Fabot SDK 文档',
-      description: 'Fabot 机器人软件平台 SDK 使用文档（Python）',
+      description: 'Fabot 机器人软件平台 SDK 使用文档（Python 与 C++）',
     },
     {
       lang: 'en',
       label: 'English',
       title: 'Fabot SDK Docs',
-      description: 'Fabot robot software platform SDK documentation (Python)',
+      description: 'Fabot robot software platform SDK documentation (Python and C++)',
     },
   ],
   // 发布地址：让 llms.txt / llms-full.txt 里的链接是绝对 URL（llms.txt 规范建议），
@@ -48,6 +49,9 @@ export default defineConfig({
   themeConfig: {
     // 下载入口放在顶栏，关闭内置在 H1 下的 LLMS UI
     llmsUI: false,
+    // 显式侧栏会接管自动生成（auto-nav-sidebar 检测到 sidebar 就跳过）。
+    // 键是路由前缀；rspress 归一化时会按语言加 /en 前缀，两条轨各一套三章结构。
+    sidebar: buildSidebar(),
   },
   builderConfig: {
     // 顶栏下载项需要离线包文件名；用构建期常量注入，前端不读配置也不猜版本

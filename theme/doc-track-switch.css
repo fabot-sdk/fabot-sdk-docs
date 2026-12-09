@@ -1,0 +1,39 @@
+/* Python / C++ 文档轨切换器。观感与 VersionSelect 一致，见 version-select.css。 */
+.doc-track-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-right: 0.75rem;
+  font-size: 0.875rem;
+  color: var(--rp-c-text-2);
+}
+
+.doc-track-switch__label {
+  white-space: nowrap;
+}
+
+.doc-track-switch__control {
+  border: 1px solid var(--rp-c-divider-light);
+  border-radius: 6px;
+  background: var(--rp-c-bg);
+  color: var(--rp-c-text-1);
+  padding: 0.2rem 0.4rem;
+  font-size: 0.875rem;
+}
+
+.doc-track-switch__control:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+/* 侧栏一级分组（首页 / 入门 / 章节 / 参考）加强为明确的标题层级：
+   Rspress 默认 font-weight:600，浅色主题下与正文对比不够，这里再拉开字号与字重。 */
+.rp-sidebar-section-header__left {
+  font-weight: 700;
+  font-size: 0.95rem;
+  letter-spacing: 0.01em;
+}
+
+.rp-sidebar-section-header {
+  margin-top: 20px;
+}

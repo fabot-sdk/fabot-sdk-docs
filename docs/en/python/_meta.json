@@ -1,0 +1,91 @@
+[
+  {
+    "type": "file",
+    "name": "index",
+    "label": "Home"
+  },
+  {
+    "type": "section-header",
+    "label": "Getting Started"
+  },
+  {
+    "type": "file",
+    "name": "getting-started/overview",
+    "label": "Overview"
+  },
+  {
+    "type": "file",
+    "name": "getting-started/install",
+    "label": "Installation & Configuration"
+  },
+  {
+    "type": "file",
+    "name": "getting-started/quickstart",
+    "label": "Quick Start"
+  },
+  {
+    "type": "section-header",
+    "label": "Sections"
+  },
+  {
+    "type": "file",
+    "name": "usage/index",
+    "label": "Usage"
+  },
+  {
+    "type": "dir",
+    "name": "usage/basics",
+    "label": "Basics",
+    "collapsed": true
+  },
+  {
+    "type": "dir",
+    "name": "usage/data",
+    "label": "Data & Status",
+    "collapsed": true
+  },
+  {
+    "type": "dir",
+    "name": "usage/diagnostics",
+    "label": "Errors & Diagnostics",
+    "collapsed": true
+  },
+  {
+    "type": "dir",
+    "name": "usage/configuration",
+    "label": "Configuration, Skills & Services",
+    "collapsed": true
+  },
+  {
+    "type": "dir",
+    "name": "usage/testing",
+    "label": "Testing, Migration & Background",
+    "collapsed": true
+  },
+  {
+    "type": "dir",
+    "name": "examples",
+    "label": "Python Examples",
+    "collapsed": true
+  },
+  {
+    "type": "file",
+    "name": "troubleshooting",
+    "label": "Troubleshooting"
+  },
+  {
+    "type": "section-header",
+    "label": "Reference"
+  },
+  {
+    "type": "dir",
+    "name": "reference",
+    "label": "API Reference",
+    "collapsed": true
+  },
+  {
+    "type": "file",
+    "name": "changelog",
+    "label": "Changelog"
+  }
+]

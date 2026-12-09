@@ -5,93 +5,32 @@
     "label": "home"
   },
   {
-    "type": "section-header",
-    "label": "gettingStarted"
-  },
-  {
     "type": "file",
-    "name": "getting-started/overview",
-    "label": "overview"
-  },
-  {
-    "type": "dir",
-    "name": "getting-started/install",
-    "label": "install",
-    "collapsed": true
-  },
-  {
-    "type": "file",
-    "name": "getting-started/quickstart",
-    "label": "quickStart"
+    "name": "getting-started/install/index",
+    "label": "install"
   },
   {
     "type": "section-header",
-    "label": "sections"
+    "label": "章节"
   },
   {
     "type": "file",
-    "name": "usage/index",
-    "label": "usageSections"
-  },
-  {
-    "type": "dir",
-    "name": "usage/basics",
-    "label": "basics",
-    "collapsed": true
-  },
-  {
-    "type": "dir",
-    "name": "usage/data",
-    "label": "data",
-    "collapsed": true
-  },
-  {
-    "type": "dir",
-    "name": "usage/diagnostics",
-    "label": "diagnostics",
-    "collapsed": true
-  },
-  {
-    "type": "dir",
-    "name": "usage/configuration",
-    "label": "configurationChapter",
-    "collapsed": true
-  },
-  {
-    "type": "dir",
-    "name": "usage/testing",
-    "label": "testing",
-    "collapsed": true
-  },
-  {
-    "type": "dir",
-    "name": "examples/python",
-    "label": "pythonExamples",
-    "collapsed": true
+    "name": "robot-system/install",
+    "label": "robotSystemInstall"
   },
   {
     "type": "file",
-    "name": "usage/testing/robot-system",
+    "name": "robot-system/config",
+    "label": "robotSystemConfig"
+  },
+  {
+    "type": "file",
+    "name": "robot-system/compatibility",
+    "label": "compatibility"
+  },
+  {
+    "type": "file",
+    "name": "robot-system/operations",
     "label": "robotSystem"
-  },
-  {
-    "type": "file",
-    "name": "troubleshooting",
-    "label": "troubleshooting"
-  },
-  {
-    "type": "section-header",
-    "label": "reference"
-  },
-  {
-    "type": "dir",
-    "name": "reference/python",
-    "label": "pythonApi",
-    "collapsed": true
-  },
-  {
-    "type": "file",
-    "name": "changelog",
-    "label": "changelog"
   }
 ]
