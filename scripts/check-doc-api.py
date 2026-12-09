@@ -61,7 +61,7 @@ def resolve_sdk(explicit: str | None) -> str | None:
 def collect(lang: str) -> set[tuple[str, str, str]]:
     # Only the Python track documents Python API. C++ pages are checked by
     # check-doc-api-cpp.py, and the shared robot-system pages carry no robot.* calls.
-    pages = glob.glob(str(REPO / "docs" / lang / "python" / "**" / "*.md"), recursive=True)
+    pages = glob.glob(str(REPO / "docs" / "python" / lang / "**" / "*.md"), recursive=True)
     found: set[tuple[str, str, str]] = set()
     for page in pages:
         text = Path(page).read_text(encoding="utf-8")
@@ -70,7 +70,7 @@ def collect(lang: str) -> set[tuple[str, str, str]]:
         # filename, since the page was renamed to the symmetric slot name.
         if "1.0.x" in text[:600] or "1.0.x" in page:
             continue
-        rel = Path(page).relative_to(REPO / "docs" / lang).as_posix()
+        rel = Path(page).relative_to(REPO / "docs" / "python" / lang).as_posix()
         for pattern in CALL_PATTERNS:
             for match in pattern.finditer(text):
                 groups = match.groups()

@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "rspress dev",
+    "dev": "node scripts/dev.mjs",
     "build": "rspress build && node scripts/rewrite-asset-paths.mjs && node scripts/write-versions-json.mjs && node scripts/build-offline-bundle.mjs",
     "preview": "rspress preview",
     "serve": "npm run build && npm run preview",

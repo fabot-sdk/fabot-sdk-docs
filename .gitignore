@@ -22,3 +22,6 @@ __pycache__/
 .idea/
 .DS_Store
 .zcode/
+
+# 构建期拼装的 Rspress 文档根（由 scripts/docs-root.mjs 生成）
+.docs-root/

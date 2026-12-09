@@ -2,9 +2,9 @@ import { useI18n, useLocation, withBase } from '@rspress/core/runtime';
 import { useEffect, useState } from 'react';
 import './doc-track-switch.css';
 
-// Python / C++ 两套文档是逐路径同名的两棵树：docs/<locale>/python/… 与
-// docs/<locale>/cpp/…。切换器固定在顶栏右侧，只替换路径里的这一段，
-// 其余原样保留，因此同一页面在两轨之间总是一对一落点。
+// Python / C++ 两套文档是逐路径同名的两棵树：源文件在 docs/python/<locale>/… 与
+// docs/cpp/<locale>/…，构建后是 /python/… 与 /cpp/…。切换器固定在顶栏右侧，
+// 只替换路由里的这一段，其余原样保留，因此同一页面在两轨之间总是一对一落点。
 
 type Track = 'python' | 'cpp';
 

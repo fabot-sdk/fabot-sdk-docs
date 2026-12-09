@@ -5,6 +5,11 @@ import mermaid from 'rspress-plugin-mermaid';
 import { renderLlmsTxt } from './theme/llmsRenderer.mjs';
 import { offlineZipName } from './scripts/offline/downloads.mjs';
 import { buildSidebar } from './scripts/track-sidebar.mjs';
+import { assembleDocsRoot, DOCS_ROOT_DIR } from './scripts/docs-root.mjs';
+
+// 源文档按 docs/<产品>/<语言>/ 组织，Rspress 只认语言在最前的目录树，
+// 所以每次启动 dev / build 都先把源树拼装到 .docs-root/（见 scripts/docs-root.mjs）。
+assembleDocsRoot();
 
 // 离线包文件名由 package.json 的 version 决定，打包脚本按同一规则命名并放进
 // 构建产物的 downloads/，顶栏「下载」下拉据此链接（见 theme/DownloadMenu.tsx）。
@@ -14,7 +19,7 @@ function offlineZipFileName(): string {
 }
 
 export default defineConfig({
-  root: path.join(__dirname, 'docs'),
+  root: DOCS_ROOT_DIR,
   // GitHub Pages 项目站：https://fabot-sdk.github.io/fabot-sdk-docs/
   base: process.env.RSPRESS_BASE ?? '/',
   // 多版本汇总产物在 dist/，用 `npm run preview:versions` 预览

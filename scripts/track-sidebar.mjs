@@ -8,7 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-const ROOT = path.join(process.cwd(), 'docs');
+const ROOT = path.join(process.cwd(), '.docs-root');
 
 // 读 .md 的 frontmatter title，取不到时退回文件名。
 function titleOf(file) {

@@ -8,7 +8,7 @@ With no --headers the newest of these paths that exists is used:
   1. ../fabot_system/build/amd64/colcon/fabot_sdk_cpp/generated/public/include/fabot
   2. ../fabot_system/build/amd64/cpp-sdk/prefix/include/fabot_sdk_cpp/fabot
 
-Checks every C++ reference page under docs/<lang>/cpp/reference/:
+Checks every C++ reference page under docs/cpp/<lang>/reference/:
   - `### name` headings must be a callable or a type declared in the headers;
   - `robot.<slot>().<method>(` and `robot.<entry>().<name>()` calls must exist.
 
@@ -107,8 +107,8 @@ def main() -> int:
 
     problems: list[str] = []
     checked = 0
-    for lang_dir in sorted((REPO / "docs").iterdir()):
-        page_dir = lang_dir / "cpp" / "reference"
+    for lang_dir in sorted((REPO / "docs" / "cpp").iterdir()):
+        page_dir = lang_dir / "reference"
         if not page_dir.is_dir():
             continue
         for page in sorted(page_dir.rglob("*.md")):

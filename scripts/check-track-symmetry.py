@@ -3,7 +3,7 @@
 
 The site ships two parallel trees per locale:
 
-    docs/<lang>/python/...   and   docs/<lang>/cpp/...
+    docs/python/<lang>/...   and   docs/cpp/<lang>/...
 
 Every page slot must exist in both, or the language switcher cannot map a page
 one-to-one. This script compares the page sets and fails on any asymmetry.
@@ -26,7 +26,7 @@ PAGE_SUFFIXES = {".md", ".mdx"}
 
 
 def page_set(lang: str, track: str) -> set[str]:
-    root = REPO / "docs" / lang / track
+    root = REPO / "docs" / track / lang
     if not root.is_dir():
         return set()
     return {

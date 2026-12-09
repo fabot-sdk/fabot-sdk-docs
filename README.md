@@ -8,30 +8,36 @@ fabot SDK（Python wheel `fabot-sdk` 与 C++ 归档 `fabot-sdk-cpp`）与机器�
 ## 目录结构
 
 ```text
-docs/
-├── zh/                       # 中文（默认语言，URL 无前缀）
-│   ├── index.mdx             # 首页：三条入口
-│   ├── getting-started/      # 安装总览（两套 SDK + 机器人系统）
-│   ├── python/               # Python 文档轨（与 cpp/ 逐路径对称）
-│   │   ├── getting-started/  #   overview · requirements · install · quickstart
-│   │   ├── usage/            #   basics / data / diagnostics / configuration / testing
-│   │   ├── examples/         #   21 页，按能力分页
-│   │   ├── reference/        #   Robot + 诊断码 + 16 模块 + skills/ + services/
+docs/                          # 源树：先分产品，再分语言
+├── python/                    # Python 文档轨（与 cpp/ 逐路径对称）
+│   ├── zh/                    #   中文（默认语言，URL 无前缀）
+│   │   ├── getting-started/   #     overview · requirements · install · quickstart
+│   │   ├── usage/             #     basics / data / diagnostics / configuration / testing
+│   │   ├── examples/          #     21 页，按能力分页
+│   │   ├── reference/         #     Robot + 诊断码 + 16 模块 + skills/ + services/
 │   │   ├── troubleshooting.md
 │   │   └── changelog.md
-│   ├── cpp/                  # C++ 文档轨（槽位与 python/ 完全相同）
-│   │   └── …                 #   同 74 个页面槽位
-│   └── robot-system/         # 机器人系统（语言无关，两轨共用）
-│       ├── install.md · config.md · compatibility.md · operations.md
-└── en/                       # 英文（URL 前缀 /en/），页面路径与 zh 一一对应
+│   └── en/                    #   英文（URL 前缀 /en/），74 页槽位与 zh/ 一一对应
+├── cpp/                       # C++ 文档轨（槽位与 python/ 完全相同，各 74 页）
+│   ├── zh/
+│   └── en/
+├── common/                    # 两轨共用的站点页
+│   ├── zh/
+│   │   ├── index.mdx          #   首页：三条入口
+│   │   ├── getting-started/   #   安装总览（两套 SDK + 机器人系统）
+│   │   └── robot-system/      #   机器人系统（install · config · compatibility · operations）
+│   └── en/                    #   页面路径与 zh/ 一一对应
+└── public/                    # 站点静态资源
 ```
 
-**两轨完全对称**：`docs/<lang>/python/` 与 `docs/<lang>/cpp/` 的页面槽位逐一对应（各 74 页），顶栏「语言」下拉按路径一一跳转。内容各自按该 SDK 重写，不是复制：C++ 侧讲 `Result` / `Future`、request 对象式运动接口、坐标系缺口等差异；Python 侧是既有的 `fabot.Robot` 写法。机器人系统不属于任一 SDK，单独放在 `robot-system/`，两轨共用。`npm run check:symmetry` 会校验两轨路径集合完全相等。
+**Rspress 要的是语言优先的目录树**（它用第一段路径判定页面语言）。`rspress.config.ts` 启动时调用 `scripts/docs-root.mjs`，把上面的源树拼装成 `.docs-root/<lang>/python|common 内容` 再交给 Rspress；`.docs-root/` 是构建产物（已 gitignore），**不要手改**。`npm run dev` 会在改源文件时增量同步，所以日常仍只编辑 `docs/`。必须是真实拷贝而非符号链接：Rspack 会把模块解析到真实路径，链接会让相对链接算错目录。拼装后的路由与旧布局完全一致——`/`、`/python/...`、`/cpp/...`、`/robot-system/...`，英文加 `/en/` 前缀。
+
+**两轨完全对称**：`docs/python/<lang>/` 与 `docs/cpp/<lang>/` 的页面槽位逐一对应（各 74 页），顶栏「语言」下拉按路径一一跳转。内容各自按该 SDK 重写，不是复制：C++ 侧讲 `Result` / `Future`、request 对象式运动接口、坐标系缺口等差异；Python 侧是既有的 `fabot.Robot` 写法。机器人系统不属于任一 SDK，单独放在 `common/<lang>/robot-system/`，两轨共用。`npm run check:symmetry` 会校验两轨路径集合完全相等。
 
 ## 多语言约定
 
-- 默认语言中文（`zh`），路径为 `docs/zh/<path>`；英文为 `docs/en/<path>`。
-- 新增/修改页面必须双语成对；顶栏与侧栏维护在各语言目录的 `_nav.json` / `_meta.json`，共用文案在根目录 `i18n.json`。
+- 默认语言中文（`zh`），放在 `docs/<track>/zh/<path>`；英文为 `docs/<track>/en/<path>`。共享页在 `docs/common/{zh,en}/`。
+- 新增/修改页面必须双语成对；顶栏与侧栏维护在各语言目录的 `_nav.json` / `_meta.json`（共享页的在 `docs/common/<lang>/`），共用文案在根目录 `i18n.json`。
 
 ## 书写规范
 
