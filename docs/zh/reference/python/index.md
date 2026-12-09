@@ -3,7 +3,7 @@ title: 参考总览
 status: draft
 description: Python API 参考总览：全部公开接口分三类入口——能力 Capability（16 个模块 / 24 个槽位，经 robot.<slot> 访问）、技能 Skill（2 个，经 robot.skills.<name>）、平台服务 Service（2 个 + 1 个运行环境，经 robot.services.<name> / robot.environments.ros2）；外加不占槽位的整机入口 Robot 与两个纯客户端工具 Catalogs、坐标系 API。
 owner: fabot-core
-updated: 2026-11-17
+updated: 2026-12-09
 ---
 
 # 参考总览
@@ -141,6 +141,6 @@ updated: 2026-11-17
 
 ## 文档对应的 SDK 基线
 
-本站对应 **fabot-sdk 1.1.0**。当页面描述与已安装的包不一致时，以已安装的包为准：先看 `fabot.__version__` 与 `robot.sdk_version`，再查 [版本配套](../../getting-started/install/compatibility.md)。
+本站对应 **fabot-sdk 1.2.0-dev.16**。当页面描述与已安装的包不一致时，以已安装的包为准：先看 `fabot.__version__` 与 `robot.sdk_version`，再查 [版本配套](../../getting-started/install/compatibility.md)。
 
 新增或调整接口后，可运行 `npm run check:api` 校验文档里出现的每个 `robot.*` 调用名在 `Robot.mock()` 上确实存在。

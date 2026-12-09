@@ -2,7 +2,7 @@
 title: 第一个程序（Python）
 status: draft
 owner: fabot-core
-updated: 2026-11-17
+updated: 2026-12-09
 ---
 
 # 第一个程序（Python）
@@ -36,8 +36,8 @@ with Robot.connect("127.0.0.1", 7557) as robot:
 预期输出形如：
 
 ```console
-平台版本: 1.1.0
-SDK 版本: 1.1.0
+平台版本: 1.2.0-dev.16
+SDK 版本: 1.2.0-dev.16
 运行模式: Idle 健康度: Normal
 ```
 

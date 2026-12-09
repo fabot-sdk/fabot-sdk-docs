@@ -2,7 +2,7 @@
 title: Installing & Upgrading the Robot System
 status: draft
 owner: fabot-core
-updated: 2026-11-20
+updated: 2026-12-09
 ---
 
 # Installing & Upgrading the Robot System
@@ -74,8 +74,8 @@ The zip needs no renaming: the installer recognizes version and architecture fro
 Unpack the release zip, enter the unpacked directory, and run the installer:
 
 ```console
-$ unzip fabot-system-full_1.1.0_amd64.zip
-$ cd fabot-system-full_1.1.0_amd64
+$ unzip fabot-system-full_1.2.0-dev.16_amd64.zip
+$ cd fabot-system-full_1.2.0-dev.16_amd64
 $ sudo ./fabot-install.sh
 ```
 
@@ -99,8 +99,8 @@ Run `--dry-run` first to confirm which package will be used:
 ```console
 $ sudo ./fabot-install.sh --dry-run
 arch=amd64
-version=1.1.0
-apply=.../fpkg/fabot-system-full_1.1.0_amd64.fpkg
+version=1.2.0-dev.16
+apply=.../fpkg/fabot-system-full_1.2.0-dev.16_amd64.fpkg
 ```
 
 ## First start

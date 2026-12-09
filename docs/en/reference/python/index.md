@@ -3,7 +3,7 @@ title: Reference Overview
 status: draft
 description: "Python API reference overview: every public interface, grouped into three kinds of entry — Capability (16 modules / 24 slots via robot.<slot>), Skill (2, via robot.skills.<name>), Service (2 plus one run environment, via robot.services.<name> / robot.environments.ros2); plus the slot-less whole-robot entry Robot and two pure client-side tools, Catalogs and the frames API."
 owner: fabot-core
-updated: 2026-11-17
+updated: 2026-12-09
 ---
 
 # Reference Overview
@@ -141,6 +141,6 @@ Field names are always snake_case (`frame_id`, `group_id`); the generated types 
 
 ## Documented SDK baseline
 
-This site documents **fabot-sdk 1.1.0**. When a page and your installed wheel disagree, the installed package wins: check `fabot.__version__` and `robot.sdk_version`, then consult [Version Compatibility](../../getting-started/install/compatibility.md).
+This site documents **fabot-sdk 1.2.0-dev.16**. When a page and your installed wheel disagree, the installed package wins: check `fabot.__version__` and `robot.sdk_version`, then consult [Version Compatibility](../../getting-started/install/compatibility.md).
 
 After adding or changing an interface, run `npm run check:api` to verify that every `robot.*` call name in the docs really exists on `Robot.mock()`.

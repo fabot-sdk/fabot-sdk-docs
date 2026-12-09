@@ -2,12 +2,12 @@
 title: Changelog
 status: draft
 owner: fabot-core
-updated: 2026-11-20
+updated: 2026-12-09
 ---
 
 # Changelog
 
-User-visible changes listed in reverse version order. Each release pairs with the robot system of the same version number; the newest is `1.1.0`. The product is still moving quickly, so we do not currently commit to compatibility across versions — for how to read a version number and the upgrade steps, see [Version Compatibility](./getting-started/install/compatibility.md).
+User-visible changes listed in reverse version order. Each release pairs with the robot system of the same version number; the most recent general release is `1.1.0` (frozen on the `v1.1.0` branch), while `main` tracks the `1.2.0` development line. The product is still moving quickly, so we do not currently commit to compatibility across versions — for how to read a version number and the upgrade steps, see [Version Compatibility](./getting-started/install/compatibility.md).
 
 The version dropdown in the top bar switches the documentation for each version; the changelog of a historical version only lists entries up to that version.
 

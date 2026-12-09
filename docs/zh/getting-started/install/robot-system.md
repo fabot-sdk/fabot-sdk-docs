@@ -2,7 +2,7 @@
 title: 机器人系统安装与升级
 status: draft
 owner: fabot-core
-updated: 2026-11-20
+updated: 2026-12-09
 ---
 
 # 机器人系统安装与升级
@@ -74,8 +74,8 @@ updated: 2026-11-20
 解压发行 zip，进入解压后的目录，执行安装脚本：
 
 ```console
-$ unzip fabot-system-full_1.1.0_amd64.zip
-$ cd fabot-system-full_1.1.0_amd64
+$ unzip fabot-system-full_1.2.0-dev.16_amd64.zip
+$ cd fabot-system-full_1.2.0-dev.16_amd64
 $ sudo ./fabot-install.sh
 ```
 
@@ -99,8 +99,8 @@ $ sudo ./fabot-install.sh
 ```console
 $ sudo ./fabot-install.sh --dry-run
 arch=amd64
-version=1.1.0
-apply=.../fpkg/fabot-system-full_1.1.0_amd64.fpkg
+version=1.2.0-dev.16
+apply=.../fpkg/fabot-system-full_1.2.0-dev.16_amd64.fpkg
 ```
 
 ## 首次启动

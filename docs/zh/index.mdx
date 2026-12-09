@@ -2,7 +2,7 @@
 title: Fabot SDK 文档
 status: draft
 owner: fabot-core
-updated: 2026-11-23
+updated: 2026-12-09
 ---
 
 import { LlmsPrompt } from '@theme';
@@ -12,7 +12,7 @@ import { LlmsPrompt } from '@theme';
 Fabot SDK 是面向集成开发者的客户端开发包，用于在应用侧连接、控制并监控一台 Fabot 机器人。本文档覆盖客户端 SDK（`fabot-sdk` Python wheel），以及机器人主机上那套软件（下称**机器人系统**）的安装、配置与现场运维；不含机器人内部实现。机器人系统通常随机器人预装，需要自行安装或重配时见 [机器人系统安装与升级](./getting-started/install/robot-system.md)。
 
 - **Python**：`fabot-sdk`（import 名 `fabot`），要求 Python ≥ 3.12
-- 本站对应 SDK **1.1.0**；与已安装版本不一致时以 `fabot.__version__` 为准，见 [版本配套](./getting-started/install/compatibility.md)
+- 本站对应 SDK **1.2.0-dev.16**；与已安装版本不一致时以 `fabot.__version__` 为准，见 [版本配套](./getting-started/install/compatibility.md)
 
 ## 一分钟上手
 
@@ -44,7 +44,7 @@ with Robot.connect() as robot:      # 本机使用，不传 IP
 预期输出（值随现场变化，能打印即说明连通；`RobotMode` / `HealthState` 是 `IntEnum`，直接打印是数字，所以用 `.name` 取名称）：
 
 ```console
-1.1.0 1.1.0
+1.2.0-dev.16 1.2.0-dev.16
 Idle Normal
 ```
 

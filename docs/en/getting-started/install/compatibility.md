@@ -2,7 +2,7 @@
 title: Version Compatibility
 status: draft
 owner: fabot-core
-updated: 2026-11-20
+updated: 2026-12-09
 ---
 
 # Version Compatibility
@@ -22,9 +22,9 @@ Interfaces, error codes, and behavior follow the installed `fabot-sdk` type hint
 
 ## Version this documentation covers
 
-This site (`main`) documents **1.1.0**. Compare it against `fabot.__version__` / `robot.sdk_version`; when they differ, the installed package wins.
+This site (`main`) documents **1.2.0-dev.16**. Compare it against `fabot.__version__` / `robot.sdk_version`; when they differ, the installed package wins.
 
-The "latest" entry in the top-bar version dropdown comes from the site's `package.json` at build time, which is why it reads `v1.1.0(latest)`. `1.1.0` is a general release; builds carrying a `-dev` / `-alpha` / `-beta` / `-rc` suffix are pre-releases, meant for integration and validation work rather than production as-is.
+The "latest" entry in the top-bar version dropdown comes from the site's `package.json` at build time, which is why it reads `v1.2.0-dev.16(latest)`. `1.2.0-dev.16` is a pre-release; builds carrying a `-dev` / `-alpha` / `-beta` / `-rc` suffix are meant for integration and validation work rather than production as-is.
 
 ## Reading a version number
 

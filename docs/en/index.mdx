@@ -2,7 +2,7 @@
 title: Fabot SDK Documentation
 status: draft
 owner: fabot-core
-updated: 2026-11-23
+updated: 2026-12-09
 ---
 
 import { LlmsPrompt } from '@theme';
@@ -12,7 +12,7 @@ import { LlmsPrompt } from '@theme';
 The Fabot SDK is a client development kit for integrators: it connects to, controls and monitors a Fabot robot from your application. This documentation covers the client SDK (the `fabot-sdk` Python wheel) together with installing, configuring and operating the software on the robot host (the **robot system** below); it does not cover robot internals. The robot system usually ships with the robot — to install or reconfigure it yourself, see [Installing & Upgrading the Robot System](./getting-started/install/robot-system.md).
 
 - **Python**: `fabot-sdk` (import name `fabot`), requires Python ≥ 3.12
-- This site documents **fabot-sdk 1.1.0**; when it disagrees with your installation, `fabot.__version__` wins — see [Version Compatibility](./getting-started/install/compatibility.md)
+- This site documents **fabot-sdk 1.2.0-dev.16**; when it disagrees with your installation, `fabot.__version__` wins — see [Version Compatibility](./getting-started/install/compatibility.md)
 
 ## One-minute quick start
 
@@ -44,7 +44,7 @@ with Robot.connect() as robot:      # local use, no IP needed
 Expected output (values follow the live state; anything that prints proves connectivity — `RobotMode` / `HealthState` are `IntEnum`s, so print `.name` to get names instead of numbers):
 
 ```console
-1.1.0 1.1.0
+1.2.0-dev.16 1.2.0-dev.16
 Idle Normal
 ```
 
