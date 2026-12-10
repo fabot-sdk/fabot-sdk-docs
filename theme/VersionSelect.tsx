@@ -1,5 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { useI18n, useLocation, withBase } from '@rspress/core/runtime';
+import {
+  normalizeHrefInRuntime,
+  useI18n,
+  useLocation,
+  withBase,
+} from '@rspress/core/runtime';
 import './version-select.css';
 
 type VersionItem = {
@@ -70,11 +75,12 @@ function restPath(pathname: string, runtimeBase: string): string {
 
 function versionHome(catalog: VersionCatalog, version: VersionItem, rest: string): string {
   const root = normalizeBase(catalog.siteRoot);
-  const prefix = `${root}${version.prefix}` || '/';
+  const prefix = `${root}${version.prefix}`;
   // 除默认语言外，其余语言带前缀（目前只有 /en）。落版本首页时保留语言，
   // 否则切版本会把英文读者送回中文站。
   const localeMatch = rest.match(/^\/(en)(?=\/|$)/);
-  return localeMatch ? `${prefix}/${localeMatch[1]}/` : `${prefix}/`;
+  const homePath = localeMatch ? `/${localeMatch[1]}/` : '/';
+  return normalizeHrefInRuntime(`${prefix}${homePath}`);
 }
 
 const FALLBACK_CATALOG: VersionCatalog = {
@@ -82,13 +88,13 @@ const FALLBACK_CATALOG: VersionCatalog = {
   versions: [{ id: 'main', label: 'latest', prefix: '' }],
 };
 
-// main 显示为「v1.0.2(最新)」：label 由构建脚本按 package.json 的 version 写入
+// main 显示为「v1.0.2 · 最新」：label 由构建脚本按 package.json 的 version 写入
 function optionLabel(item: VersionItem, latest: string): string {
   if (item.id !== 'main') {
     return item.label;
   }
   return item.label && item.label !== 'latest'
-    ? `${item.label}(${latest})`
+    ? `${item.label} · ${latest}`
     : latest;
 }
 
@@ -128,6 +134,15 @@ export function VersionSelect() {
       cancelled = true;
     };
   }, []);
+
+  // 提示只是切换版本的临时反馈，自动收起，避免顶栏一直挂一条红字
+  useEffect(() => {
+    if (!unavailable) {
+      return;
+    }
+    const timer = window.setTimeout(() => setUnavailable(null), 6000);
+    return () => window.clearTimeout(timer);
+  }, [unavailable]);
 
   // 本页构建时使用的站点 base（含版本前缀），用于反查当前版本
   const runtimeBase = normalizeBase(withBase('/'));
@@ -188,7 +203,11 @@ export function VersionSelect() {
 
     const rest = restPath(location.pathname, runtimeBase);
     const root = normalizeBase(catalog.siteRoot);
-    const target = `${root}${next.prefix}${rest === '/' ? '/' : rest}`;
+    // 站点产物是 page.html 形态；按站内链接同一套规则归一化后再探测，
+    // 否则线上会误判为「该版本文档尚未发布」。
+    const target = `${root}${next.prefix}${normalizeHrefInRuntime(
+      rest === '/' ? '/' : rest,
+    )}`;
     const home = versionHome(catalog, next, rest);
 
     try {
@@ -208,10 +227,10 @@ export function VersionSelect() {
   };
 
   return (
-    <label className="doc-version-select">
-      <span className="doc-version-select__label">{t('version')}</span>
+    <div className="doc-version-select">
       <select
         className="doc-version-select__control"
+        aria-label={t('version')}
         value={pendingId ?? selected.id}
         disabled={pendingId !== null}
         onChange={(event) => {
@@ -224,11 +243,15 @@ export function VersionSelect() {
           </option>
         ))}
       </select>
+      <span className="doc-version-select__chevron" aria-hidden="true" />
       {unavailable ? (
-        <span className="doc-version-select__hint" role="status">
-          {t('versionUnavailable')}
+        <span
+          className="doc-version-select__hint doc-version-select__hint--notice"
+          role="status"
+        >
+          {unavailable} {t('versionUnavailable')}
         </span>
       ) : null}
-    </label>
+    </div>
   );
 }

@@ -108,8 +108,8 @@
     "en": "Version Compatibility"
   },
   "trackSwitch": {
-    "zh": "语言",
-    "en": "Language"
+    "zh": "Python / C++ 文档切换",
+    "en": "Switch between Python and C++ docs"
   },
   "examples": {
     "zh": "示例",
@@ -168,8 +168,8 @@
     "en": "Download files are only generated in the production build. Run npm run build, then npm run preview."
   },
   "versionUnavailable": {
-    "zh": "该版本文档尚未发布",
-    "en": "Docs for this version are not published yet"
+    "zh": "文档尚未发布",
+    "en": "docs are not published yet"
   },
   "quickStart": {
     "zh": "快速开始",

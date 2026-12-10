@@ -6,7 +6,7 @@ import {
   useSite,
   withBase,
 } from '@rspress/core/runtime';
-import { useMemo } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import './download-menu.css';
 
 // 软件交付平台上的产品页；换产品只改这一处
@@ -37,6 +37,33 @@ export function DownloadMenu() {
   const t = useI18n();
   const { site } = useSite();
   const { page } = usePageData();
+  const detailsRef = useRef<HTMLDetailsElement>(null);
+
+  // <details> 默认只在再次点击 summary 时收起；补上「点外部或按 Esc 关闭」，
+  // 免得下拉菜单一直挂在顶栏下面。
+  useEffect(() => {
+    const closeOnOutside = (event: PointerEvent) => {
+      const details = detailsRef.current;
+      if (
+        details?.open &&
+        event.target instanceof Node &&
+        !details.contains(event.target)
+      ) {
+        details.open = false;
+      }
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && detailsRef.current) {
+        detailsRef.current.open = false;
+      }
+    };
+    document.addEventListener('pointerdown', closeOnOutside);
+    document.addEventListener('keydown', closeOnEscape);
+    return () => {
+      document.removeEventListener('pointerdown', closeOnOutside);
+      document.removeEventListener('keydown', closeOnEscape);
+    };
+  }, []);
 
   const links = useMemo(() => {
     const lang = page.lang ?? site.lang;
@@ -74,7 +101,7 @@ export function DownloadMenu() {
   // 下载文件只在构建阶段生成；开发服务器会把这些路径回退成 HTML 页面，导致下载失败
   if (!isProduction()) {
     return (
-      <details className="doc-download">
+      <details className="doc-download" ref={detailsRef}>
         <summary className="doc-download__trigger">{t('download')}</summary>
         <ul className="doc-download__menu">
           <li>
@@ -94,7 +121,7 @@ export function DownloadMenu() {
   }
 
   return (
-    <details className="doc-download">
+    <details className="doc-download" ref={detailsRef}>
       <summary className="doc-download__trigger">{t('download')}</summary>
       <ul className="doc-download__menu">
         <li>

@@ -1,0 +1,31 @@
+/* 顶栏右侧自定义控件的统一尺寸与组合间距。
+   文档轨切换、版本、下载三个控件收在同一组里，与内置的搜索、语言、主题分开。 */
+.rp-nav__right {
+  --doc-nav-control-height: 34px;
+  --doc-nav-control-radius: 8px;
+}
+
+.doc-nav-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 内置搜索框默认 40px 高，与 34px 的自定义控件并排时高低错落，这里统一。 */
+.rp-nav__right .rp-search-button {
+  height: var(--doc-nav-control-height);
+  min-width: 150px;
+}
+
+/* 中等宽度先收起下载，保住版本选择；手机端再收起版本，只留文档轨切换与搜索。 */
+@media (width <= 900px) {
+  .doc-nav-tools .doc-download {
+    display: none;
+  }
+}
+
+@media (width <= 768px) {
+  .doc-nav-tools .doc-version-select {
+    display: none;
+  }
+}

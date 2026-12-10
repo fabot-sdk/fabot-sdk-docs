@@ -1,32 +1,89 @@
+/* 顶栏版本选择：与下载菜单、文档轨切换共用一套紧凑控件尺寸，
+   统一参数见 theme/nav-toolbar.css。 */
 .doc-version-select {
+  position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 0.4rem;
-  margin-right: 0.75rem;
-  font-size: 0.875rem;
-  color: var(--rp-c-text-2);
+  height: var(--doc-nav-control-height, 34px);
+  border-radius: var(--doc-nav-control-radius, 8px);
+  background: var(--rp-c-bg-soft);
+  transition: background-color 0.2s ease-in-out;
 }
 
-.doc-version-select__label {
-  white-space: nowrap;
+.doc-version-select:hover {
+  background: var(--rp-c-bg-mute);
 }
 
 .doc-version-select__control {
-  border: 1px solid var(--rp-c-divider);
-  border-radius: 6px;
-  background: var(--rp-c-bg);
+  appearance: none;
+  -webkit-appearance: none;
+  height: 100%;
+  min-width: 10.5rem;
+  padding: 0 28px 0 10px;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
   color: var(--rp-c-text-1);
-  padding: 0.2rem 0.4rem;
   font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.doc-version-select__control:focus-visible {
+  outline: 2px solid var(--rp-c-brand);
+  outline-offset: 2px;
 }
 
 .doc-version-select__control:disabled {
+  padding-right: 10px;
   opacity: 0.6;
   cursor: progress;
 }
 
+/* appearance: none 去掉原生箭头后由这里补回；离线包里下拉被禁用时不显示。 */
+.doc-version-select__chevron {
+  position: absolute;
+  right: 11px;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  margin-top: -4px;
+  border-right: 1.5px solid var(--rp-c-text-3);
+  border-bottom: 1.5px solid var(--rp-c-text-3);
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+
+.doc-version-select__control:disabled ~ .doc-version-select__chevron {
+  display: none;
+}
+
 .doc-version-select__hint {
-  font-size: 0.75rem;
+  font-size: 0.72rem;
+  line-height: 1;
   white-space: nowrap;
+  color: var(--rp-c-text-3);
+}
+
+/* 离线包在版本控件里追加的「离线版」角标，保持行内 */
+.doc-version-select__hint:not(.doc-version-select__hint--notice) {
+  padding-right: 0.55rem;
+}
+
+/* 选中尚未发布的版本时，提示浮在控件下方，不再把顶栏撑开一节 */
+.doc-version-select__hint--notice {
+  position: absolute;
+  /* 控件在 64px 顶栏里上下各留 15px，+16px 让它落在导航栏下沿之外 */
+  top: calc(100% + 16px);
+  left: 0;
+  z-index: 130;
+  padding: 0.45rem 0.6rem;
+  border: 1px solid var(--rp-c-divider-light);
+  border-radius: var(--doc-nav-control-radius, 8px);
+  background: var(--rp-c-bg);
+  box-shadow: var(--rp-shadow-2);
   color: var(--rp-c-danger);
 }

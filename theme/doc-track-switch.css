@@ -1,29 +1,54 @@
-/* Python / C++ 文档轨切换器。观感与 VersionSelect 一致，见 version-select.css。 */
+/* Python / C++ 文档轨切换：两段式控件。尺寸与版本、下载控件一致，
+   统一参数见 theme/nav-toolbar.css。 */
 .doc-track-switch {
   display: inline-flex;
   align-items: center;
-  gap: 0.4rem;
-  margin-right: 0.75rem;
-  font-size: 0.875rem;
+  gap: 2px;
+  height: var(--doc-nav-control-height, 34px);
+  padding: 3px;
+  border-radius: var(--doc-nav-control-radius, 8px);
+  background: var(--rp-c-bg-soft);
+}
+
+.doc-track-switch__item {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: 0 10px;
+  border-radius: calc(var(--doc-nav-control-radius, 8px) - 2px);
   color: var(--rp-c-text-2);
-}
-
-.doc-track-switch__label {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  text-decoration: none;
   white-space: nowrap;
+  transition: color 0.2s ease-in-out, background-color 0.2s ease-in-out;
 }
 
-.doc-track-switch__control {
-  border: 1px solid var(--rp-c-divider-light);
-  border-radius: 6px;
-  background: var(--rp-c-bg);
+.doc-track-switch__item:hover {
   color: var(--rp-c-text-1);
-  padding: 0.2rem 0.4rem;
-  font-size: 0.875rem;
 }
 
-.doc-track-switch__control:disabled {
-  opacity: 0.6;
-  cursor: progress;
+.doc-track-switch__item:focus-visible {
+  outline: 2px solid var(--rp-c-brand);
+  outline-offset: 2px;
+}
+
+.doc-track-switch__item--active {
+  background: var(--rp-c-bg);
+  color: var(--rp-c-brand);
+  box-shadow: var(--rp-shadow-1);
+}
+
+.doc-track-switch__item--active:hover {
+  color: var(--rp-c-brand);
+}
+
+@media (width <= 480px) {
+  .doc-track-switch__item {
+    padding: 0 8px;
+  }
 }
 
 /* 侧栏一级分组（首页 / 入门 / 章节 / 参考）加强为明确的标题层级：
