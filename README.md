@@ -23,14 +23,14 @@ docs/                          # 源树：先分产品，再分语言
 │   └── en/
 ├── common/                    # 两轨共用的站点页
 │   ├── zh/
-│   │   ├── index.mdx          #   首页：三条入口
+│   │   ├── index.mdx          #   站点入口页：自动跳转到 Python 文档首页
 │   │   ├── getting-started/   #   安装总览（两套 SDK + 机器人系统）
 │   │   └── robot-system/      #   机器人系统（install · config · compatibility · operations）
 │   └── en/                    #   页面路径与 zh/ 一一对应
 └── public/                    # 站点静态资源
 ```
 
-**Rspress 要的是语言优先的目录树**（它用第一段路径判定页面语言）。`rspress.config.ts` 启动时调用 `scripts/docs-root.mjs`，把上面的源树拼装成 `.docs-root/<lang>/python|common 内容` 再交给 Rspress；`.docs-root/` 是构建产物（已 gitignore），**不要手改**。`npm run dev` 会在改源文件时增量同步，所以日常仍只编辑 `docs/`。必须是真实拷贝而非符号链接：Rspack 会把模块解析到真实路径，链接会让相对链接算错目录。拼装后的路由与旧布局完全一致——`/`、`/python/...`、`/cpp/...`、`/robot-system/...`，英文加 `/en/` 前缀。
+**Rspress 要的是语言优先的目录树**（它用第一段路径判定页面语言）。`rspress.config.ts` 启动时调用 `scripts/docs-root.mjs`，把上面的源树拼装成 `.docs-root/<lang>/python|common 内容` 再交给 Rspress；`.docs-root/` 是构建产物（已 gitignore），**不要手改**。`npm run dev` 会在改源文件时增量同步，所以日常仍只编辑 `docs/`。必须是真实拷贝而非符号链接：Rspack 会把模块解析到真实路径，链接会让相对链接算错目录。拼装后的路由与旧布局完全一致——`/`、`/python/...`、`/cpp/...`、`/robot-system/...`，英文加 `/en/` 前缀。根入口 `/`（与 `/en/`）由 `docs/common/<lang>/index.mdx` 的 `<meta http-equiv="refresh">` 加 `theme/HomeRedirect.tsx` 自动跳转到 Python 文档首页 `/python/`，侧栏则回到各轨自己的首页。
 
 **两轨完全对称**：`docs/python/<lang>/` 与 `docs/cpp/<lang>/` 的页面槽位逐一对应（各 74 页），顶栏「语言」下拉按路径一一跳转。内容各自按该 SDK 重写，不是复制：C++ 侧讲 `Result` / `Future`、request 对象式运动接口、坐标系缺口等差异；Python 侧是既有的 `fabot.Robot` 写法。机器人系统不属于任一 SDK，单独放在 `common/<lang>/robot-system/`，两轨共用。`npm run check:symmetry` 会校验两轨路径集合完全相等。
 

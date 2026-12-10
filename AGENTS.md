@@ -31,14 +31,14 @@ Rspress 只认「语言在最前」的目录树（它用第一段路径判定页
 |------|------|
 | `docs/python/zh/`、`docs/python/en/` | Python 文档轨（与 `cpp/` 逐路径对称）：`getting-started/`、`usage/`（五个主题章）、`examples/`（21 页）、`reference/`（Robot + 诊断码 + 16 模块 + `skills/` + `services/`）、`troubleshooting.md`、`changelog.md` |
 | `docs/cpp/zh/`、`docs/cpp/en/` | C++ 文档轨，槽位与 `python/` 完全相同；内容按 C++ SDK 重写（`Result` / `Future`、request 对象式运动、坐标系缺口等） |
-| `docs/common/<lang>/index.mdx` | 站点首页：三条入口 |
+| `docs/common/<lang>/index.mdx` | 站点入口页：`<meta http-equiv="refresh">` 自动跳转到 `/python/`（配合 `theme/HomeRedirect.tsx`） |
 | `docs/common/<lang>/getting-started/install/index.md` | 安装总览：两套 SDK + 机器人系统三条线 |
 | `docs/common/<lang>/robot-system/` | 机器人系统：`install.md` / `config.md` / `compatibility.md` / `operations.md`，两轨共用 |
 | `docs/common/<lang>/_nav.json`、`_meta.json` | 顶栏与全局侧栏 |
 | `docs/public/` | 站点静态资源（截图等，按 `/images/...` 引用） |
 | `scripts/docs-root.mjs` | 把 `docs/` 拼装成 Rspress 要的 `.docs-root/<lang>/...`，dev 时增量同步 |
 | `i18n.json` | 导航等共用文案 |
-| `theme/` | 顶栏版本切换器（读 `versions.json`） |
+| `theme/` | 顶栏版本切换器（读 `versions.json`）、Python/C++ 切换器、根入口跳转 |
 | `scripts/build-all-versions.mjs` | CI 按 `main` + `v*` 分支拼站 |
 | `scripts/build-offline-bundle.mjs` | 由 `doc_build` 生成可双击打开的离线包，并发布 zip 到 `doc_build/downloads/`，见「离线包」 |
 | `scripts/offline/` | 离线包的补充样式与运行时（`offline.css`、`offline.js`）、命名规则（`downloads.mjs`）与 zip 写入器（`zip.mjs`） |

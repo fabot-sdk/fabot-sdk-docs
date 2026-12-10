@@ -70,9 +70,9 @@ const SUMMARY_EN = version => [
 ].join('\n');
 
 const HOME_DESC_ZH =
-  '站点首页：SDK 覆盖范围与本站结构，附「一分钟上手」可运行代码（Robot.connect 建立连接、wait_ready 等槽位就绪、读取整机状态并调用 screen 能力）。SDK 与机器人控制面跑在同一台主机上时可省略地址，写成 Robot.connect()。用 AI 读文档：本站提供 llms.txt 索引与 llms-full.txt 全文快照，见首页「用 AI 读这份文档」。';
+  '站点入口页：HTML 打开后自动跳转到 Python 文档首页；本页 Markdown 保留 SDK 覆盖范围与本站结构，附「一分钟上手」可运行代码（Robot.connect 建立连接、wait_ready 等槽位就绪、读取整机状态并调用 screen 能力）。SDK 与机器人控制面跑在同一台主机上时可省略地址，写成 Robot.connect()。用 AI 读文档：本站提供 llms.txt 索引与 llms-full.txt 全文快照。';
 const HOME_DESC_EN =
-  'Site home page: SDK scope and site structure, with a one-minute runnable quick start (Robot.connect, wait_ready, read whole-robot state, call the screen capability). When the SDK runs on the robot host itself, pass no address — Robot.connect(). Reading with AI: the site provides an llms.txt index and an llms-full.txt snapshot — see "Reading this documentation with AI" on the home page.';
+  'Site entry page: the HTML redirects to the Python documentation home; this Markdown keeps the SDK scope and site structure, with a one-minute runnable quick start (Robot.connect, wait_ready, read whole-robot state, call the screen capability). When the SDK runs on the robot host itself, pass no address — Robot.connect(). Reading with AI: the site provides an llms.txt index and an llms-full.txt snapshot.';
 
 // routePath → 带 base 的 md 路径。首页 routePath 是 '/'，补 index.md。
 function pageMdPath(base, routePath) {

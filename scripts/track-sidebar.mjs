@@ -87,6 +87,7 @@ function buildTrack(track, lang, routeBase) {
   if (!meta) return [];
 
   const sections = [];
+  let home = null;
   let current = { label: null, items: [] };
   for (const entry of meta) {
     if (typeof entry === 'object' && entry.type === 'section-header') {
@@ -95,14 +96,19 @@ function buildTrack(track, lang, routeBase) {
       continue;
     }
     if (typeof entry === 'object' && entry.type === 'file' && entry.name === 'index') {
-      continue; // 首页单独放在最前
+      // 首页单独放在最前，文案取 _meta.json 的 label（首页 / Home），
+      // 不取页面 title，否则左栏会显示「Python SDK 文档」这样的长标题。
+      home = {
+        text: entry.label ?? titleOf(path.join(trackRoot, 'index.md')),
+        link: `${routeBase}/index.html`,
+      };
+      continue;
     }
     current.items.push(entry);
   }
   if (current.items.length || current.label) sections.push(current);
 
-  // 轨内不再放「首页」项：站点的首页是语言无关的概览页，通过顶栏站名返回。
-  const items = [];
+  const items = home ? [home] : [];
   for (const section of sections) {
     const built = section.items
       .map((e) => toSidebarItem(trackRoot, e, routeBase, trackRoot))
