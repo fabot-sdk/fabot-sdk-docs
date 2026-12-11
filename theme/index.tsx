@@ -1,4 +1,5 @@
 import { Layout as BasicLayout } from '@rspress/core/theme-original';
+import './api-ref/api-reference.css';
 import './doc-track-switch.css';
 import './nav-toolbar.css';
 import { DocTrackSwitch } from './DocTrackSwitch';
@@ -25,5 +26,6 @@ const Layout = () => (
 );
 
 export { Layout };
+export { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from './api-ref';
 export { LlmsPrompt } from './LlmsPrompt';
 export * from '@rspress/core/theme-original';

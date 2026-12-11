@@ -1,0 +1,366 @@
+---
+title: 面屏 Screen
+status: draft
+description: C++ 面屏能力参考：ScreenProxy 全部 Command 双重载签名、三层显示模型、ScreenStatus / ScreenContent / 请求体类型定义，以及事件、状态袋、故障与 display 资源队列规则。
+owner: fabot-core
+updated: 2026-12-11
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# 面屏 Screen
+
+<ApiHeader
+  id="screen"
+  slots={['robot.screen()']}
+  domain="screen"
+  version="1.1.0"
+  resource="display (queue)"
+  importPath="#include <fabot/capabilities/screen/screen_proxy.hpp>"
+  summary="fabot::screen::ScreenProxy 控制机器人面屏的三层显示内容（互斥背景媒体、独立文本叠加、底部电量条），所有命令均提供「便捷参数」与「request 结构体」双重载。"
+  traits={[
+    { label: '6 Commands · 双重载', kind: 'command' },
+    { label: '无 Operation', kind: 'neutral' },
+    { label: '无 Channel', kind: 'neutral' },
+    { label: '支持 get_slot_status()', kind: 'property' },
+  ]}
+/>
+
+## 核心概念与工作模型
+
+面屏由**三个相互独立的显示层**叠加组成，修改其中一层不会隐式清空另外两层：
+
+```mermaid
+flowchart LR
+    subgraph Layers [面屏三层叠加模型]
+        Bg["背景层（互斥）\nIDLE / IMAGE / VIDEO"]
+        Text["文本叠加层\noverlay_text"]
+        Battery["底部电量条\nbattery_percent"]
+    end
+    ShowImg["show_image / play_video / stop"] --> Bg
+    ShowText["show_text"] --> Text
+    SetBat["set_battery"] --> Battery
+```
+
+- **背景层（互斥）**：同一时刻只处于 `ScreenContent::IDLE`、`IMAGE` 或 `VIDEO` 之一。[`show_image`](#show_image) 与 [`play_video`](#play_video) 替换背景；[`stop`](#stop) 回到空闲。
+- **文本叠加层（独立）**：[`show_text`](#show_text) 在当前画面上叠加文字，**不会中断图片或视频播放**；传空串 `""` 关闭叠加层。
+- **底部电量条（独立）**：[`set_battery`](#set_battery) 独立控制底部电量条。`0`–`100` 显示，**负数（默认 `-1`）隐藏**。
+- **URI 在机器人端解析**：`show_image` / `play_video` 传入的 `uri` 必须能被机器人主机访问，不是客户端本地文件句柄。
+- **C++ 双重载与错误处理**：每个 Command 同时提供**便捷参数重载**（直接传 `std::string` / `int32_t`）与 **request 结构体重载**（传 `OverlayText` / `Image` / `VideoPlayback` / `BatteryLevel` / `Empty`）。同步调用遇到传输或超时错误会抛出异常；业务级拒绝（如媒体类型不匹配）则返回 `applied.outcome->success == false` 并保持当前画面不变。
+
+## 快速上手
+
+```cpp
+#include <chrono>
+#include <iostream>
+#include <fabot/robot.hpp>
+
+using namespace std::chrono_literals;
+
+int main() {
+    auto conn = fabot::Robot::connect("127.0.0.1", 7557).get();
+    if (!conn) return 1;
+    auto robot = std::move(conn.value());
+    robot.wait_ready({"screen"});
+
+    // 1. 显示背景图片并叠加文本、设置电量条
+    auto img = robot.screen().show_image("file:///opt/fabot/assets/welcome.png", 3000ms);
+    if (img.outcome && !img.outcome->success) {
+        std::cerr << "show_image rejected: " << img.outcome->status_message << '\n';
+    }
+
+    auto applied = robot.screen().show_text("Hello, fabot!", 2000ms);
+    (void)robot.screen().set_battery(85);
+
+    // 2. 读取快照字段（outcome 与 status 均为 std::unique_ptr，使用前判空）
+    if (applied.status) {
+        std::cout << "overlay=" << applied.status->overlay_text
+                  << " battery=" << applied.status->battery_percent << '\n';
+    }
+
+    // 3. 清除叠加文本并停止背景
+    (void)robot.screen().show_text("");
+    (void)robot.screen().stop();
+    return 0;
+}
+```
+
+## API 速查索引
+
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`show_text`](#show_text) | <ApiBadge kind="command" /> | `1000 ms` | `display` | 设置或清除文本叠加层（空串清除） |
+| [`show_image`](#show_image) | <ApiBadge kind="command" /> | `3000 ms` | `display` | 显示并保持一张图片 |
+| [`play_video`](#play_video) | <ApiBadge kind="command" /> | `3000 ms` | `display` | 播放视频，默认 `loop = true`，立即返回 |
+| [`stop`](#stop) | <ApiBadge kind="command" /> | `1000 ms` | `display` | 停止当前背景内容 |
+| [`set_battery`](#set_battery) | <ApiBadge kind="command" /> | `1000 ms` | `display` | 同步底部电量条（`0`–`100` 显示，负数隐藏） |
+| [`get_status`](#get_status) | <ApiBadge kind="command" /> | `1000 ms` | — | 读取完整面屏快照（别名 `get_state`） |
+| [`fault_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 故障集合变化，`Result<FaultChangedEvent>` |
+| [`lifecycle_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 生命周期变化，`Result<LifecycleChangedEvent>` |
+
+## 方法
+
+> 命名空间：`fabot::screen`，代理类：`ScreenProxy`（通过 `robot.screen()` 获取常量引用）。所有超时参数均为 `std::chrono::milliseconds`。
+
+### show_text
+
+<ApiMetaBar kind="command" timeout="1000 ms" resource="display · queue" overloads="双重载" />
+
+设置面屏文本叠加层；传入空串 `""` 关闭叠加文本，不中断背景图片或视频。
+
+```cpp
+// 便捷重载
+[[nodiscard]] ::fabot::screen::ScreenStatusApplied show_text(
+    const std::string& text,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+// 请求体重载
+[[nodiscard]] ::fabot::screen::ScreenStatusApplied show_text(
+    const ::fabot::screen::OverlayText& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+**参数**
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `text` | `const std::string&` | <ApiBadge kind="required" /> | 叠加文本内容；`""` 表示隐藏叠加文本 |
+| `request` | `const OverlayText&` | <ApiBadge kind="required" /> | 请求体版本，含 `text` 字段 |
+| `timeout` | `std::chrono::milliseconds` | `1000ms` | 单次调用超时 |
+
+**返回**：[`ScreenStatusApplied`](#screenstatusapplied)
+
+### show_image
+
+<ApiMetaBar kind="command" timeout="3000 ms" resource="display · queue" overloads="双重载" />
+
+在面屏上显示图片并保持，直到被其他背景替换或调用 [`stop`](#stop)。默认不清除叠加文本。
+
+```cpp
+// 便捷重载
+[[nodiscard]] ::fabot::screen::ScreenStatusApplied show_image(
+    const std::string& uri,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+// 请求体重载
+[[nodiscard]] ::fabot::screen::ScreenStatusApplied show_image(
+    const ::fabot::screen::Image& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+**参数**
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `uri` | `const std::string&` | <ApiBadge kind="required" /> | 图片 URI（机器人端可访问地址） |
+| `request` | `const Image&` | <ApiBadge kind="required" /> | 请求体版本，含 `uri` 字段 |
+| `timeout` | `std::chrono::milliseconds` | `3000ms` | 单次调用超时 |
+
+**返回**：[`ScreenStatusApplied`](#screenstatusapplied)
+
+:::note 媒体类型校验
+传入非图片资源时，适配器以 `outcome->success == false` 拒绝请求并保持当前面屏内容不变。
+:::
+
+### play_video
+
+<ApiMetaBar kind="command" timeout="3000 ms" resource="display · queue" overloads="双重载" />
+
+开始播放视频并立即返回，默认循环播放直至被替换或调用 [`stop`](#stop)。
+
+```cpp
+// 便捷重载
+[[nodiscard]] ::fabot::screen::ScreenStatusApplied play_video(
+    const std::string& uri,
+    bool loop = true,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+// 请求体重载
+[[nodiscard]] ::fabot::screen::ScreenStatusApplied play_video(
+    const ::fabot::screen::VideoPlayback& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+**参数**
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `uri` | `const std::string&` | <ApiBadge kind="required" /> | 视频 URI（机器人端可访问地址） |
+| `loop` | `bool` | `true` | 是否循环播放；`false` 时播完后的画面行为由适配器决定 |
+| `request` | `const VideoPlayback&` | <ApiBadge kind="required" /> | 请求体版本，含 `uri`、`loop` 字段 |
+| `timeout` | `std::chrono::milliseconds` | `3000ms` | 单次调用超时 |
+
+**返回**：[`ScreenStatusApplied`](#screenstatusapplied)
+
+### stop
+
+<ApiMetaBar kind="command" timeout="1000 ms" resource="display · queue" overloads="双重载" />
+
+停止当前背景内容（图片 / 视频），回到空闲状态。
+
+```cpp
+[[nodiscard]] ::fabot::screen::ScreenStatusApplied stop(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::screen::ScreenStatusApplied stop(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+**返回**：[`ScreenStatusApplied`](#screenstatusapplied)
+
+### set_battery
+
+<ApiMetaBar kind="command" timeout="1000 ms" resource="display · queue" overloads="双重载" />
+
+设置底部电量条显示百分比，独立于文本、图片与视频层。
+
+```cpp
+// 便捷重载
+[[nodiscard]] ::fabot::screen::ScreenStatusApplied set_battery(
+    std::int32_t percent,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+// 请求体重载
+[[nodiscard]] ::fabot::screen::ScreenStatusApplied set_battery(
+    const ::fabot::screen::BatteryLevel& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+**参数**
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `percent` | `std::int32_t` | <ApiBadge kind="required" /> | `0`–`100` 显示电量条；**负数（如 `-1`）隐藏电量条** |
+| `request` | `const BatteryLevel&` | <ApiBadge kind="required" /> | 请求体版本，含 `percent` 字段 |
+| `timeout` | `std::chrono::milliseconds` | `1000ms` | 单次调用超时 |
+
+**返回**：[`ScreenStatusApplied`](#screenstatusapplied)
+
+### get_status
+
+<ApiMetaBar kind="command" timeout="1000 ms" alias="get_state" overloads="双重载" />
+
+读取完整面屏状态快照。不占用 `display` 资源锁。
+
+```cpp
+[[nodiscard]] ::fabot::screen::ScreenStatusApplied get_status(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::screen::ScreenStatusApplied get_status(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+// Python 兼容别名（仅收 Empty 请求体）
+[[nodiscard]] ::fabot::screen::ScreenStatusApplied get_state(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+**返回**：[`ScreenStatusApplied`](#screenstatusapplied)
+
+:::note C++ 别名差异
+`get_state` 在 C++ 中只提供接收 `const fabot::types::Empty&` 的签名；常规代码请优先调用无参 `get_status()`。
+:::
+
+## 数据通道
+
+本模块**没有数据通道**。
+
+## 事件
+
+通过 `robot.screen().events()` 获取 `fabot::screen::ScreenEvents`，返回 `fabot::client::SubscriptionToken`（析构或显式释放即退订）。
+
+:::warning 回调线程约束
+事件回调运行在 SDK I/O 线程，必须保持轻量、**禁止在回调内调用任何同步代理方法**。每个回调参数包装在 `fabot::client::Result<T>` 中，读取前先判断是否成功。
+:::
+
+| 入口 | 回调参数类型 | 说明 |
+|------|--------------|------|
+| `robot.screen().events().fault_changed().subscribe(cb)` | `Result<fabot::screen::FaultChangedEvent>` | 面屏故障集合变化 |
+| `robot.screen().events().lifecycle_changed().subscribe(cb)` | `Result<fabot::client::LifecycleChangedEvent>` | 能力生命周期与健康度变化 |
+| `robot.screen().events().subscribe(cb)` | `Result<fabot::client::Event>` | 通配订阅该槽位全部事件 |
+
+## 数据类型与枚举
+
+类型定义位于 `<fabot/generated/screen_generated.h>` 与 `<fabot/capabilities/screen/screen_status.hpp>`，均在命名空间 `fabot::screen` 下。
+
+### ScreenStatusApplied
+
+命令统一返回体（`ScreenStatusAppliedT` 别名）。嵌套指针可能为空，解引用前请判空。
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `outcome` | `std::unique_ptr<fabot::types::Outcome>` | 执行结果（`success` / `status_message`） |
+| `status` | `std::unique_ptr<ScreenStatus>` | 操作后的面屏只读快照 |
+
+### ScreenStatus
+
+面屏只读快照（`ScreenStatusT` 别名）。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `content` | [`ScreenContent`](#screencontent) | `ScreenContent::UNKNOWN` | 互斥背景内容类型 |
+| `uri` | `std::string` | `""` | 当前图片或视频 URI |
+| `overlay_text` | `std::string` | `""` | 当前文本叠加内容 |
+| `playing` | `bool` | `false` | 视频是否正在播放 |
+| `battery_percent` | `std::int32_t` | `-1` | 底部电量百分比；`0`–`100` 显示，负数隐藏 |
+
+### ScreenContent
+
+互斥背景内容枚举（`enum class ScreenContent : uint8_t`）。
+
+| 枚举项 | 值 | 说明 |
+|--------|----|------|
+| `ScreenContent::UNKNOWN` | `0` | 尚未观测到内容（不可作为合法输入） |
+| `ScreenContent::IDLE` | `1` | 空闲，对应状态袋 `Activity::Idle` |
+| `ScreenContent::IMAGE` | `2` | 图片显示中，对应 `Activity::Image` |
+| `ScreenContent::VIDEO` | `3` | 视频播放中，对应 `Activity::Video` |
+
+### Status
+
+轻量状态袋结构体（`<fabot/capabilities/screen/screen_status.hpp>`），用 `parse_status()` 从 `get_slot_status()` 解析。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `activity` | `fabot::screen::Activity` | `Activity::Idle` | `Activity::Idle` / `Activity::Image` / `Activity::Video` |
+
+<ApiDetails summary="请求体结构体一览（OverlayText / Image / VideoPlayback / BatteryLevel）">
+
+使用 request 结构体重载时对应以下四个结构体（均在 `fabot::screen` 命名空间）：
+
+- `OverlayText`：`std::string text{}`
+- `Image`：`std::string uri{}`
+- `VideoPlayback`：`std::string uri{}`，`bool loop = true`
+- `BatteryLevel`：`std::int32_t percent = -1`
+
+</ApiDetails>
+
+## 状态、故障与资源并发
+
+### 资源锁与并发
+
+| 资源 | 策略 | 占用命令 | 不占资源 |
+|------|------|----------|----------|
+| `display` | `queue` | `show_text`、`show_image`、`play_video`、`stop`、`set_battery` | `get_status` / `get_state` |
+
+### 错误与故障排查
+
+- **同步层错误模型**：与 Python 相同，同步代理方法在传输失败或超时时抛出异常，而业务级拒绝体现在 `applied.outcome->success == false`；详见 [核心类型与错误模型](../usage/basics/commands-operations.md) 与 [与 Python 的差异](../usage/testing/migration.md)。
+- **槽位故障与状态袋**：`robot.screen().get_faults()` 返回模块语义故障袋 `fabot::screen::Faults`；`robot.screen().get_slot_status()` 返回原始 `StatusBag`，可用 `fabot::screen::parse_status(...)` 解析为 [`Status`](#status)。
+
+<ApiDetails summary="公共 Proxy 成员（所有能力槽位通用）">
+
+`ScreenProxy` 具备所有能力 Proxy 共有的骨架成员，详见 [C++ API 参考总览 · 统一的 Proxy 骨架](./index.md#统一的-proxy-骨架)：
+
+- **健康与生命周期**：`health()`、`get_lifecycle()`、`get_slot_status()`、`get_faults()`、`self_check()`、`ping()`
+- **句柄与配置**：`handle()`、`events()`、`get_config()`、`set_config()`
+
+</ApiDetails>
+
+## 相关
+
+- [C++ 面屏示例](../examples/screen.md)
+- [C++ API 参考总览](./index.md)
+- [与 Python 的差异](../usage/testing/migration.md)
+- [Python 面屏参考](../../python/reference/screen.md)

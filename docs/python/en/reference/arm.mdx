@@ -1,0 +1,868 @@
+---
+title: Arm
+status: draft
+description: "Single-arm capability reference: coordinate frames and control model, 36 Commands, 7 motion Operations, 4 live Channels, 5 frame properties, ArrivalThresholds definitions, FSM preconditions, and arm resource queuing."
+owner: fabot-core
+updated: 2026-12-11
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# Arm
+
+<ApiHeader
+  id="arm"
+  slots={['robot.left_arm', 'robot.right_arm']}
+  domain="motion"
+  version="1.1.0"
+  resource="arm (queue)"
+  importPath="from fabot.capabilities.arm import ArrivalThresholds, ArrivalThresholdsApplied"
+  summary="Full single-arm control: joint/pose/wrench sensing, enable & brake, motion limits & arrival thresholds, 6-axis compliance control, real-time servoing, 7 trajectory Operations, and 4 high-rate Channels. Left and right arms share the exact API on independent slots."
+  traits={[
+    { label: '36 Commands', kind: 'command' },
+    { label: '7 Operations', kind: 'operation' },
+    { label: '4 Channels', kind: 'channel' },
+    { label: '5 Frame Properties', kind: 'property' },
+  ]}
+/>
+
+## Core Concepts & Control Model
+
+Arm calls fall into three execution layers. Left (`robot.left_arm`) and right (`robot.right_arm`) arms each own an independent `arm` resource queue — motions on opposite arms run concurrently, while motions on the same arm queue serially:
+
+```mermaid
+flowchart LR
+    Read["State & Parameter Access\nCommand · lock-free"] --> Ctrl["Single-Arm Controller"]
+    Servo["Real-time Servo\nservo_pose / servo_twist\nCommand · lock-free"] --> Ctrl
+    Motion["Trajectory Motion\nmove_joint / move_pose*\nOperation"] --> Queue["Resource lock arm (queue)"]
+    Queue --> Ctrl
+    Ctrl --> Streams["Channels\njoint / pose / wrench / filtered_wrench"]
+```
+
+- **Coordinate frames**:
+  - `Pose3d.frame_id` selects the reference frame; an empty string `""` defaults to the slot base (`arm_base`, exposed via `proxy.base_frame`).
+  - `end_frame` selects the controlled end-effector frame; `""` defaults to the active tool TCP, or the flange when no tool is attached (`proxy.tcp_frame` / `proxy.eef_frame`).
+- **SI units & orientation tolerance**:
+  - Positions in **meters (m)**, joint angles in **radians (rad)**, linear velocity in **m/s**, angular velocity in **rad/s**, accelerations in **m/s²** / **rad/s²**, forces in **N**, torques in **N·m**, motion durations in **seconds (s)** (except `timeout_ms` in milliseconds).
+  - `pose_orientation_tolerance` is measured as `1 - |dot(q, q_target)|`, **not radians**. Arrival requires two consecutive samples within tolerance.
+- **Controller FSM rules**:
+  - `move_joint` / `move_joint_path` require `MOVEJ`; the adapter switches through `HOLD` automatically (no prior `motion.set_mode` required).
+  - `move_pose` / `move_pose_relative` / `move_pose_path` accept `OCS2` or `COMPLIANCE`; from any other state the adapter switches through `HOLD` into `OCS2` (it never auto-enters `COMPLIANCE`).
+  - `set_brake` **never switches the FSM**: the controller must already be in `HOLD`, otherwise it fails with `fsm_state_unexpected`.
+- **Timing modes (`TimingMode`)**:
+  - `TimingMode.DEFAULT`: use slot velocity/acceleration limits and default duration (`get_default_duration()`).
+  - `TimingMode.DURATION`: execute in `duration` seconds (must be `> 0`).
+  - `TimingMode.VELOCITY`: solve a time-optimal duration (lower bound) bounded by `velocity` (`> 0`) and optional `acceleration` / `jerk`.
+
+## Quick Start
+
+```python
+from fabot import Robot
+from fabot.types import JointPositions, Pose3d, TimingMode
+
+with Robot.connect() as robot:
+    robot.wait_ready(["left_arm"])
+    arm = robot.left_arm
+
+    # 1. Read current joints and end-effector pose
+    joints = arm.get_joint()
+    pose = arm.get_pose(frame_id=arm.base_frame)
+    print(f"side={arm.side}, base={arm.base_frame}, joints={len(joints.positions)}, z={pose.z:.3f}m")
+
+    # 2. Small joint-space move over 2.0 seconds
+    target_q = list(joints.positions)
+    target_q[1] += 0.15
+    op_j = arm.move_joint(
+        JointPositions(positions=target_q),
+        mode=TimingMode.DURATION,
+        duration=2.0,
+    )
+    res = op_j.wait(timeout=10.0)
+    print("move_joint:", res.success, res.status_message)
+
+    # 3. Absolute end-effector pose move with progress snapshots
+    op_p = arm.move_pose(
+        Pose3d(x=0.30, y=0.10, z=0.40, qw=1.0, frame_id=arm.base_frame),
+        position_tolerance=0.01,
+    )
+    for snap in op_p.events(poll_timeout_ms=200, timeout_ms=30000):
+        print(snap.state, snap.feedback)
+        if snap.terminal:
+            break
+```
+
+## API Quick Index
+
+### State & Sensors
+
+| Entry | Kind | Default timeout | Summary |
+|-------|------|-----------------|---------|
+| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | Read joint positions (rad), velocities, efforts, and timestamp (alias `get_joints`) |
+| [`get_pose`](#get_pose) | <ApiBadge kind="command" /> | `1000 ms` | Read end-effector pose `Pose3d` |
+| [`get_wrench`](#get_wrench) | <ApiBadge kind="command" /> | `1000 ms` | Read raw 6-axis end-effector wrench (unfiltered) |
+| [`get_filtered_wrench`](#get_filtered_wrench) | <ApiBadge kind="command" /> | `1000 ms` | Read filtered 6-axis end-effector wrench |
+| [`set_wrench_zero`](#set_wrench_zero) | <ApiBadge kind="command" /> | `1000 ms` | Trigger force-torque sensor zero calibration |
+
+### Enable, Brake, Limits & Thresholds
+
+| Entry | Kind | Default timeout | Summary |
+|-------|------|-----------------|---------|
+| [`get_enable`](#get_enable) / [`set_enable`](#set_enable) | <ApiBadge kind="command" /> | `1000 / 3000 ms` | Query or toggle joint enable state |
+| [`get_brake`](#get_brake) / [`set_brake`](#set_brake) | <ApiBadge kind="command" /> | `10000 ms` | Query or open/close brake (`set_brake` requires `HOLD`) |
+| [Motion Limits & Default Duration (16 accessors)](#motion-limits--default-duration) | <ApiBadge kind="command" /> | `1000 ms` | Joint/linear/angular velocity, acceleration, joint jerk, and default duration |
+| [`get_arrival_thresholds`](#get_arrival_thresholds) / [`set_arrival_thresholds`](#set_arrival_thresholds) | <ApiBadge kind="command" /> | `1000 ms` | Read or replace arrival tolerances and extra wait budget |
+
+### Compliance Control & Real-time Servo
+
+| Entry | Kind | Default timeout | Summary |
+|-------|------|-----------------|---------|
+| [`get_compliance_mask`](#get_compliance_mask) / [`set_compliance_mask`](#set_compliance_mask) | <ApiBadge kind="command" /> | `1000 ms` | Read or set per-DoF compliance weights |
+| [`get_compliance_wrench`](#get_compliance_wrench) / [`set_compliance_wrench`](#set_compliance_wrench) | <ApiBadge kind="command" /> | `1000 ms` | Read or set target compliance force/torque |
+| [`get_compliance_linear_limit`](#get_compliance_linear_limit) / [`set_compliance_linear_limit`](#set_compliance_linear_limit) | <ApiBadge kind="command" /> | `1000 ms` | Read or set linear compliance displacement limit (m) |
+| [`get_compliance_angular_limit`](#get_compliance_angular_limit) / [`set_compliance_angular_limit`](#set_compliance_angular_limit) | <ApiBadge kind="command" /> | `1000 ms` | Read or set angular compliance displacement limit (rad) |
+| [`servo_pose`](#servo_pose) | <ApiBadge kind="command" /> | `3000 ms` | Send one pose servo target |
+| [`servo_twist`](#servo_twist) | <ApiBadge kind="command" /> | `1000 ms` | Send one velocity servo target |
+
+### Motion Operations, Channels & Events
+
+| Entry | Kind | Resource | Summary |
+|-------|------|----------|---------|
+| [`move_joint`](#move_joint) | <ApiBadge kind="operation" /> | `arm` | Point-to-point joint-space motion |
+| [`move_joint_path`](#move_joint_path) | <ApiBadge kind="operation" /> | `arm` | Joint waypoint trajectory (≥2 waypoints) |
+| [`move_pose`](#move_pose) | <ApiBadge kind="operation" /> | `arm` | Absolute end-effector pose motion |
+| [`move_pose_relative`](#move_pose_relative) | <ApiBadge kind="operation" /> | `arm` | Relative end-effector pose increment |
+| [`move_pose_path`](#move_pose_path) | <ApiBadge kind="operation" /> | `arm` | End-effector waypoint trajectory |
+| [`move_pose_arc_by_points`](#move_pose_arc_by_points) | <ApiBadge kind="operation" /> | `arm` | Three-point arc (current → `via` → `end`) |
+| [`move_pose_arc_by_center`](#move_pose_arc_by_center) | <ApiBadge kind="operation" /> | `arm` | Center-defined arc motion |
+| [`joint`](#joint) / [`pose`](#pose) / [`wrench`](#wrench) / [`filtered_wrench`](#filtered_wrench) | <ApiBadge kind="channel" /> | — | Live joint, pose, raw wrench, and filtered wrench streams |
+| [`fault_changed`](#events) / [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | Slot fault set and lifecycle change events |
+
+## Proxy Properties
+
+`ArmProxy` exposes 5 read-only identity and frame-name properties for direct use with `get_pose()`, `Pose3d.frame_id`, and `robot.frames`:
+
+| Property | Type | Description |
+|----------|------|-------------|
+| `side` | `str` | Arm side identifier (e.g. `"left"` / `"right"`) |
+| `base_frame` | `str` | Base reference frame name for this arm |
+| `eef_frame` | `str` | End-effector flange frame name |
+| `tcp_frame` | `str` | Active tool center point (TCP) frame name |
+| `ft_frame` | `str` | Six-axis force-torque sensor frame name |
+
+## Methods & Operations
+
+> Signatures below are authoritative for names and defaults. Parameters before `*` accept positional or keyword arguments; those after `*` are keyword-only. Struct fields use `snake_case` and also accept `camelCase` aliases.
+
+### State & Sensors
+
+#### get_joint
+
+<ApiMetaBar kind="command" timeout="1000 ms" alias="get_joints" />
+
+Read current joint positions (rad), velocities (rad/s), efforts (N·m), and timestamp.
+
+```python
+get_joint(*, timeout_ms: int = 1000) -> JointState
+```
+
+**Returns**: [`JointState`](./types.md) (`positions`, `velocities`, `efforts`, `stamp_ns`)
+
+#### get_pose
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Read the current end-effector pose in the requested reference frame.
+
+```python
+get_pose(*, frame_id: str = "", end_frame: str = "", timeout_ms: int = 1000) -> Pose3d
+```
+
+| Name | Type | Required / Default | Description |
+|------|------|--------------------|-------------|
+| `frame_id` | `str` | `""` | Reference frame; empty defaults to slot base (`arm_base`) |
+| `end_frame` | `str` | `""` | Controlled end frame; empty defaults to active TCP or flange |
+| `timeout_ms` | `int` | `1000` | Per-call timeout in milliseconds |
+
+**Returns**: [`Pose3d`](./types.md)
+
+#### get_wrench
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Read the raw (unfiltered) 6-axis end-effector wrench.
+
+```python
+get_wrench(*, timeout_ms: int = 1000) -> Wrench3d
+```
+
+**Returns**: [`Wrench3d`](./types.md) (`force` in N, `torque` in N·m, `frame_id`, `stamp_ns`)
+
+#### get_filtered_wrench
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Read the filtered 6-axis end-effector wrench.
+
+```python
+get_filtered_wrench(*, timeout_ms: int = 1000) -> Wrench3d
+```
+
+**Returns**: [`Wrench3d`](./types.md)
+
+#### set_wrench_zero
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Trigger a zero-offset (tare) calibration on the force-torque sensor. Ensure no external load is applied during calibration.
+
+```python
+set_wrench_zero(zero: bool = True, *, timeout_ms: int = 1000) -> bool
+```
+
+| Name | Type | Required / Default | Description |
+|------|------|--------------------|-------------|
+| `zero` | `bool` | `True` | Whether to execute zero calibration |
+| `timeout_ms` | `int` | `1000` | Per-call timeout in milliseconds |
+
+**Returns**: `bool` (`WrenchZero` unwrapped by proxy)
+
+### Enable & Brake
+
+#### get_enable
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Query whether the arm joints are enabled.
+
+```python
+get_enable(*, timeout_ms: int = 1000) -> bool
+```
+
+#### set_enable
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+Enable or disable the arm joints and return the applied state.
+
+```python
+set_enable(enabled: bool, *, timeout_ms: int = 3000) -> bool
+```
+
+| Name | Type | Required / Default | Description |
+|------|------|--------------------|-------------|
+| `enabled` | `bool` | <ApiBadge kind="required" /> | `True` to enable, `False` to disable |
+| `timeout_ms` | `int` | `3000` | Per-call timeout in milliseconds |
+
+#### get_brake
+
+<ApiMetaBar kind="command" timeout="10000 ms" />
+
+Query brake state (`True` means released/open). Has no FSM precondition.
+
+```python
+get_brake(*, timeout_ms: int = 10000) -> bool
+```
+
+#### set_brake
+
+<ApiMetaBar kind="command" timeout="10000 ms" />
+
+Release or engage the joint brakes and return the applied state.
+
+```python
+set_brake(open: bool, *, timeout_ms: int = 10000) -> bool
+```
+
+| Name | Type | Required / Default | Description |
+|------|------|--------------------|-------------|
+| `open` | `bool` | <ApiBadge kind="required" /> | `True` to release brake, `False` to engage |
+| `timeout_ms` | `int` | `10000` | Per-call timeout in milliseconds |
+
+:::warning FSM precondition
+`set_brake` never switches the controller FSM. The arm must already be in `HOLD`; otherwise the controller reports `fsm_state_unexpected`. Verify workspace safety before releasing brakes.
+:::
+
+### Motion Limits & Default Duration
+
+These 16 scalar accessors follow one uniform pattern: each `get_*` takes only `timeout_ms`, and each `set_*` takes `value: float` and returns the **applied** (controller-clamped) value as a `float` (`Float64` unwrapped). Default timeout for all 16 commands is **`1000 ms`**.
+
+```python
+# Uniform signature pattern (all 8 getter/setter pairs)
+get_<param>(*, timeout_ms: int = 1000) -> float
+set_<param>(value: float, *, timeout_ms: int = 1000) -> float
+```
+
+| Getter (`get_*`) | Setter (`set_*`) | Unit | Description |
+|------------------|------------------|------|-------------|
+| `get_joint_velocity_limit` | `set_joint_velocity_limit` | `rad/s` | Joint velocity limit |
+| `get_linear_velocity_limit` | `set_linear_velocity_limit` | `m/s` | End-effector linear velocity limit |
+| `get_angular_velocity_limit` | `set_angular_velocity_limit` | `rad/s` | End-effector angular velocity limit |
+| `get_joint_acceleration_limit` | `set_joint_acceleration_limit` | `rad/s²` | Joint acceleration limit |
+| `get_linear_acceleration_limit` | `set_linear_acceleration_limit` | `m/s²` | End-effector linear acceleration limit |
+| `get_angular_acceleration_limit` | `set_angular_acceleration_limit` | `rad/s²` | End-effector angular acceleration limit |
+| `get_joint_jerk_limit` | `set_joint_jerk_limit` | `rad/s³` | Joint jerk limit |
+| `get_default_duration` | `set_default_duration` | `s` | Default motion duration under `TimingMode.DEFAULT` |
+
+```python
+v_applied = robot.left_arm.set_linear_velocity_limit(0.4)
+t_default = robot.left_arm.get_default_duration()
+```
+
+### Arrival Thresholds
+
+#### get_arrival_thresholds
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Read the slot's active arrival threshold configuration.
+
+```python
+get_arrival_thresholds(*, timeout_ms: int = 1000) -> ArrivalThresholds
+```
+
+**Returns**: [`ArrivalThresholds`](#arrivalthresholds)
+
+#### set_arrival_thresholds
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Replace the slot's arrival thresholds and return `outcome` plus the applied values. Arrival requires **two consecutive samples** inside all tolerances.
+
+```python
+set_arrival_thresholds(
+    *,
+    joint_tolerance: float = 0.02,
+    pose_position_tolerance: float = 0.02,
+    pose_orientation_tolerance: float = 0.635,
+    wait_timeout: float = 5.0,
+    timeout_ms: int = 1000,
+) -> ArrivalThresholdsApplied
+```
+
+| Name | Type | Required / Default | Description |
+|------|------|--------------------|-------------|
+| `joint_tolerance` | `float` | `0.02` | Joint arrival tolerance (rad); must be finite and positive |
+| `pose_position_tolerance` | `float` | `0.02` | End-effector position tolerance (m); must be finite and positive |
+| `pose_orientation_tolerance` | `float` | `0.635` | Orientation tolerance as `1 - \|dot(q, q_target)\|` (not radians) |
+| `wait_timeout` | `float` | `5.0` | Extra arrival wait budget appended to motion duration (s) |
+| `timeout_ms` | `int` | `1000` | Per-call timeout in milliseconds |
+
+**Returns**: [`ArrivalThresholdsApplied`](#arrivalthresholdsapplied)
+
+### Compliance Control
+
+Configure 6-axis compliance (admittance/impedance) control parameters. Default timeout is `1000 ms` across all methods.
+
+#### get_compliance_mask
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Read per-DoF compliance weights (`Doubles` unwrapped to `list[float]`).
+
+```python
+get_compliance_mask(*, timeout_ms: int = 1000) -> list[float]
+```
+
+#### set_compliance_mask
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Set per-DoF compliance weights and return applied values.
+
+```python
+set_compliance_mask(values: list[float], *, timeout_ms: int = 1000) -> list[float]
+```
+
+| Name | Type | Required / Default | Description |
+|------|------|--------------------|-------------|
+| `values` | `list[float]` | <ApiBadge kind="required" /> | 6-element per-DoF weights (`[fx, fy, fz, tx, ty, tz]`) |
+| `timeout_ms` | `int` | `1000` | Per-call timeout in milliseconds |
+
+#### get_compliance_wrench
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Read the compliance target force and torque.
+
+```python
+get_compliance_wrench(*, timeout_ms: int = 1000) -> Wrench3d
+```
+
+#### set_compliance_wrench
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Set the compliance target force and torque and return the applied wrench.
+
+```python
+set_compliance_wrench(
+    *,
+    force: Vector3d,
+    torque: Vector3d,
+    frame_id: str = "",
+    stamp_ns: int = 0,
+    timeout_ms: int = 1000,
+) -> Wrench3d
+```
+
+| Name | Type | Required / Default | Description |
+|------|------|--------------------|-------------|
+| `force` | `Vector3d` | <ApiBadge kind="required" /> | Target force vector (N) |
+| `torque` | `Vector3d` | <ApiBadge kind="required" /> | Target torque vector (N·m) |
+| `frame_id` | `str` | `""` | Reference frame; empty defaults to slot base |
+| `stamp_ns` | `int` | `0` | Target timestamp (ns); `0` means immediate |
+| `timeout_ms` | `int` | `1000` | Per-call timeout in milliseconds |
+
+**Returns**: [`Wrench3d`](./types.md)
+
+#### get_compliance_linear_limit
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Read the compliance linear displacement limit (m).
+
+```python
+get_compliance_linear_limit(*, timeout_ms: int = 1000) -> float
+```
+
+#### set_compliance_linear_limit
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Set the compliance linear displacement limit (m) and return the applied value.
+
+```python
+set_compliance_linear_limit(value: float, *, timeout_ms: int = 1000) -> float
+```
+
+#### get_compliance_angular_limit
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Read the compliance angular displacement limit (rad).
+
+```python
+get_compliance_angular_limit(*, timeout_ms: int = 1000) -> float
+```
+
+#### set_compliance_angular_limit
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Set the compliance angular displacement limit (rad) and return the applied value.
+
+```python
+set_compliance_angular_limit(value: float, *, timeout_ms: int = 1000) -> float
+```
+
+### Real-time Servo
+
+Short-cycle streaming commands that bypass the `arm` resource queue for high-rate closed-loop tracking.
+
+:::warning Servo safety
+Servo commands send one target per call and do not establish a managed session. Always send a zero twist or switch modes explicitly to stop; never rely on disconnecting to halt motion. See [Concurrency & Safety](../usage/basics/concurrency-and-safety.md).
+:::
+
+#### servo_pose
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+Send one pose servo target and return the applied pose. Accepts either a full `Pose3d` or individual `x` / `y` / `z` / `qx` / `qy` / `qz` / `qw` components.
+
+```python
+servo_pose(
+    target: Pose3d | None = None,
+    *,
+    x: float = 0.0,
+    y: float = 0.0,
+    z: float = 0.0,
+    qx: float = 0.0,
+    qy: float = 0.0,
+    qz: float = 0.0,
+    qw: float = 1.0,
+    frame_id: str = "",
+    stamp_ns: int = 0,
+    timeout_ms: int = 3000,
+) -> Pose3d
+```
+
+| Name | Type | Required / Default | Description |
+|------|------|--------------------|-------------|
+| `target` | `Pose3d \| None` | `None` | Full target pose; overrides scalar components when provided |
+| `x` / `y` / `z` | `float` | `0.0` | Position components (m) |
+| `qx` / `qy` / `qz` / `qw` | `float` | `0.0` / `0.0` / `0.0` / `1.0` | Quaternion components |
+| `frame_id` | `str` | `""` | Reference frame; empty defaults to slot base |
+| `stamp_ns` | `int` | `0` | Target timestamp (ns); `0` means latest |
+| `timeout_ms` | `int` | `3000` | Per-call timeout in milliseconds |
+
+**Returns**: [`Pose3d`](./types.md)
+
+#### servo_twist
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Send one velocity servo target and return the applied twist.
+
+```python
+servo_twist(
+    *,
+    linear: Vector3d,
+    angular: Vector3d,
+    frame_id: str = "",
+    stamp_ns: int = 0,
+    timeout_ms: int = 1000,
+) -> Twist3d
+```
+
+| Name | Type | Required / Default | Description |
+|------|------|--------------------|-------------|
+| `linear` | `Vector3d` | <ApiBadge kind="required" /> | Linear velocity vector (m/s) |
+| `angular` | `Vector3d` | <ApiBadge kind="required" /> | Angular velocity vector (rad/s) |
+| `frame_id` | `str` | `""` | Reference frame; empty defaults to slot base |
+| `stamp_ns` | `int` | `0` | Target timestamp (ns); `0` means latest |
+| `timeout_ms` | `int` | `1000` | Per-call timeout in milliseconds |
+
+**Returns**: [`Twist3d`](./types.md)
+
+### Motion Operations
+
+All 7 `move_*` methods are long-running **Operations** sharing the `arm` resource (`queue` policy). Each returns an Operation handle exposing `id`, `get()`, `wait()`, `cancel()`, `events()`, iteration, and `with` context management (`feedback: Progress`, `result: Outcome`). See [Commands & Operations](../usage/basics/commands-operations.md).
+
+:::note Shared motion timing parameters (all 7 `move_*` Operations)
+These keyword parameters behave identically across every motion Operation below:
+
+| Name | Type | Default | Description |
+|------|------|---------|-------------|
+| `mode` | `TimingMode` | `TimingMode.DEFAULT` | `DEFAULT` uses slot defaults; `DURATION` uses `duration`; `VELOCITY` solves a time-optimal lower bound from speed limits |
+| `duration` | `float` | `0.0` | Total duration (s); must be `> 0` when `mode=DURATION`, ignored otherwise |
+| `velocity` | `float` | `0.0` | Speed bound; must be `> 0` when `mode=VELOCITY` (`rad/s` for joint moves, `m/s` linear for pose moves) |
+| `acceleration` | `float` | `0.0` | Acceleration bound (optional for `mode=VELOCITY`) |
+| `jerk` | `float` | `0.0` | Jerk bound (optional for `mode=VELOCITY`) |
+| `wait_timeout` | `float` | `0.0` | Extra arrival wait budget after nominal duration (s); `0` uses slot default |
+:::
+
+#### move_joint
+
+<ApiMetaBar kind="operation" resource="arm · queue" cancellable />
+
+Point-to-point joint-space motion. Automatically switches to `MOVEJ` through `HOLD`. `target` also accepts a plain `list[float]` (wrapped into `JointPositions`).
+
+```python
+move_joint(
+    target: JointPositions,
+    *,
+    tolerance: float = 0.0,
+    duration: float = 0.0,
+    wait_timeout: float = 0.0,
+    mode: TimingMode = TimingMode.DEFAULT,
+    velocity: float = 0.0,
+    acceleration: float = 0.0,
+    jerk: float = 0.0,
+) -> MoveJointOperation
+```
+
+| Specific parameter | Type | Required / Default | Description |
+|--------------------|------|--------------------|-------------|
+| `target` | `JointPositions` | <ApiBadge kind="required" /> | Target joint angles (rad); also accepts `list[float]` |
+| `tolerance` | `float` | `0.0` | Joint arrival tolerance (rad); `0` uses slot default |
+
+**Returns**: `MoveJointOperation`
+
+#### move_joint_path
+
+<ApiMetaBar kind="operation" resource="arm · queue" cancellable />
+
+Follow a sequence of at least two joint waypoints, starting from the current joint state into the first waypoint. Automatically switches to `MOVEJ`.
+
+```python
+move_joint_path(
+    waypoints: list[JointPositions],
+    *,
+    tolerance: float = 0.0,
+    duration: float = 0.0,
+    wait_timeout: float = 0.0,
+    mode: TimingMode = TimingMode.DEFAULT,
+    velocity: float = 0.0,
+    acceleration: float = 0.0,
+    jerk: float = 0.0,
+) -> MoveJointPathOperation
+```
+
+| Specific parameter | Type | Required / Default | Description |
+|--------------------|------|--------------------|-------------|
+| `waypoints` | `list[JointPositions]` | <ApiBadge kind="required" /> | Sequence of ≥2 joint waypoints (rad) |
+| `tolerance` | `float` | `0.0` | Final arrival tolerance (rad); `0` uses slot default |
+
+**Returns**: `MoveJointPathOperation`
+
+#### move_pose
+
+<ApiMetaBar kind="operation" resource="arm · queue" cancellable />
+
+Absolute end-effector pose motion. Uses `target.frame_id` (empty defaults to `arm_base`). Accepts `OCS2` or `COMPLIANCE`; switches to `OCS2` from other states.
+
+```python
+move_pose(
+    target: Pose3d,
+    *,
+    end_frame: str = "",
+    position_tolerance: float = 0.0,
+    orientation_tolerance: float = 0.0,
+    duration: float = 0.0,
+    wait_timeout: float = 0.0,
+    mode: TimingMode = TimingMode.DEFAULT,
+    velocity: float = 0.0,
+    acceleration: float = 0.0,
+    jerk: float = 0.0,
+) -> MovePoseOperation
+```
+
+| Specific parameter | Type | Required / Default | Description |
+|--------------------|------|--------------------|-------------|
+| `target` | `Pose3d` | <ApiBadge kind="required" /> | Absolute target pose (with `frame_id`) |
+| `end_frame` | `str` | `""` | Controlled end frame; empty defaults to TCP or flange |
+| `position_tolerance` | `float` | `0.0` | Position arrival tolerance (m); `0` uses slot default |
+| `orientation_tolerance` | `float` | `0.0` | Orientation tolerance (`1 - \|dot(q, q_target)\|`); `0` uses slot default |
+
+**Returns**: `MovePoseOperation`
+
+#### move_pose_relative
+
+<ApiMetaBar kind="operation" resource="arm · queue" cancellable />
+
+Relative end-effector pose motion: `target` is applied as an increment from the current pose. Shares parameters with [`move_pose`](#move_pose).
+
+```python
+move_pose_relative(
+    target: Pose3d,
+    *,
+    end_frame: str = "",
+    position_tolerance: float = 0.0,
+    orientation_tolerance: float = 0.0,
+    duration: float = 0.0,
+    wait_timeout: float = 0.0,
+    mode: TimingMode = TimingMode.DEFAULT,
+    velocity: float = 0.0,
+    acceleration: float = 0.0,
+    jerk: float = 0.0,
+) -> MovePoseRelativeOperation
+```
+
+**Returns**: `MovePoseRelativeOperation`
+
+#### move_pose_path
+
+<ApiMetaBar kind="operation" resource="arm · queue" cancellable />
+
+Follow a sequence of end-effector poses, each carrying its own `frame_id`. Accepts `OCS2` or `COMPLIANCE`; switches to `OCS2` from other states.
+
+```python
+move_pose_path(
+    waypoints: list[Pose3d],
+    *,
+    end_frame: str = "",
+    position_tolerance: float = 0.0,
+    orientation_tolerance: float = 0.0,
+    duration: float = 0.0,
+    wait_timeout: float = 0.0,
+    mode: TimingMode = TimingMode.DEFAULT,
+    velocity: float = 0.0,
+    acceleration: float = 0.0,
+    jerk: float = 0.0,
+) -> MovePosePathOperation
+```
+
+| Specific parameter | Type | Required / Default | Description |
+|--------------------|------|--------------------|-------------|
+| `waypoints` | `list[Pose3d]` | <ApiBadge kind="required" /> | Sequence of ≥2 pose waypoints |
+| `end_frame` / `position_tolerance` / `orientation_tolerance` | `str` / `float` | `""` / `0.0` / `0.0` | Same as [`move_pose`](#move_pose) |
+
+**Returns**: `MovePosePathOperation`
+
+#### move_pose_arc_by_points
+
+<ApiMetaBar kind="operation" resource="arm · queue" cancellable />
+
+Three-point arc motion starting from the current pose, passing through `via` to `end`.
+
+```python
+move_pose_arc_by_points(
+    target: PoseArcByPoints,
+    *,
+    end_frame: str = "",
+    position_tolerance: float = 0.0,
+    orientation_tolerance: float = 0.0,
+    duration: float = 0.0,
+    wait_timeout: float = 0.0,
+    mode: TimingMode = TimingMode.DEFAULT,
+    velocity: float = 0.0,
+    acceleration: float = 0.0,
+    jerk: float = 0.0,
+) -> MovePoseArcByPointsOperation
+```
+
+| Specific parameter | Type | Required / Default | Description |
+|--------------------|------|--------------------|-------------|
+| `target` | [`PoseArcByPoints`](./types.md) | <ApiBadge kind="required" /> | Arc specification with `via` and `end` poses |
+| `end_frame` / `position_tolerance` / `orientation_tolerance` | `str` / `float` | `""` / `0.0` / `0.0` | Same as [`move_pose`](#move_pose) |
+
+**Returns**: `MovePoseArcByPointsOperation`
+
+#### move_pose_arc_by_center
+
+<ApiMetaBar kind="operation" resource="arm · queue" cancellable />
+
+Center-defined arc motion where the arc center is expressed in `target.center.frame_id`.
+
+```python
+move_pose_arc_by_center(
+    target: PoseArcByCenter,
+    *,
+    end_frame: str = "",
+    position_tolerance: float = 0.0,
+    orientation_tolerance: float = 0.0,
+    duration: float = 0.0,
+    wait_timeout: float = 0.0,
+    mode: TimingMode = TimingMode.DEFAULT,
+    velocity: float = 0.0,
+    acceleration: float = 0.0,
+    jerk: float = 0.0,
+) -> MovePoseArcByCenterOperation
+```
+
+| Specific parameter | Type | Required / Default | Description |
+|--------------------|------|--------------------|-------------|
+| `target` | [`PoseArcByCenter`](./types.md) | <ApiBadge kind="required" /> | Arc specification with center and end constraints |
+| `end_frame` / `position_tolerance` / `orientation_tolerance` | `str` / `float` | `""` / `0.0` / `0.0` | Same as [`move_pose`](#move_pose) |
+
+**Returns**: `MovePoseArcByCenterOperation`
+
+## Channels
+
+Opening a channel acquires a lease and returns a typed handle (`frames()`, `next()`, `renew()`, `close()`, context manager). Default `qos_profile="latest"`; see [Events & Data Channels](../usage/data/events-channels.md).
+
+| Method | Channel class | Payload type | Description |
+|--------|---------------|--------------|-------------|
+| [`joint`](#joint) | `JointChannel` | [`JointState`](./types.md) | Live joint positions, velocities, and efforts |
+| [`pose`](#pose) | `PoseChannel` | [`Pose3d`](./types.md) | Live end-effector pose stream |
+| [`wrench`](#wrench) | `WrenchChannel` | [`Wrench3d`](./types.md) | Raw 6-axis force-torque stream |
+| [`filtered_wrench`](#filtered_wrench) | `FilteredWrenchChannel` | [`Wrench3d`](./types.md) | Filtered 6-axis force-torque stream |
+
+#### joint
+
+<ApiMetaBar kind="channel" />
+
+```python
+joint(qos_profile: str = "latest") -> JointChannel
+```
+
+#### pose
+
+<ApiMetaBar kind="channel" />
+
+```python
+pose(qos_profile: str = "latest") -> PoseChannel
+```
+
+#### wrench
+
+<ApiMetaBar kind="channel" />
+
+```python
+wrench(qos_profile: str = "latest") -> WrenchChannel
+```
+
+#### filtered_wrench
+
+<ApiMetaBar kind="channel" />
+
+```python
+filtered_wrench(qos_profile: str = "latest") -> FilteredWrenchChannel
+```
+
+```python
+with robot.left_arm.joint(qos_profile="latest") as ch:
+    for frame in ch.frames(poll_timeout_ms=100, timeout_ms=2000):
+        print(frame.sequence, frame.payload.positions)
+```
+
+## Events
+
+Subscribe via `robot.left_arm.events` / `robot.right_arm.events`. Exposes the two platform events shared by all slots.
+
+:::warning Callback thread constraints
+Callbacks execute on the SDK I/O thread. Keep them short and **never call blocking APIs**.
+:::
+
+| Entry | Event type | Payload | Description |
+|-------|------------|---------|-------------|
+| `events.fault_changed` | `FaultChangedEvent` | `event.faults`: `Faults` | Arm fault set updated |
+| `events.lifecycle_changed` | `LifecycleChangedEvent` | `event.lifecycle`: `CapabilityLifecycleSnapshot` | Lifecycle or health state changed |
+| `events.subscribe(cb)` | Wildcard | Raw `Event` | Subscribe to all events on this slot |
+
+## Types & Enums
+
+### ArrivalThresholds
+
+Per-slot arrival tolerance configuration.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `joint_tolerance` | `float` | `0.02` | Joint arrival tolerance (rad); finite positive |
+| `pose_position_tolerance` | `float` | `0.02` | Pose position tolerance (m); finite positive |
+| `pose_orientation_tolerance` | `float` | `0.635` | Pose orientation tolerance (`1 - \|dot(q, q_target)\|`, not radians) |
+| `wait_timeout` | `float` | `5.0` | Extra arrival wait budget after motion duration (s) |
+
+### ArrivalThresholdsApplied
+
+Return envelope of `set_arrival_thresholds()`.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `outcome` | `Outcome \| None` | Call outcome |
+| `applied` | [`ArrivalThresholds`](#arrivalthresholds) `\| None` | Applied arrival threshold values |
+
+<ApiDetails summary="Shared types referenced by this module (see Common Types & Enums)">
+
+- Kinematics & force: `JointState`, `JointPositions`, `Pose3d`, `Twist3d`, `Wrench3d`, `Vector3d`, `PoseArcByPoints`, `PoseArcByCenter`
+- Timing & operations: `TimingMode` (`DEFAULT` / `DURATION` / `VELOCITY`), `Progress`, `Outcome`
+
+Full field definitions live in [Common Types & Enums](./types.md).
+
+</ApiDetails>
+
+## Status, Faults & Concurrency
+
+### Status
+
+This module has **no `status()` bag**. Use `get_joint()` / `get_pose()` or the live Channels for kinematics, and `health()` / `lifecycle()` for availability.
+
+### Resource Locking
+
+| Resource | Policy | Acquiring members | Lock-free |
+|----------|--------|-------------------|-----------|
+| `arm` | `queue` | All 7 `move_*` Operations | Queries, limits/compliance, enable/brake, servo Commands |
+
+`left_arm` and `right_arm` hold separate `arm` locks so both arms can move simultaneously. Multiple motions on the same arm queue FIFO and can be canceled individually via `cancel()`.
+
+### Common Errors & Faults
+
+- **FSM mismatch (`fsm_state_unexpected`)**: Calling `set_brake()` when the controller is not in `HOLD`.
+- **Invalid arguments**: `duration <= 0` in `DURATION` mode, `velocity <= 0` in `VELOCITY` mode, or fewer than 2 waypoints in `move_*_path`.
+- **Fault inspection**: Query `robot.left_arm.faults()` (`Faults` with `revision` + `records: list[FaultState]`) and format messages with `Catalogs.format_fault(record)` — see [Catalogs](./catalogs.md) and [Error Codes](./error-codes.md).
+
+<ApiDetails summary="Shared Proxy Members (common to all capability slots)">
+
+`ArmProxy` exposes the standard capability Proxy skeleton documented in [Reference Overview · Common Proxy Surface](./index.md#common-proxy-surface):
+
+- **Health & lifecycle**: `health() -> SlotHealth`, `lifecycle() -> CapabilityLifecycleSnapshot`, `faults() -> Faults`, `self_check(...)`, `ping(...)`
+- **Identity & configuration**: `slot_id`, `handle`, `has_adapter`, `as_adapter(type)`, `get_config()`, `set_config(cfg)`, `edit_config()`
+
+</ApiDetails>
+
+## See Also
+
+- [Arm Example](../examples/arm.md)
+- [Dual Arms](./arms.md) · [Motion](./motion.md)
+- [Frames API](./frames.md) · [Common Types & Enums](./types.md)
+- [C++ Arm Reference](../../cpp/reference/arm.md)

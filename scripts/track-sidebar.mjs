@@ -10,7 +10,7 @@ import path from 'node:path';
 
 const ROOT = path.join(process.cwd(), '.docs-root');
 
-// 读 .md 的 frontmatter title，取不到时退回文件名。
+// 读 .md / .mdx 的 frontmatter title，取不到时退回文件名。
 function titleOf(file) {
   try {
     const text = fs.readFileSync(file, 'utf8');
@@ -24,7 +24,15 @@ function titleOf(file) {
   } catch {
     // 文件不存在时走文件名
   }
-  return path.basename(file, '.md');
+  return path.basename(file).replace(/\.(?:md|mdx)$/, '');
+}
+
+function resolvePageFile(dir, name) {
+  for (const ext of ['.md', '.mdx']) {
+    const candidate = path.join(dir, `${name}${ext}`);
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return path.join(dir, `${name}.md`);
 }
 
 function readMeta(dir) {
@@ -48,7 +56,7 @@ function relRoute(curDir, name, trackRoot) {
 function toSidebarItem(curDir, entry, routeBase, trackRoot) {
   if (typeof entry === 'string') {
     return {
-      text: titleOf(path.join(curDir, `${entry}.md`)),
+      text: titleOf(resolvePageFile(curDir, entry)),
       link: `${routeBase}/${relRoute(curDir, entry, trackRoot)}.html`,
     };
   }
@@ -72,7 +80,7 @@ function toSidebarItem(curDir, entry, routeBase, trackRoot) {
 
   if (entry.type === 'file') {
     return {
-      text: titleOf(path.join(curDir, `${entry.name}.md`)),
+      text: titleOf(resolvePageFile(curDir, entry.name)),
       link: `${routeBase}/${relRoute(curDir, entry.name, trackRoot)}.html`,
     };
   }
@@ -99,7 +107,7 @@ function buildTrack(track, lang, routeBase) {
       // 首页单独放在最前，文案取 _meta.json 的 label（首页 / Home），
       // 不取页面 title，否则左栏会显示「Python SDK 文档」这样的长标题。
       home = {
-        text: entry.label ?? titleOf(path.join(trackRoot, 'index.md')),
+        text: entry.label ?? titleOf(resolvePageFile(trackRoot, 'index')),
         link: `${routeBase}/index.html`,
       };
       continue;

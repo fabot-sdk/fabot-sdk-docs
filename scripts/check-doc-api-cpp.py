@@ -38,7 +38,7 @@ SUPPORT_ROOTS = [
     REPO.parent / "fabot_system/src/schemas/tf/fabot",
 ]
 
-HEADING = re.compile(r"^### ([A-Za-z_][A-Za-z0-9_]*)$", re.M)
+HEADING = re.compile(r"^#{3,4} ([A-Za-z_][A-Za-z0-9_]*)$", re.M)
 ROBOT_SLOT_CALL = re.compile(r"robot\.([a-z_][a-z0-9_]*)\(\)\s*\.([a-z_][a-z0-9_]*)\s*\(")
 ROBOT_ENTRY_CALL = re.compile(
     r"robot\.(?:skills|strategies|services|environments)\(\)\s*\.([a-z_][a-z0-9_]*)\s*\("
@@ -111,7 +111,10 @@ def main() -> int:
         page_dir = lang_dir / "reference"
         if not page_dir.is_dir():
             continue
-        for page in sorted(page_dir.rglob("*.md")):
+        pages = sorted(
+            p for p in page_dir.rglob("*") if p.is_file() and p.suffix in {".md", ".mdx"}
+        )
+        for page in pages:
             text = page.read_text(encoding="utf-8")
             rel = f"{lang_dir.name}/{page.name}"
 

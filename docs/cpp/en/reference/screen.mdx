@@ -1,0 +1,366 @@
+---
+title: Screen
+status: draft
+description: "C++ screen capability reference: dual-overload Command signatures on ScreenProxy, three-layer display model, ScreenStatus / ScreenContent / request types, plus events, status bag, faults, and display resource queuing."
+owner: fabot-core
+updated: 2026-12-11
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# Screen
+
+<ApiHeader
+  id="screen"
+  slots={['robot.screen()']}
+  domain="screen"
+  version="1.1.0"
+  resource="display (queue)"
+  importPath="#include <fabot/capabilities/screen/screen_proxy.hpp>"
+  summary="fabot::screen::ScreenProxy controls the robot face screen across three independent layers (background media, text overlay, bottom battery bar). Every command offers both a convenience overload and a request-struct overload."
+  traits={[
+    { label: '6 Commands · Dual Overloads', kind: 'command' },
+    { label: 'No Operations', kind: 'neutral' },
+    { label: 'No Channels', kind: 'neutral' },
+    { label: 'Has get_slot_status()', kind: 'property' },
+  ]}
+/>
+
+## Core Concepts & Display Model
+
+The face screen stacks **three independent visual layers**. Updating one layer does not implicitly clear the others:
+
+```mermaid
+flowchart LR
+    subgraph Layers [Three-Layer Screen Model]
+        Bg["Background layer (exclusive)\nIDLE / IMAGE / VIDEO"]
+        Text["Text overlay layer\noverlay_text"]
+        Battery["Bottom battery bar\nbattery_percent"]
+    end
+    ShowImg["show_image / play_video / stop"] --> Bg
+    ShowText["show_text"] --> Text
+    SetBat["set_battery"] --> Battery
+```
+
+- **Background layer (mutually exclusive)**: Holds one active mode — `ScreenContent::IDLE`, `IMAGE`, or `VIDEO`. [`show_image`](#show_image) and [`play_video`](#play_video) replace the background; [`stop`](#stop) clears it back to idle.
+- **Text overlay layer (independent)**: [`show_text`](#show_text) draws text over the active background **without interrupting image or video playback**. Pass `""` to hide the overlay.
+- **Bottom battery bar (independent)**: [`set_battery`](#set_battery) controls the battery bar independently. Values `0`–`100` show it; **negative values (default `-1`) hide it**.
+- **Robot-side URI resolution**: `uri` passed to `show_image` / `play_video` must be reachable from the robot host; it is not a local client file handle.
+- **C++ dual overloads & error model**: Every Command exposes a **convenience overload** (`std::string` / `std::int32_t`) and a **request-struct overload** (`OverlayText` / `Image` / `VideoPlayback` / `BatteryLevel` / `Empty`). Synchronous transport/timeout errors throw; domain rejections (such as mismatched media types) return `applied.outcome->success == false` while keeping the active screen intact.
+
+## Quick Start
+
+```cpp
+#include <chrono>
+#include <iostream>
+#include <fabot/robot.hpp>
+
+using namespace std::chrono_literals;
+
+int main() {
+    auto conn = fabot::Robot::connect("127.0.0.1", 7557).get();
+    if (!conn) return 1;
+    auto robot = std::move(conn.value());
+    robot.wait_ready({"screen"});
+
+    // 1. Show a background image, overlay text, and sync the battery bar
+    auto img = robot.screen().show_image("file:///opt/fabot/assets/welcome.png", 3000ms);
+    if (img.outcome && !img.outcome->success) {
+        std::cerr << "show_image rejected: " << img.outcome->status_message << '\n';
+    }
+
+    auto applied = robot.screen().show_text("Hello, fabot!", 2000ms);
+    (void)robot.screen().set_battery(85);
+
+    // 2. Inspect snapshot fields (outcome and status are std::unique_ptr; check before dereferencing)
+    if (applied.status) {
+        std::cout << "overlay=" << applied.status->overlay_text
+                  << " battery=" << applied.status->battery_percent << '\n';
+    }
+
+    // 3. Clear overlay text and stop background playback
+    (void)robot.screen().show_text("");
+    (void)robot.screen().stop();
+    return 0;
+}
+```
+
+## API Quick Index
+
+| Entry | Kind | Default timeout | Resource | Summary |
+|-------|------|-----------------|----------|---------|
+| [`show_text`](#show_text) | <ApiBadge kind="command" /> | `1000 ms` | `display` | Set or clear the text overlay (`""` hides it) |
+| [`show_image`](#show_image) | <ApiBadge kind="command" /> | `3000 ms` | `display` | Display and hold an image |
+| [`play_video`](#play_video) | <ApiBadge kind="command" /> | `3000 ms` | `display` | Start video playback (`loop = true` default, returns immediately) |
+| [`stop`](#stop) | <ApiBadge kind="command" /> | `1000 ms` | `display` | Stop the active background media |
+| [`set_battery`](#set_battery) | <ApiBadge kind="command" /> | `1000 ms` | `display` | Sync the bottom battery bar (`0`–`100` shows, negative hides) |
+| [`get_status`](#get_status) | <ApiBadge kind="command" /> | `1000 ms` | — | Fetch the full screen status snapshot (alias `get_state`) |
+| [`fault_changed`](#events) | <ApiBadge kind="event" /> | — | — | Fault set changed (`Result<FaultChangedEvent>`) |
+| [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | — | Lifecycle changed (`Result<LifecycleChangedEvent>`) |
+
+## Methods
+
+> Namespace: `fabot::screen`; proxy class: `ScreenProxy` (obtained via `robot.screen()`). All timeout parameters use `std::chrono::milliseconds`.
+
+### show_text
+
+<ApiMetaBar kind="command" timeout="1000 ms" resource="display · queue" overloads="2 overloads" />
+
+Set the text overlay layer. Passing `""` hides the overlay without interrupting background image or video playback.
+
+```cpp
+// Convenience overload
+[[nodiscard]] ::fabot::screen::ScreenStatusApplied show_text(
+    const std::string& text,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+// Request-struct overload
+[[nodiscard]] ::fabot::screen::ScreenStatusApplied show_text(
+    const ::fabot::screen::OverlayText& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+**Parameters**
+
+| Name | Type | Required / Default | Description |
+|------|------|--------------------|-------------|
+| `text` | `const std::string&` | <ApiBadge kind="required" /> | Overlay text; `""` clears the overlay |
+| `request` | `const OverlayText&` | <ApiBadge kind="required" /> | Request struct carrying `text` |
+| `timeout` | `std::chrono::milliseconds` | `1000ms` | Per-call timeout |
+
+**Returns**: [`ScreenStatusApplied`](#screenstatusapplied)
+
+### show_image
+
+<ApiMetaBar kind="command" timeout="3000 ms" resource="display · queue" overloads="2 overloads" />
+
+Display an image and keep it until replaced or cleared with [`stop`](#stop). Does not clear the text overlay by default.
+
+```cpp
+// Convenience overload
+[[nodiscard]] ::fabot::screen::ScreenStatusApplied show_image(
+    const std::string& uri,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+// Request-struct overload
+[[nodiscard]] ::fabot::screen::ScreenStatusApplied show_image(
+    const ::fabot::screen::Image& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+**Parameters**
+
+| Name | Type | Required / Default | Description |
+|------|------|--------------------|-------------|
+| `uri` | `const std::string&` | <ApiBadge kind="required" /> | Image URI reachable from the robot host |
+| `request` | `const Image&` | <ApiBadge kind="required" /> | Request struct carrying `uri` |
+| `timeout` | `std::chrono::milliseconds` | `3000ms` | Per-call timeout |
+
+**Returns**: [`ScreenStatusApplied`](#screenstatusapplied)
+
+:::note Media type validation
+Non-image URIs are rejected with `outcome->success == false` while leaving the active screen content unchanged.
+:::
+
+### play_video
+
+<ApiMetaBar kind="command" timeout="3000 ms" resource="display · queue" overloads="2 overloads" />
+
+Start playing a video and return immediately. Loops by default until replaced or stopped via [`stop`](#stop).
+
+```cpp
+// Convenience overload
+[[nodiscard]] ::fabot::screen::ScreenStatusApplied play_video(
+    const std::string& uri,
+    bool loop = true,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+// Request-struct overload
+[[nodiscard]] ::fabot::screen::ScreenStatusApplied play_video(
+    const ::fabot::screen::VideoPlayback& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+**Parameters**
+
+| Name | Type | Required / Default | Description |
+|------|------|--------------------|-------------|
+| `uri` | `const std::string&` | <ApiBadge kind="required" /> | Video URI reachable from the robot host |
+| `loop` | `bool` | `true` | Loop playback; when `false`, end-of-media behavior is adapter-defined |
+| `request` | `const VideoPlayback&` | <ApiBadge kind="required" /> | Request struct carrying `uri` and `loop` |
+| `timeout` | `std::chrono::milliseconds` | `3000ms` | Per-call timeout |
+
+**Returns**: [`ScreenStatusApplied`](#screenstatusapplied)
+
+### stop
+
+<ApiMetaBar kind="command" timeout="1000 ms" resource="display · queue" overloads="2 overloads" />
+
+Stop the active background media (image or video) and return to idle.
+
+```cpp
+[[nodiscard]] ::fabot::screen::ScreenStatusApplied stop(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::screen::ScreenStatusApplied stop(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+**Returns**: [`ScreenStatusApplied`](#screenstatusapplied)
+
+### set_battery
+
+<ApiMetaBar kind="command" timeout="1000 ms" resource="display · queue" overloads="2 overloads" />
+
+Sync the bottom battery bar overlay independently of text, image, and video layers.
+
+```cpp
+// Convenience overload
+[[nodiscard]] ::fabot::screen::ScreenStatusApplied set_battery(
+    std::int32_t percent,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+// Request-struct overload
+[[nodiscard]] ::fabot::screen::ScreenStatusApplied set_battery(
+    const ::fabot::screen::BatteryLevel& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+**Parameters**
+
+| Name | Type | Required / Default | Description |
+|------|------|--------------------|-------------|
+| `percent` | `std::int32_t` | <ApiBadge kind="required" /> | `0`–`100` shows the bar; **negative (e.g. `-1`) hides it** |
+| `request` | `const BatteryLevel&` | <ApiBadge kind="required" /> | Request struct carrying `percent` |
+| `timeout` | `std::chrono::milliseconds` | `1000ms` | Per-call timeout |
+
+**Returns**: [`ScreenStatusApplied`](#screenstatusapplied)
+
+### get_status
+
+<ApiMetaBar kind="command" timeout="1000 ms" alias="get_state" overloads="2 overloads" />
+
+Fetch the full screen status snapshot. Does not acquire the `display` resource lock.
+
+```cpp
+[[nodiscard]] ::fabot::screen::ScreenStatusApplied get_status(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::screen::ScreenStatusApplied get_status(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+// Python-compatibility alias (takes Empty request only)
+[[nodiscard]] ::fabot::screen::ScreenStatusApplied get_state(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+**Returns**: [`ScreenStatusApplied`](#screenstatusapplied)
+
+:::note C++ alias note
+`get_state` only accepts `const fabot::types::Empty&` in C++; prefer the parameterless `get_status()` overload in new code.
+:::
+
+## Channels
+
+This module has **no data channels**.
+
+## Events
+
+Access `fabot::screen::ScreenEvents` via `robot.screen().events()`. Each subscription returns a `fabot::client::SubscriptionToken` (unsubscribes on destruction or explicit release).
+
+:::warning Callback thread constraints
+Callbacks execute on the SDK I/O thread. Keep them lightweight and **never invoke blocking proxy calls** inside a callback. Inspect `Result<T>` before reading the event payload.
+:::
+
+| Entry | Callback argument | Description |
+|-------|-------------------|-------------|
+| `robot.screen().events().fault_changed().subscribe(cb)` | `Result<fabot::screen::FaultChangedEvent>` | Fault set updated |
+| `robot.screen().events().lifecycle_changed().subscribe(cb)` | `Result<fabot::client::LifecycleChangedEvent>` | Lifecycle or health state changed |
+| `robot.screen().events().subscribe(cb)` | `Result<fabot::client::Event>` | Wildcard subscription for all slot events |
+
+## Types & Enums
+
+Declared in `<fabot/generated/screen_generated.h>` and `<fabot/capabilities/screen/screen_status.hpp>` under namespace `fabot::screen`.
+
+### ScreenStatusApplied
+
+Uniform return struct (`ScreenStatusAppliedT` alias). Both nested smart pointers may be null; check before dereferencing.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `outcome` | `std::unique_ptr<fabot::types::Outcome>` | Call outcome (`success` / `status_message`) |
+| `status` | `std::unique_ptr<ScreenStatus>` | Read-only screen snapshot after the command |
+
+### ScreenStatus
+
+Read-only snapshot of the current face screen (`ScreenStatusT` alias).
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `content` | [`ScreenContent`](#screencontent) | `ScreenContent::UNKNOWN` | Active mutually exclusive background mode |
+| `uri` | `std::string` | `""` | Active image or video URI |
+| `overlay_text` | `std::string` | `""` | Active overlay text |
+| `playing` | `bool` | `false` | Whether video playback is active |
+| `battery_percent` | `std::int32_t` | `-1` | Bottom battery bar (`0`–`100` shown, negative hidden) |
+
+### ScreenContent
+
+Mutually exclusive background content enum (`enum class ScreenContent : uint8_t`).
+
+| Value | Integer | Description |
+|-------|---------|-------------|
+| `ScreenContent::UNKNOWN` | `0` | Content not yet observed (not a legal command input) |
+| `ScreenContent::IDLE` | `1` | Idle; matches status bag `Activity::Idle` |
+| `ScreenContent::IMAGE` | `2` | Displaying a still image; matches `Activity::Image` |
+| `ScreenContent::VIDEO` | `3` | Playing a video; matches `Activity::Video` |
+
+### Status
+
+Lightweight status bag struct (`<fabot/capabilities/screen/screen_status.hpp>`), decoded via `parse_status()` from `get_slot_status()`.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `activity` | `fabot::screen::Activity` | `Activity::Idle` | `Activity::Idle` / `Activity::Image` / `Activity::Video` |
+
+<ApiDetails summary="Request structs (OverlayText / Image / VideoPlayback / BatteryLevel)">
+
+When using the request-struct overloads, construct one of the following types in namespace `fabot::screen`:
+
+- `OverlayText`: `std::string text{}`
+- `Image`: `std::string uri{}`
+- `VideoPlayback`: `std::string uri{}`, `bool loop = true`
+- `BatteryLevel`: `std::int32_t percent = -1`
+
+</ApiDetails>
+
+## Status, Faults & Concurrency
+
+### Resource Locking
+
+| Resource | Policy | Commands acquiring it | Lock-free |
+|----------|--------|-----------------------|-----------|
+| `display` | `queue` | `show_text`, `show_image`, `play_video`, `stop`, `set_battery` | `get_status` / `get_state` |
+
+### Errors & Faults
+
+- **Synchronous error model**: Transport and timeout failures throw; domain rejections appear in `applied.outcome->success == false`. See [Commands & Operations](../usage/basics/commands-operations.md) and [Differences from Python](../usage/testing/migration.md).
+- **Faults & status bag**: `robot.screen().get_faults()` returns `fabot::screen::Faults`; `robot.screen().get_slot_status()` returns the raw `StatusBag`, parsed into [`Status`](#status) via `fabot::screen::parse_status(...)`.
+
+<ApiDetails summary="Shared Proxy Members (common to all capability slots)">
+
+`ScreenProxy` exposes the common capability Proxy skeleton documented in [C++ API Reference Overview · The Shared Proxy Skeleton](./index.md#the-shared-proxy-skeleton):
+
+- **Health & lifecycle**: `health()`, `get_lifecycle()`, `get_slot_status()`, `get_faults()`, `self_check()`, `ping()`
+- **Handle & configuration**: `handle()`, `events()`, `get_config()`, `set_config()`
+
+</ApiDetails>
+
+## See Also
+
+- [C++ Screen Example](../examples/screen.md)
+- [C++ API Reference Overview](./index.md)
+- [Differences from Python](../usage/testing/migration.md)
+- [Python Screen Reference](../../python/reference/screen.md)

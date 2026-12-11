@@ -42,7 +42,7 @@ CALL_PATTERNS = [
         r"([A-Za-z_][A-Za-z0-9_]*)\s*\("
     ),
 ]
-HEADING = re.compile(r"^### ([a-z_][a-z0-9_]*)$", re.M)
+HEADING = re.compile(r"^#{3,4} ([a-z_][a-z0-9_]*)$", re.M)
 
 # Names that are documented as events/channels entries rather than proxy methods,
 # plus dict-like members used in examples.
@@ -61,7 +61,10 @@ def resolve_sdk(explicit: str | None) -> str | None:
 def collect(lang: str) -> set[tuple[str, str, str]]:
     # Only the Python track documents Python API. C++ pages are checked by
     # check-doc-api-cpp.py, and the shared robot-system pages carry no robot.* calls.
-    pages = glob.glob(str(REPO / "docs" / "python" / lang / "**" / "*.md"), recursive=True)
+    pages = sorted(
+        set(glob.glob(str(REPO / "docs" / "python" / lang / "**" / "*.md"), recursive=True))
+        | set(glob.glob(str(REPO / "docs" / "python" / lang / "**" / "*.mdx"), recursive=True))
+    )
     found: set[tuple[str, str, str]] = set()
     for page in pages:
         text = Path(page).read_text(encoding="utf-8")

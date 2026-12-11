@@ -1,0 +1,375 @@
+/* API 参考页组件与排版增强样式。
+   全部色彩走 Rspress CSS 变量或语义混合色，自动适配浅色与深色主题，
+   不依赖客户端 JS，在线与离线包（file://）表现一致。 */
+
+/* ---------- 语义徽章 ApiBadge ---------- */
+
+.api-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  font-family: var(--rp-font-family-mono);
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.45;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.api-badge--command {
+  color: #1d4ed8;
+  background: rgba(37, 99, 235, 0.1);
+  border-color: rgba(37, 99, 235, 0.24);
+}
+
+.api-badge--operation {
+  color: #6d28d9;
+  background: rgba(124, 58, 237, 0.1);
+  border-color: rgba(124, 58, 237, 0.24);
+}
+
+.api-badge--channel {
+  color: #047857;
+  background: rgba(5, 150, 105, 0.1);
+  border-color: rgba(5, 150, 105, 0.24);
+}
+
+.api-badge--event {
+  color: #b45309;
+  background: rgba(217, 119, 6, 0.11);
+  border-color: rgba(217, 119, 6, 0.26);
+}
+
+.api-badge--property {
+  color: #0369a1;
+  background: rgba(2, 132, 199, 0.1);
+  border-color: rgba(2, 132, 199, 0.24);
+}
+
+.api-badge--required {
+  font-family: inherit;
+  color: #b91c1c;
+  background: rgba(220, 38, 38, 0.09);
+  border-color: rgba(220, 38, 38, 0.24);
+}
+
+.api-badge--optional,
+.api-badge--neutral,
+.api-badge--alias,
+.api-badge--timeout {
+  color: var(--rp-c-text-2);
+  background: var(--rp-c-bg-soft);
+  border-color: var(--rp-c-divider-light);
+}
+
+.api-badge--resource {
+  color: #9a3412;
+  background: rgba(234, 88, 12, 0.1);
+  border-color: rgba(234, 88, 12, 0.24);
+}
+
+.api-badge--overload {
+  font-family: inherit;
+  color: #4338ca;
+  background: rgba(79, 70, 229, 0.09);
+  border-color: rgba(79, 70, 229, 0.24);
+}
+
+/* 深色模式提亮前景、保持低饱和度底色 */
+.dark .api-badge--command,
+.rp-dark .api-badge--command {
+  color: #93c5fd;
+  background: rgba(59, 130, 246, 0.16);
+  border-color: rgba(96, 165, 250, 0.3);
+}
+
+.dark .api-badge--operation,
+.rp-dark .api-badge--operation {
+  color: #c4b5fd;
+  background: rgba(139, 92, 246, 0.18);
+  border-color: rgba(167, 139, 250, 0.32);
+}
+
+.dark .api-badge--channel,
+.rp-dark .api-badge--channel {
+  color: #6ee7b7;
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(52, 211, 153, 0.3);
+}
+
+.dark .api-badge--event,
+.rp-dark .api-badge--event {
+  color: #fcd34d;
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(251, 191, 36, 0.3);
+}
+
+.dark .api-badge--property,
+.rp-dark .api-badge--property {
+  color: #7dd3fc;
+  background: rgba(14, 165, 233, 0.16);
+  border-color: rgba(56, 189, 248, 0.3);
+}
+
+.dark .api-badge--required,
+.rp-dark .api-badge--required {
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.18);
+  border-color: rgba(248, 113, 113, 0.32);
+}
+
+.dark .api-badge--resource,
+.rp-dark .api-badge--resource {
+  color: #fdba74;
+  background: rgba(249, 115, 22, 0.16);
+  border-color: rgba(251, 146, 60, 0.3);
+}
+
+.dark .api-badge--overload,
+.rp-dark .api-badge--overload {
+  color: #a5b4fc;
+  background: rgba(99, 102, 241, 0.18);
+  border-color: rgba(129, 140, 248, 0.32);
+}
+
+/* ---------- 顶部元信息卡片 ApiHeader ---------- */
+
+.api-header {
+  margin: 1rem 0 1.75rem;
+  border: 1px solid var(--rp-c-divider-light);
+  border-radius: 12px;
+  background: var(--rp-c-bg-soft);
+  overflow: hidden;
+}
+
+.api-header__top {
+  padding: 1rem 1.25rem;
+  border-bottom: 1px solid var(--rp-c-divider-light);
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.api-header__summary {
+  margin: 0 !important;
+  color: var(--rp-c-text-1);
+  font-size: 0.95rem;
+  line-height: 1.65;
+}
+
+.api-header__traits {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.api-header__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 0.85rem 1.25rem;
+  margin: 0;
+  padding: 1rem 1.25rem;
+}
+
+.api-header__item {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  min-width: 0;
+}
+
+.api-header__item--wide {
+  grid-column: 1 / -1;
+  padding-top: 0.55rem;
+  border-top: 1px dashed var(--rp-c-divider-light);
+}
+
+.api-header__item dt {
+  margin: 0;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--rp-c-text-3);
+}
+
+.api-header__item dd {
+  margin: 0;
+  font-size: 0.875rem;
+  color: var(--rp-c-text-1);
+  word-break: break-word;
+}
+
+.api-header__item dd code {
+  font-size: 0.82rem;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--rp-c-bg);
+  border: 1px solid var(--rp-c-divider-light);
+}
+
+.api-header__slots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.api-header__muted {
+  color: var(--rp-c-text-3);
+  font-size: 0.85rem;
+}
+
+/* ---------- 方法特征条 ApiMetaBar ---------- */
+
+.api-meta-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin: 0.35rem 0 0.9rem;
+}
+
+.api-meta-bar__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--rp-c-divider-light);
+  background: var(--rp-c-bg-soft);
+  font-size: 0.75rem;
+  line-height: 1.45;
+  color: var(--rp-c-text-2);
+}
+
+.api-meta-bar__chip code {
+  padding: 0 !important;
+  background: transparent !important;
+  border: 0 !important;
+  font-size: 0.75rem !important;
+  color: var(--rp-c-text-1);
+}
+
+.api-meta-bar__chip--resource {
+  border-color: rgba(234, 88, 12, 0.25);
+  background: rgba(234, 88, 12, 0.07);
+}
+
+.dark .api-meta-bar__chip--resource,
+.rp-dark .api-meta-bar__chip--resource {
+  border-color: rgba(251, 146, 60, 0.3);
+  background: rgba(249, 115, 22, 0.13);
+}
+
+.api-meta-bar__label {
+  color: var(--rp-c-text-3);
+  font-weight: 500;
+}
+
+/* ---------- 折叠面板 ApiDetails（纯原生 <details>） ---------- */
+
+.api-details {
+  margin: 1rem 0 1.25rem;
+  border: 1px solid var(--rp-c-divider-light);
+  border-radius: 10px;
+  background: var(--rp-c-bg-soft);
+  overflow: hidden;
+}
+
+.api-details__summary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.7rem 1rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--rp-c-text-1);
+  user-select: none;
+}
+
+.api-details__summary::-webkit-details-marker {
+  display: none;
+}
+
+.api-details__summary::before {
+  content: '';
+  display: inline-block;
+  width: 0.45rem;
+  height: 0.45rem;
+  border-right: 1.75px solid var(--rp-c-text-3);
+  border-bottom: 1.75px solid var(--rp-c-text-3);
+  transform: rotate(-45deg);
+  transition: transform 0.16s ease;
+  margin-right: 0.15rem;
+  flex-shrink: 0;
+}
+
+.api-details[open] > .api-details__summary::before {
+  transform: rotate(45deg);
+}
+
+.api-details[open] > .api-details__summary {
+  border-bottom: 1px solid var(--rp-c-divider-light);
+}
+
+.api-details__body {
+  padding: 0.85rem 1rem 0.95rem;
+  background: var(--rp-c-bg);
+}
+
+.api-details__body > :first-child {
+  margin-top: 0;
+}
+
+.api-details__body > :last-child {
+  margin-bottom: 0;
+}
+
+/* ---------- 参考页正文的视觉节奏增强 ---------- */
+
+/* 仅对含 ApiHeader 的参考页生效，避免影响教程或机器人系统页 */
+.rp-doc:has(.api-header) h3,
+.rp-doc:has(.api-header) h4 {
+  scroll-margin-top: 84px;
+}
+
+/* 含 ApiMetaBar 的方法标题前留出清晰视觉分割，阅读长参考页时不粘连 */
+.rp-doc:has(.api-header) h3:has(+ .api-meta-bar),
+.rp-doc:has(.api-header) h4:has(+ .api-meta-bar) {
+  padding-top: 1.25rem;
+  margin-top: 1.75rem;
+  border-top: 1px solid var(--rp-c-divider-light);
+  font-family: var(--rp-font-family-mono);
+  font-size: 1.05rem;
+  letter-spacing: -0.01em;
+}
+
+.rp-doc:has(.api-header) h2 + h3:has(+ .api-meta-bar),
+.rp-doc:has(.api-header) h3 + h4:has(+ .api-meta-bar) {
+  border-top: 0;
+  padding-top: 0;
+  margin-top: 1rem;
+}
+
+/* 表格中的徽章与代码列保持紧凑不换行 */
+.rp-doc:has(.api-header) table td:first-child code,
+.rp-doc:has(.api-header) table td .api-badge {
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .api-header__top,
+  .api-header__grid {
+    padding: 0.85rem 1rem;
+  }
+
+  .api-header__grid {
+    grid-template-columns: 1fr 1fr;
+  }
+}

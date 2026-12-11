@@ -1,0 +1,319 @@
+---
+title: 面屏 Screen
+status: draft
+description: 面屏能力参考：三层显示模型（背景媒体、文本叠加、底部电量条）、全部 Command 签名与边界语义、ScreenStatus / ScreenContent 数据结构，以及状态、事件、故障与 display 资源队列规则。
+owner: fabot-core
+updated: 2026-12-11
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# 面屏 Screen
+
+<ApiHeader
+  id="screen"
+  slots={['robot.screen']}
+  domain="screen"
+  version="1.1.0"
+  resource="display (queue)"
+  importPath="from fabot.capabilities.screen import ScreenContent, ScreenStatus, ScreenStatusApplied, Status, Activity"
+  summary="控制机器人面屏显示：互斥背景内容（空闲 / 图片 / 视频）、独立文本叠加层与底部电量条，并支持快照查询与状态袋读取。"
+  traits={[
+    { label: '6 Commands', kind: 'command' },
+    { label: '无 Operation', kind: 'neutral' },
+    { label: '无 Channel', kind: 'neutral' },
+    { label: '支持 status()', kind: 'property' },
+  ]}
+/>
+
+## 核心概念与工作模型
+
+面屏由**三个相互独立的显示层**叠加组成，修改其中一层不会隐式清空另外两层：
+
+```mermaid
+flowchart LR
+    subgraph Layers [面屏三层叠加模型]
+        Bg["背景层（互斥）\nIDLE / IMAGE / VIDEO"]
+        Text["文本叠加层\noverlay_text"]
+        Battery["底部电量条\nbattery_percent"]
+    end
+    ShowImg["show_image / play_video / stop"] --> Bg
+    ShowText["show_text"] --> Text
+    SetBat["set_battery"] --> Battery
+```
+
+- **背景层（互斥）**：同一时刻只处于 `IDLE`、`IMAGE` 或 `VIDEO` 三种内容类型之一。调用 [`show_image`](#show_image) 或 [`play_video`](#play_video) 会替换当前背景；[`stop`](#stop) 停止播放并回到空闲。
+- **文本叠加层（独立）**：[`show_text`](#show_text) 在当前画面之上叠加文本，**不会中断正在显示的图片或播放中的视频**；传入空串 `""` 关闭叠加文本。
+- **底部电量条（独立）**：[`set_battery`](#set_battery) 独立控制底部电量显示。`0`–`100` 显示电量条，**负数（默认 `-1`）隐藏电量条**。
+- **URI 解析在机器人侧**：`show_image` 与 `play_video` 传入的 `uri`（如 `file:///...` 或适配器支持的地址）由机器人端面屏服务读取，不是客户端本地文件句柄。
+- **统一响应模型**：所有命令均返回 [`ScreenStatusApplied`](#screenstatusapplied)（`outcome` + 最新 [`ScreenStatus`](#screenstatus) 快照）。业务级拒绝（如媒体类型不匹配）通过 `outcome.success == False` 返回，同时保持当前画面不变；传输或超时错误则抛出 `FabotError`。
+
+## 快速上手
+
+```python
+from fabot import Robot
+from fabot.capabilities.screen import ScreenContent
+
+with Robot.connect() as robot:
+    robot.wait_ready(["screen"])
+
+    # 1. 显示背景图片并叠加欢迎语
+    img_res = robot.screen.show_image("file:///opt/fabot/assets/welcome.png")
+    if img_res.outcome and not img_res.outcome.success:
+        raise RuntimeError(img_res.outcome.status_message)
+
+    applied = robot.screen.show_text("欢迎使用 Fabot")
+    robot.screen.set_battery(85)
+
+    # 2. 读取完整快照与轻量状态袋
+    st = applied.status
+    print(ScreenContent(st.content).name, st.overlay_text, st.battery_percent)
+    print(robot.screen.status().activity)  # Activity.Image
+
+    # 3. 仅清除叠加文本，背景图片不受影响；全部停止调用 stop()
+    robot.screen.show_text("")
+    robot.screen.stop()
+```
+
+## API 速查索引
+
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`show_text`](#show_text) | <ApiBadge kind="command" /> | `1000 ms` | `display` | 设置或清除文本叠加层（空串清除） |
+| [`show_image`](#show_image) | <ApiBadge kind="command" /> | `3000 ms` | `display` | 显示并保持一张图片 |
+| [`play_video`](#play_video) | <ApiBadge kind="command" /> | `3000 ms` | `display` | 播放视频，默认循环播放，调用后立即返回 |
+| [`stop`](#stop) | <ApiBadge kind="command" /> | `1000 ms` | `display` | 停止当前背景内容播放 |
+| [`set_battery`](#set_battery) | <ApiBadge kind="command" /> | `1000 ms` | `display` | 同步底部电量百分比（`0`–`100` 显示，负数隐藏） |
+| [`get_status`](#get_status) | <ApiBadge kind="command" /> | `1000 ms` | — | 读取完整面屏快照（别名 `get_state`） |
+| [`fault_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 故障集合变化，payload 为 `Faults` |
+| [`lifecycle_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 生命周期变化，payload 为 `CapabilityLifecycleSnapshot` |
+
+Command 同步返回响应，每次调用均可通过关键字参数 `timeout_ms` 覆盖默认超时，通用模型见 [命令与长时操作](../usage/basics/commands-operations.md)。
+
+## 方法
+
+> 参数名与默认值以签名块为准；`*` 之后的参数必须以关键字传入。结构字段采用下划线命名（如 `overlay_text`），同时兼容驼峰别名（`overlayText`）。
+
+### show_text
+
+<ApiMetaBar kind="command" timeout="1000 ms" resource="display · queue" />
+
+在面屏上设置文本叠加层；传入空字符串 `""` 关闭叠加文本。不会中断当前背景图片或视频。
+
+```python
+show_text(text: str, *, timeout_ms: int = 1000) -> ScreenStatusApplied
+```
+
+**参数**
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `text` | `str` | <ApiBadge kind="required" /> | 叠加文本内容；`""` 表示清除文本叠加 |
+| `timeout_ms` | `int` | `1000` | 单次调用超时（毫秒） |
+
+**返回**：[`ScreenStatusApplied`](#screenstatusapplied)
+
+### show_image
+
+<ApiMetaBar kind="command" timeout="3000 ms" resource="display · queue" />
+
+在面屏上显示一张图片并保持，直到被其他背景内容替换或调用 [`stop`](#stop)。默认不清除现有文本叠加层。
+
+```python
+show_image(uri: str, *, timeout_ms: int = 3000) -> ScreenStatusApplied
+```
+
+**参数**
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `uri` | `str` | <ApiBadge kind="required" /> | 图片资源地址（`file://` 或适配器可解析的 URI） |
+| `timeout_ms` | `int` | `3000` | 单次调用超时（毫秒） |
+
+**返回**：[`ScreenStatusApplied`](#screenstatusapplied)
+
+:::note 媒体类型校验
+传入非图片资源（视频 / 音频 / 文档 / 文本）时，适配器以 `outcome.success == False` 拒绝本次请求，并**保持当前面屏内容不变**。
+:::
+
+### play_video
+
+<ApiMetaBar kind="command" timeout="3000 ms" resource="display · queue" />
+
+开始播放视频并立即返回；默认循环播放直到被替换或调用 [`stop`](#stop)。
+
+```python
+play_video(uri: str, *, loop: bool = True, timeout_ms: int = 3000) -> ScreenStatusApplied
+```
+
+**参数**
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `uri` | `str` | <ApiBadge kind="required" /> | 视频资源地址（`file://` 或适配器可解析的 URI） |
+| `loop` | `bool` | `True` | 是否循环播放；为 `False` 时播放结束后的画面行为（定格末帧或黑屏）由适配器决定 |
+| `timeout_ms` | `int` | `3000` | 单次调用超时（毫秒） |
+
+**返回**：[`ScreenStatusApplied`](#screenstatusapplied)
+
+:::note 媒体类型校验
+传入非视频资源时，适配器以 `outcome.success == False` 拒绝请求并保持当前画面不变。该命令只负责启动播放，不会阻塞至视频播完。
+:::
+
+### stop
+
+<ApiMetaBar kind="command" timeout="1000 ms" resource="display · queue" />
+
+停止当前背景内容（图片 / 视频），回到空闲状态。
+
+```python
+stop(*, timeout_ms: int = 1000) -> ScreenStatusApplied
+```
+
+**参数**
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `timeout_ms` | `int` | `1000` | 单次调用超时（毫秒） |
+
+**返回**：[`ScreenStatusApplied`](#screenstatusapplied)
+
+### set_battery
+
+<ApiMetaBar kind="command" timeout="1000 ms" resource="display · queue" />
+
+同步面屏底部电量条的显示百分比，独立于文本、图片与视频层。
+
+```python
+set_battery(percent: int, *, timeout_ms: int = 1000) -> ScreenStatusApplied
+```
+
+**参数**
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `percent` | `int` | <ApiBadge kind="required" /> | 电量百分比：`0`–`100` 显示电量条；**负数（如 `-1`）隐藏电量条** |
+| `timeout_ms` | `int` | `1000` | 单次调用超时（毫秒） |
+
+**返回**：[`ScreenStatusApplied`](#screenstatusapplied)
+
+```python
+robot.screen.set_battery(72)   # 显示 72%
+robot.screen.set_battery(-1)   # 隐藏底部电量条
+```
+
+### get_status
+
+<ApiMetaBar kind="command" timeout="1000 ms" alias="get_state" />
+
+主动读取当前面屏的完整状态快照（含背景类型、URI、叠加文本、播放标志与电量百分比）。不占用 `display` 资源锁。
+
+```python
+get_status(*, timeout_ms: int = 1000) -> ScreenStatusApplied
+```
+
+**参数**
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `timeout_ms` | `int` | `1000` | 单次调用超时（毫秒） |
+
+**返回**：[`ScreenStatusApplied`](#screenstatusapplied)
+
+:::tip `get_status()` 与 `status()` 的区别
+`get_status()` 是一次 RPC Command，返回完整的 [`ScreenStatus`](#screenstatus)（含 `uri`、`overlay_text`、`playing`、`battery_percent`）；`robot.screen.status()` 读取的是轻量级共享状态袋 [`Status`](#status)，仅含 `activity` 字段，同时聚合进 `robot.status().screen`。
+:::
+
+## 数据通道
+
+本模块**没有数据通道**。通道通用机制见 [事件与数据通道](../usage/data/events-channels.md)。
+
+## 事件
+
+本模块没有专属业务事件，仅暴露所有槽位共有的两个平台事件，经 `robot.screen.events` 订阅。
+
+:::warning 回调线程约束
+事件回调在 SDK I/O 线程执行，必须保持轻量、**禁止调用任何阻塞 API**（包括 `robot.screen.show_text()` 等同步命令）。
+:::
+
+| 入口 | 事件类型 | payload | 说明 |
+|------|----------|---------|------|
+| `robot.screen.events.fault_changed` | `FaultChangedEvent` | `event.faults`：`Faults` | 面屏故障集合变化 |
+| `robot.screen.events.lifecycle_changed` | `LifecycleChangedEvent` | `event.lifecycle`：`CapabilityLifecycleSnapshot` | 能力生命周期或健康度变化 |
+| `robot.screen.events.subscribe(cb)` | 通配订阅 | 原始 `Event` | 订阅该槽位全部事件 |
+
+## 数据类型与枚举
+
+本页所有命令引用的数据结构与枚举在此集中定义；公共类型 `Outcome`（`success` / `status_message`）见 [通用类型与枚举](./types.md)。
+
+### ScreenStatusApplied
+
+所有命令的统一返回体：同时携带本次操作结果与执行后的面屏快照。
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `outcome` | `Outcome \| None` | 本次调用的执行结果（`success` 与 `status_message`） |
+| `status` | [`ScreenStatus`](#screenstatus) `\| None` | 操作完成后的面屏只读快照 |
+
+### ScreenStatus
+
+当前面屏的只读状态快照。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `content` | [`ScreenContent`](#screencontent) (`int`) | `0` (`UNKNOWN`) | 当前互斥背景内容类型 |
+| `uri` | `str \| None` | `None` | 当前图片或视频的资源地址 |
+| `overlay_text` | `str \| None` | `None` | 当前文本叠加内容；未开启时为 `None` 或空串 |
+| `playing` | `bool` | `False` | 视频是否处于播放中 |
+| `battery_percent` | `int` | `-1` | 底部电量百分比；`0`–`100` 为显示，负数表示已隐藏 |
+
+### ScreenContent
+
+互斥背景内容枚举（位于 `fabot.capabilities.screen.ScreenContent`）。叠加文本不占用该枚举值。
+
+| 枚举项 | 值 | 说明 |
+|--------|----|------|
+| `UNKNOWN` | `0` | 尚未观测到内容（不可作为合法命令值） |
+| `IDLE` | `1` | 空闲，无背景图片或视频；对应 `status().activity == Activity.Idle` |
+| `IMAGE` | `2` | 正在显示图片；对应 `status().activity == Activity.Image` |
+| `VIDEO` | `3` | 正在播放视频；对应 `status().activity == Activity.Video` |
+
+### Status
+
+`robot.screen.status()` 返回的轻量状态袋（`Activity` 为 `StrEnum`）。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `activity` | `Activity` (`str`) | `Activity.Idle` (`"idle"`) | 可选值：`Activity.Idle` (`"idle"`) / `Activity.Image` (`"image"`) / `Activity.Video` (`"video"`) |
+
+## 状态、故障与资源并发
+
+### 资源锁与并发
+
+| 资源 | 策略 | 占用命令 | 不占资源 |
+|------|------|----------|----------|
+| `display` | `queue` | `show_text`、`show_image`、`play_video`、`stop`、`set_battery` | `get_status` / `get_state` |
+
+写命令按到达顺序在 `display` 资源上串行排队，不会出现并发画面撕裂；读快照 `get_status()` 不进入写队列。
+
+### 错误与故障排查
+
+- **业务拒绝**：URI 无效、文件不存在或媒体类型与命令不匹配时，命令本身正常返回，需检查 `applied.outcome.success` 与 `applied.outcome.status_message`。
+- **调用异常**：超时抛出 `Timeout`，槽位不可用或连接断开抛出对应 `FabotError` 子类，见 [错误处理](../usage/diagnostics/errors.md)。
+- **槽位故障查询**：调用 `robot.screen.faults()` 读取 `Faults`（`revision` + `records: list[FaultState]`），使用 `Catalogs.format_fault(record)` 转为可读说明，见 [文本目录 Catalogs](./catalogs.md) 与 [诊断码参考](./error-codes.md)。
+
+<ApiDetails summary="公共 Proxy 成员（所有能力槽位通用）">
+
+`robot.screen` 同时具备标准能力 Proxy 的公共成员，详见 [参考总览 · 统一的 Proxy 骨架](./index.md#统一的-proxy-骨架)：
+
+- **健康与生命周期**：`health() -> SlotHealth`、`lifecycle() -> CapabilityLifecycleSnapshot`、`faults() -> Faults`、`self_check(...)`、`ping(...)`
+- **标识与配置**：`slot_id`、`handle`、`has_adapter`、`as_adapter(type)`、`get_config()`、`set_config(cfg)`、`edit_config()`
+
+</ApiDetails>
+
+## 相关
+
+- [面屏使用示例](../examples/screen.md)
+- [命令与长时操作](../usage/basics/commands-operations.md)
+- [状态、故障与生命周期](../usage/data/status-faults.md)
+- [C++ 面屏参考](../../cpp/reference/screen.md)

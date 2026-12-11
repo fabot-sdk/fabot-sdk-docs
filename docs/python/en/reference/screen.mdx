@@ -1,0 +1,319 @@
+---
+title: Screen
+status: draft
+description: "Screen capability reference: three-layer display model (background media, text overlay, battery bar), complete Command signatures and semantics, ScreenStatus / ScreenContent definitions, plus status bag, events, faults, and display resource queuing."
+owner: fabot-core
+updated: 2026-12-11
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# Screen
+
+<ApiHeader
+  id="screen"
+  slots={['robot.screen']}
+  domain="screen"
+  version="1.1.0"
+  resource="display (queue)"
+  importPath="from fabot.capabilities.screen import ScreenContent, ScreenStatus, ScreenStatusApplied, Status, Activity"
+  summary="Controls the robot face screen across three independent layers — mutually exclusive background media (idle / image / video), text overlay, and bottom battery bar — with full snapshot and status-bag queries."
+  traits={[
+    { label: '6 Commands', kind: 'command' },
+    { label: 'No Operations', kind: 'neutral' },
+    { label: 'No Channels', kind: 'neutral' },
+    { label: 'Has status()', kind: 'property' },
+  ]}
+/>
+
+## Core Concepts & Display Model
+
+The face screen is composed of **three independent visual layers**. Updating one layer does not implicitly clear the others:
+
+```mermaid
+flowchart LR
+    subgraph Layers [Three-Layer Screen Model]
+        Bg["Background layer (exclusive)\nIDLE / IMAGE / VIDEO"]
+        Text["Text overlay layer\noverlay_text"]
+        Battery["Bottom battery bar\nbattery_percent"]
+    end
+    ShowImg["show_image / play_video / stop"] --> Bg
+    ShowText["show_text"] --> Text
+    SetBat["set_battery"] --> Battery
+```
+
+- **Background layer (mutually exclusive)**: Holds one content mode at a time — `IDLE`, `IMAGE`, or `VIDEO`. Calling [`show_image`](#show_image) or [`play_video`](#play_video) replaces the active background; [`stop`](#stop) clears it back to idle.
+- **Text overlay layer (independent)**: [`show_text`](#show_text) draws text on top of the current background **without interrupting active image or video playback**. Pass an empty string `""` to hide the overlay.
+- **Bottom battery bar (independent)**: [`set_battery`](#set_battery) controls the battery bar independently. Values `0`–`100` show the bar; **negative values (default `-1`) hide it**.
+- **Robot-side URI resolution**: `uri` passed to `show_image` / `play_video` (such as `file:///...` or an adapter-resolvable URI) is resolved by the robot host, not from the client filesystem.
+- **Uniform response model**: Every command returns [`ScreenStatusApplied`](#screenstatusapplied) (`outcome` plus the resulting [`ScreenStatus`](#screenstatus) snapshot). Domain rejections (such as mismatched media types) return `outcome.success == False` while leaving screen content unchanged; transport or timeout failures raise `FabotError`.
+
+## Quick Start
+
+```python
+from fabot import Robot
+from fabot.capabilities.screen import ScreenContent
+
+with Robot.connect() as robot:
+    robot.wait_ready(["screen"])
+
+    # 1. Show a background image and add a text overlay
+    img_res = robot.screen.show_image("file:///opt/fabot/assets/welcome.png")
+    if img_res.outcome and not img_res.outcome.success:
+        raise RuntimeError(img_res.outcome.status_message)
+
+    applied = robot.screen.show_text("Hello, fabot!")
+    robot.screen.set_battery(85)
+
+    # 2. Read the full snapshot and lightweight status bag
+    st = applied.status
+    print(ScreenContent(st.content).name, st.overlay_text, st.battery_percent)
+    print(robot.screen.status().activity)  # Activity.Image
+
+    # 3. Clear only the overlay text (background stays), then stop playback
+    robot.screen.show_text("")
+    robot.screen.stop()
+```
+
+## API Quick Index
+
+| Entry | Kind | Default timeout | Resource | Summary |
+|-------|------|-----------------|----------|---------|
+| [`show_text`](#show_text) | <ApiBadge kind="command" /> | `1000 ms` | `display` | Set or clear text overlay (`""` hides it) |
+| [`show_image`](#show_image) | <ApiBadge kind="command" /> | `3000 ms` | `display` | Display and hold an image |
+| [`play_video`](#play_video) | <ApiBadge kind="command" /> | `3000 ms` | `display` | Start video playback (loops by default, returns immediately) |
+| [`stop`](#stop) | <ApiBadge kind="command" /> | `1000 ms` | `display` | Stop the active background media |
+| [`set_battery`](#set_battery) | <ApiBadge kind="command" /> | `1000 ms` | `display` | Sync the bottom battery bar (`0`–`100` shows, negative hides) |
+| [`get_status`](#get_status) | <ApiBadge kind="command" /> | `1000 ms` | — | Fetch the full screen status snapshot (alias `get_state`) |
+| [`fault_changed`](#events) | <ApiBadge kind="event" /> | — | — | Fault set changed; payload is `Faults` |
+| [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | — | Lifecycle changed; payload is `CapabilityLifecycleSnapshot` |
+
+Commands return synchronously and accept `timeout_ms` per call; see [Commands & Operations](../usage/basics/commands-operations.md).
+
+## Methods
+
+> Signatures below are authoritative for parameter names and defaults. Parameters after `*` are keyword-only. Struct fields use `snake_case` (`overlay_text`) and also accept `camelCase` aliases (`overlayText`).
+
+### show_text
+
+<ApiMetaBar kind="command" timeout="1000 ms" resource="display · queue" />
+
+Set the text overlay layer. Passing `""` turns the overlay off without interrupting image or video background content.
+
+```python
+show_text(text: str, *, timeout_ms: int = 1000) -> ScreenStatusApplied
+```
+
+**Parameters**
+
+| Name | Type | Required / Default | Description |
+|------|------|--------------------|-------------|
+| `text` | `str` | <ApiBadge kind="required" /> | Text to overlay; `""` clears the overlay |
+| `timeout_ms` | `int` | `1000` | Per-call timeout in milliseconds |
+
+**Returns**: [`ScreenStatusApplied`](#screenstatusapplied)
+
+### show_image
+
+<ApiMetaBar kind="command" timeout="3000 ms" resource="display · queue" />
+
+Display an image and keep it on screen until replaced or cleared with [`stop`](#stop). Does not clear the text overlay by default.
+
+```python
+show_image(uri: str, *, timeout_ms: int = 3000) -> ScreenStatusApplied
+```
+
+**Parameters**
+
+| Name | Type | Required / Default | Description |
+|------|------|--------------------|-------------|
+| `uri` | `str` | <ApiBadge kind="required" /> | Image URI (`file://` or any adapter-resolvable URI) |
+| `timeout_ms` | `int` | `3000` | Per-call timeout in milliseconds |
+
+**Returns**: [`ScreenStatusApplied`](#screenstatusapplied)
+
+:::note Media type validation
+Adapters reject non-image media (video / audio / document / text) with `outcome.success == False` and leave the current screen content unchanged.
+:::
+
+### play_video
+
+<ApiMetaBar kind="command" timeout="3000 ms" resource="display · queue" />
+
+Start playing a video and return immediately. Loops by default until replaced or stopped via [`stop`](#stop).
+
+```python
+play_video(uri: str, *, loop: bool = True, timeout_ms: int = 3000) -> ScreenStatusApplied
+```
+
+**Parameters**
+
+| Name | Type | Required / Default | Description |
+|------|------|--------------------|-------------|
+| `uri` | `str` | <ApiBadge kind="required" /> | Video URI (`file://` or any adapter-resolvable URI) |
+| `loop` | `bool` | `True` | Loop playback; when `False`, end-of-media behavior (freeze last frame or blank) is adapter-defined |
+| `timeout_ms` | `int` | `3000` | Per-call timeout in milliseconds |
+
+**Returns**: [`ScreenStatusApplied`](#screenstatusapplied)
+
+:::note Media type validation
+Non-video URIs are rejected with `outcome.success == False` while preserving the active screen. This command only initiates playback and does not block until the video finishes.
+:::
+
+### stop
+
+<ApiMetaBar kind="command" timeout="1000 ms" resource="display · queue" />
+
+Stop the active background media (image or video) and return to idle.
+
+```python
+stop(*, timeout_ms: int = 1000) -> ScreenStatusApplied
+```
+
+**Parameters**
+
+| Name | Type | Required / Default | Description |
+|------|------|--------------------|-------------|
+| `timeout_ms` | `int` | `1000` | Per-call timeout in milliseconds |
+
+**Returns**: [`ScreenStatusApplied`](#screenstatusapplied)
+
+### set_battery
+
+<ApiMetaBar kind="command" timeout="1000 ms" resource="display · queue" />
+
+Sync the bottom battery bar overlay independently of text, image, and video layers.
+
+```python
+set_battery(percent: int, *, timeout_ms: int = 1000) -> ScreenStatusApplied
+```
+
+**Parameters**
+
+| Name | Type | Required / Default | Description |
+|------|------|--------------------|-------------|
+| `percent` | `int` | <ApiBadge kind="required" /> | Battery percentage: `0`–`100` shows the bar; **negative (e.g. `-1`) hides it** |
+| `timeout_ms` | `int` | `1000` | Per-call timeout in milliseconds |
+
+**Returns**: [`ScreenStatusApplied`](#screenstatusapplied)
+
+```python
+robot.screen.set_battery(72)   # Show 72%
+robot.screen.set_battery(-1)   # Hide the bottom battery bar
+```
+
+### get_status
+
+<ApiMetaBar kind="command" timeout="1000 ms" alias="get_state" />
+
+Read the full screen status snapshot (content kind, URI, overlay text, playback state, and battery level). Does not acquire the `display` resource lock.
+
+```python
+get_status(*, timeout_ms: int = 1000) -> ScreenStatusApplied
+```
+
+**Parameters**
+
+| Name | Type | Required / Default | Description |
+|------|------|--------------------|-------------|
+| `timeout_ms` | `int` | `1000` | Per-call timeout in milliseconds |
+
+**Returns**: [`ScreenStatusApplied`](#screenstatusapplied)
+
+:::tip `get_status()` vs `status()`
+`get_status()` issues an RPC command returning the complete [`ScreenStatus`](#screenstatus) (`uri`, `overlay_text`, `playing`, `battery_percent`). `robot.screen.status()` reads the lightweight status bag [`Status`](#status) (`activity` only), which is also aggregated in `robot.status().screen`.
+:::
+
+## Channels
+
+This module has **no data channels**. See [Events & Data Channels](../usage/data/events-channels.md) for the channel model.
+
+## Events
+
+This module defines no capability-specific events; it exposes the two platform events shared by all slots via `robot.screen.events`.
+
+:::warning Callback thread constraints
+Callbacks run on the SDK I/O thread. Keep them lightweight and **never call blocking APIs** (including synchronous commands such as `robot.screen.show_text()`).
+:::
+
+| Entry | Event type | Payload | Description |
+|-------|------------|---------|-------------|
+| `robot.screen.events.fault_changed` | `FaultChangedEvent` | `event.faults`: `Faults` | Fault set updated |
+| `robot.screen.events.lifecycle_changed` | `LifecycleChangedEvent` | `event.lifecycle`: `CapabilityLifecycleSnapshot` | Lifecycle or health state changed |
+| `robot.screen.events.subscribe(cb)` | Wildcard | Raw `Event` | Subscribe to all events on this slot |
+
+## Types & Enums
+
+All screen-specific types and enums are defined once here. Shared types such as `Outcome` (`success` / `status_message`) live in [Common Types & Enums](./types.md).
+
+### ScreenStatusApplied
+
+Uniform return envelope for all screen commands.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `outcome` | `Outcome \| None` | Execution outcome (`success` and `status_message`) |
+| `status` | [`ScreenStatus`](#screenstatus) `\| None` | Read-only screen snapshot after the command |
+
+### ScreenStatus
+
+Read-only snapshot of the current face screen.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `content` | [`ScreenContent`](#screencontent) (`int`) | `0` (`UNKNOWN`) | Active mutually exclusive background content |
+| `uri` | `str \| None` | `None` | Active image or video URI |
+| `overlay_text` | `str \| None` | `None` | Active overlay text (`None` or `""` when hidden) |
+| `playing` | `bool` | `False` | Whether video playback is currently active |
+| `battery_percent` | `int` | `-1` | Battery bar percentage: `0`–`100` shown, negative hidden |
+
+### ScreenContent
+
+Mutually exclusive background content enum (`fabot.capabilities.screen.ScreenContent`). Overlay text does not occupy a value here.
+
+| Value | Integer | Description |
+|-------|---------|-------------|
+| `UNKNOWN` | `0` | Content not yet observed (never a valid command input) |
+| `IDLE` | `1` | No background image or video; matches `Activity.Idle` |
+| `IMAGE` | `2` | Displaying a still image; matches `Activity.Image` |
+| `VIDEO` | `3` | Playing a video; matches `Activity.Video` |
+
+### Status
+
+Lightweight status bag returned by `robot.screen.status()` (`Activity` is a `StrEnum`).
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `activity` | `Activity` (`str`) | `Activity.Idle` (`"idle"`) | Values: `Activity.Idle` (`"idle"`), `Activity.Image` (`"image"`), `Activity.Video` (`"video"`) |
+
+## Status, Faults & Concurrency
+
+### Resource Locking
+
+| Resource | Policy | Commands acquiring it | Lock-free |
+|----------|--------|-----------------------|-----------|
+| `display` | `queue` | `show_text`, `show_image`, `play_video`, `stop`, `set_battery` | `get_status` / `get_state` |
+
+Write commands serialize in FIFO order on `display`; `get_status()` reads snapshots without queuing behind writes.
+
+### Errors & Faults
+
+- **Domain rejections**: Invalid URIs, unreadable paths, or mismatched media types return normally with `applied.outcome.success == False` and details in `applied.outcome.status_message`.
+- **Transport / timeout errors**: Raise `Timeout` or another `FabotError` subclass; see [Error Handling](../usage/diagnostics/errors.md).
+- **Fault inspection**: Query `robot.screen.faults()` (`Faults` containing `revision` and `records: list[FaultState]`) and format human-readable messages with `Catalogs.format_fault(record)` — see [Catalogs](./catalogs.md) and [Error Codes](./error-codes.md).
+
+<ApiDetails summary="Shared Proxy Members (common to all capability slots)">
+
+`robot.screen` exposes the standard capability Proxy skeleton documented in [Reference Overview · Common Proxy Surface](./index.md#common-proxy-surface):
+
+- **Health & lifecycle**: `health() -> SlotHealth`, `lifecycle() -> CapabilityLifecycleSnapshot`, `faults() -> Faults`, `self_check(...)`, `ping(...)`
+- **Identity & configuration**: `slot_id`, `handle`, `has_adapter`, `as_adapter(type)`, `get_config()`, `set_config(cfg)`, `edit_config()`
+
+</ApiDetails>
+
+## See Also
+
+- [Screen Example](../examples/screen.md)
+- [Commands & Operations](../usage/basics/commands-operations.md)
+- [Status, Faults & Lifecycle](../usage/data/status-faults.md)
+- [C++ Screen Reference](../../cpp/reference/screen.md)

@@ -1,0 +1,740 @@
+---
+title: 机械臂 Arm
+status: draft
+description: C++ 单臂能力参考：ArmProxy 全部 36 个 Command（便捷 / request 双重载）、7 个运动 Operation 与请求体结构体、4 路类型化通道、ArrivalThresholds 定义，以及状态机前置条件与 arm 资源队列规则。
+owner: fabot-core
+updated: 2026-12-11
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# 机械臂 Arm
+
+<ApiHeader
+  id="arm"
+  slots={['robot.left_arm()', 'robot.right_arm()']}
+  domain="motion"
+  version="1.1.0"
+  resource="arm (queue)"
+  importPath="#include <fabot/capabilities/arm/arm_proxy.hpp>"
+  summary="fabot::arm::ArmProxy 提供完整的单臂控制接口：所有 36 个 Command 均提供「便捷参数」与「request 结构体」双重载；7 个运动 Operation 统一接收 request 对象；4 路类型化 Channel 基于回调推送帧。"
+  traits={[
+    { label: '36 Commands · 双重载', kind: 'command' },
+    { label: '7 Operations · Request 对象', kind: 'operation' },
+    { label: '4 Channels', kind: 'channel' },
+  ]}
+/>
+
+## 核心概念与工作模型
+
+单臂接口按执行特性分为三类控制面；`robot.left_arm()` 与 `robot.right_arm()` 各自持有独立的 `arm` 资源队列，左右臂可并行运动，同臂长时运动严格按提交顺序排队：
+
+```mermaid
+flowchart LR
+    Read["状态与配置读写\nCommand（双重载）· 无锁"] --> Ctrl["单臂控制器"]
+    Servo["实时伺服\nservo_pose / servo_twist\nCommand · 无锁"] --> Ctrl
+    Motion["轨迹运动\nmove_joint / move_pose*\nOperation（Request 结构体）"] --> Queue["资源锁 arm（queue 排队）"]
+    Queue --> Ctrl
+    Ctrl --> Streams["类型化通道\njoint / pose / wrench / filtered_wrench"]
+```
+
+- **坐标系与单位**：
+  - `Pose3d::frame_id` 空串缺省槽位基准（`arm_base`）；`end_frame` 空串缺省当前工具 TCP（无工具时为法兰）。
+  - 全部物理量采用 SI 单位：位置 `m`、关节角 `rad`、线速度 `m/s`、角速度 `rad/s`、力 `N`、力矩 `N·m`；Command 超时使用 `std::chrono::milliseconds`，运动时长字段（`duration` / `wait_timeout`）使用秒（`double`）。
+  - 姿态到位容差 `pose_orientation_tolerance` 按 `1 - |dot(q, q_target)|` 计算（**不是弧度**），到位判定要求连续两次采样满足阈值。
+- **控制器状态机（FSM）规则**：
+  - `move_joint` / `move_joint_path` 由适配器自动经 `HOLD` 切入 `MOVEJ`。
+  - `move_pose` / `move_pose_relative` / `move_pose_path` 接受 `OCS2` 或 `COMPLIANCE`，其他状态自动切入 `OCS2`（不自动进入 `COMPLIANCE`）。
+  - `set_brake` **不会**自动切换状态机：调用前必须处于 `HOLD`，否则报 `fsm_state_unexpected`。
+- **C++ 接口特征（与 Python 的关键区别）**：
+  - **Command 双重载**：每个 Command 同时提供便捷标量/参数重载（返回 `double` / `bool` / `std::vector<double>` 等解包值）与 `request` 结构体重载（返回线协议包装结构体如 `Float64` / `BrakeState`）。
+  - **Operation 仅收 request 对象**：所有 7 个 `move_*` 均接收一个 `const <Request>&`（如 `JointMove`、`PoseMove`），句柄支持 `id()`、`get()`、`cancel()` 与回调式 `on_event(...)`（无 Python 的阻塞 `wait()` 迭代封装）。
+  - **Channel 回调驱动**：通道通过 `on_frame(cb)` 接收 `std::variant<Frame, OperationError>`，用 `renew()` 续租、`close()` 释放。
+
+## 快速上手
+
+```cpp
+#include <chrono>
+#include <iostream>
+#include <memory>
+#include <thread>
+#include <fabot/robot.hpp>
+
+using namespace std::chrono_literals;
+
+int main() {
+    auto conn = fabot::Robot::connect("127.0.0.1", 7557).get();
+    if (!conn) return 1;
+    auto robot = std::move(conn.value());
+    robot.wait_ready({"left_arm"});
+
+    const auto& arm = robot.left_arm();
+
+    // 1. 读取当前关节与末端位姿
+    const auto joints = arm.get_joint();
+    const auto pose = arm.get_pose("arm_base");
+    std::cout << "joints=" << joints.positions.size() << " z=" << pose.z << "m\n";
+
+    // 2. 构造 JointMove 请求体并发起关节空间运动
+    fabot::arm::JointMove req;
+    req.target = std::make_unique<fabot::types::JointPositions>();
+    req.target->positions = joints.positions;
+    if (req.target->positions.size() > 1) {
+        req.target->positions[1] += 0.15;
+    }
+    req.mode = fabot::types::TimingMode::DURATION;
+    req.duration = 2.0;
+
+    auto op = arm.move_joint(req);
+    for (auto snap = op.get(); !snap.is_terminal(); snap = op.get()) {
+        std::this_thread::sleep_for(100ms);
+    }
+    const auto final_snap = op.get();
+    if (final_snap.result) {
+        std::cout << "move_joint success=" << final_snap.result->success << '\n';
+    }
+    return 0;
+}
+```
+
+## API 速查索引
+
+### 状态与传感
+
+| 入口 | 类型 | 默认超时 | 说明 |
+|------|------|----------|------|
+| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | 读取当前关节状态 `JointState`（别名 `get_joints`） |
+| [`get_pose`](#get_pose) | <ApiBadge kind="command" /> | `1000 ms` | 读取末端位姿 `Pose3d` |
+| [`get_wrench`](#get_wrench) | <ApiBadge kind="command" /> | `1000 ms` | 读取末端原始六维力 `Wrench3d` |
+| [`get_filtered_wrench`](#get_filtered_wrench) | <ApiBadge kind="command" /> | `1000 ms` | 读取滤波后的末端六维力 `Wrench3d` |
+| [`set_wrench_zero`](#set_wrench_zero) | <ApiBadge kind="command" /> | `1000 ms` | 触发六维力传感器零偏标定 |
+
+### 使能、抱闸与限值阈值
+
+| 入口 | 类型 | 默认超时 | 说明 |
+|------|------|----------|------|
+| [`get_enable`](#get_enable) / [`set_enable`](#set_enable) | <ApiBadge kind="command" /> | `1000 / 3000 ms` | 查询或切换关节使能状态 |
+| [`get_brake`](#get_brake) / [`set_brake`](#set_brake) | <ApiBadge kind="command" /> | `10000 ms` | 查询或控制抱闸开关（写操作须处于 `HOLD`） |
+| [运动限值与默认时长（16 个读写命令）](#运动限值与默认时长) | <ApiBadge kind="command" /> | `1000 ms` | 关节/线/角速度、加速度、关节 jerk 上限与缺省运动时长 |
+| [`get_arrival_thresholds`](#get_arrival_thresholds) / [`set_arrival_thresholds`](#set_arrival_thresholds) | <ApiBadge kind="command" /> | `1000 ms` | 读写到位判定容差与追加等待上限 |
+
+### 柔顺控制与实时伺服
+
+| 入口 | 类型 | 默认超时 | 说明 |
+|------|------|----------|------|
+| [`get_compliance_mask`](#get_compliance_mask) / [`set_compliance_mask`](#set_compliance_mask) | <ApiBadge kind="command" /> | `1000 ms` | 读写柔顺控制 6 维权重 |
+| [`get_compliance_wrench`](#get_compliance_wrench) / [`set_compliance_wrench`](#set_compliance_wrench) | <ApiBadge kind="command" /> | `1000 ms` | 读写柔顺目标力与力矩 |
+| [`get_compliance_linear_limit`](#get_compliance_linear_limit) / [`set_compliance_linear_limit`](#set_compliance_linear_limit) | <ApiBadge kind="command" /> | `1000 ms` | 读写柔顺线位移限幅（m） |
+| [`get_compliance_angular_limit`](#get_compliance_angular_limit) / [`set_compliance_angular_limit`](#set_compliance_angular_limit) | <ApiBadge kind="command" /> | `1000 ms` | 读写柔顺角位移限幅（rad） |
+| [`servo_pose`](#servo_pose) | <ApiBadge kind="command" /> | `3000 ms` | 位姿伺服指令 |
+| [`servo_twist`](#servo_twist) | <ApiBadge kind="command" /> | `1000 ms` | 速度伺服指令 |
+
+### 长时运动操作、通道与事件
+
+| 入口 | 类型 | 请求体 / 负载 | 资源锁 | 说明 |
+|------|------|---------------|--------|------|
+| [`move_joint`](#move_joint) | <ApiBadge kind="operation" /> | [`JointMove`](#jointmove) | `arm` | 单点关节运动 |
+| [`move_joint_path`](#move_joint_path) | <ApiBadge kind="operation" /> | [`JointPathMove`](#jointpathmove) | `arm` | 关节路点轨迹（≥2 路点） |
+| [`move_pose`](#move_pose) | <ApiBadge kind="operation" /> | [`PoseMove`](#posemove) | `arm` | 末端绝对位姿运动 |
+| [`move_pose_relative`](#move_pose_relative) | <ApiBadge kind="operation" /> | [`PoseMove`](#posemove) | `arm` | 末端相对位姿增量运动 |
+| [`move_pose_path`](#move_pose_path) | <ApiBadge kind="operation" /> | [`PosePathMove`](#posepathmove) | `arm` | 末端位姿路点轨迹 |
+| [`move_pose_arc_by_points`](#move_pose_arc_by_points) | <ApiBadge kind="operation" /> | [`PoseArcPointsMove`](#posearcpointsmove) | `arm` | 三点圆弧运动 |
+| [`move_pose_arc_by_center`](#move_pose_arc_by_center) | <ApiBadge kind="operation" /> | [`PoseArcCenterMove`](#posearccentermove) | `arm` | 圆心圆弧运动 |
+| [`joint`](#joint) / [`pose`](#pose) / [`wrench`](#wrench) / [`filtered_wrench`](#filtered_wrench) | <ApiBadge kind="channel" /> | `JointState` / `Pose3d` / `Wrench3d` | — | 4 路实时数据通道 |
+| [`fault_changed`](#事件) / [`lifecycle_changed`](#事件) | <ApiBadge kind="event" /> | `FaultChangedEvent` / `LifecycleChangedEvent` | — | 故障与生命周期事件 |
+
+## 方法与操作
+
+> 命名空间：`fabot::arm`，代理类：`ArmProxy`。以下优先展示常用的便捷重载；结构体重载在对应方法或折叠区中列出。
+
+### 状态与传感读取
+
+#### get_joint
+
+<ApiMetaBar kind="command" timeout="1000 ms" alias="get_joints" overloads="双重载" />
+
+读取当前关节位置（rad）、速度、力矩与时间戳。
+
+```cpp
+[[nodiscard]] ::fabot::types::JointState get_joint(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::types::JointState get_joint(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+// Python 兼容别名（仅收 Empty）
+[[nodiscard]] ::fabot::types::JointState get_joints(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### get_pose
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+读取当前末端在指定参考系下的位姿。
+
+```cpp
+[[nodiscard]] ::fabot::types::Pose3d get_pose(
+    const std::string& frame_id = "",
+    const std::string& end_frame = "",
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::types::Pose3d get_pose(
+    const ::fabot::types::PoseQuery& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+| 参数 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `frame_id` | `const std::string&` | `""` | 参考坐标系名；空串缺省 `arm_base` |
+| `end_frame` | `const std::string&` | `""` | 受控末端坐标系名；空串缺省当前 TCP 或法兰 |
+| `timeout` | `std::chrono::milliseconds` | `1000ms` | 单次调用超时 |
+
+#### get_wrench
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+读取末端六维力传感器原始采样（未滤波）。
+
+```cpp
+[[nodiscard]] ::fabot::types::Wrench3d get_wrench(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### get_filtered_wrench
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+读取经过滤波后的末端六维力采样。
+
+```cpp
+[[nodiscard]] ::fabot::types::Wrench3d get_filtered_wrench(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### set_wrench_zero
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+触发六维力传感器零偏标定（去皮）。便捷重载返回 `bool`，`WrenchZero` 请求体重载返回 `fabot::arm::WrenchZero`。
+
+```cpp
+[[nodiscard]] bool set_wrench_zero(
+    bool zero = true,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::arm::WrenchZero set_wrench_zero(
+    const ::fabot::arm::WrenchZero& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+### 使能与抱闸
+
+#### get_enable
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] bool get_enable(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### set_enable
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] bool set_enable(
+    bool enabled,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::arm::Enable set_enable(
+    const ::fabot::arm::Enable& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+#### get_brake
+
+<ApiMetaBar kind="command" timeout="10000 ms" overloads="双重载" />
+
+查询关节抱闸状态（`true` 表示松闸），不受 FSM 状态限制。
+
+```cpp
+[[nodiscard]] bool get_brake(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
+```
+
+#### set_brake
+
+<ApiMetaBar kind="command" timeout="10000 ms" overloads="双重载" />
+
+松开或闭合关节抱闸。
+
+```cpp
+[[nodiscard]] bool set_brake(
+    bool open,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
+
+[[nodiscard]] ::fabot::arm::BrakeState set_brake(
+    const ::fabot::arm::BrakeState& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
+```
+
+:::warning 前置状态机约束
+`set_brake` 不会自动切换状态机。调用前机械臂必须已处于 `HOLD`，否则报 `fsm_state_unexpected`。
+:::
+
+### 运动限值与默认时长
+
+全部 8 对（16 个）标量读写命令共享一致的双重载模式，默认超时均为 **`1000 ms`**：
+
+```cpp
+// 便捷重载（直接读写 double，返回生效值）
+[[nodiscard]] double get_<param>(std::chrono::milliseconds timeout = 1000ms) const;
+[[nodiscard]] double set_<param>(double value, std::chrono::milliseconds timeout = 1000ms) const;
+
+// 请求体重载（收 Empty / Float64，返回 Float64）
+[[nodiscard]] ::fabot::types::Float64 get_<param>(const ::fabot::types::Empty&, std::chrono::milliseconds timeout = 1000ms) const;
+[[nodiscard]] ::fabot::types::Float64 set_<param>(const ::fabot::types::Float64&, std::chrono::milliseconds timeout = 1000ms) const;
+```
+
+| 读命令 (`get_*`) | 写命令 (`set_*`) | 单位 | 说明 |
+|------------------|------------------|------|------|
+| `get_joint_velocity_limit` | `set_joint_velocity_limit` | `rad/s` | 关节角速度上限 |
+| `get_linear_velocity_limit` | `set_linear_velocity_limit` | `m/s` | 末端线速度上限 |
+| `get_angular_velocity_limit` | `set_angular_velocity_limit` | `rad/s` | 末端角速度上限 |
+| `get_joint_acceleration_limit` | `set_joint_acceleration_limit` | `rad/s²` | 关节角加速度上限 |
+| `get_linear_acceleration_limit` | `set_linear_acceleration_limit` | `m/s²` | 末端线加速度上限 |
+| `get_angular_acceleration_limit` | `set_angular_acceleration_limit` | `rad/s²` | 末端角加速度上限 |
+| `get_joint_jerk_limit` | `set_joint_jerk_limit` | `rad/s³` | 关节加加速度（jerk）上限 |
+| `get_default_duration` | `set_default_duration` | `s` | `TimingMode::DEFAULT` 缺省运动时长 |
+
+### 到位判定阈值
+
+#### get_arrival_thresholds
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::arm::ArrivalThresholds get_arrival_thresholds(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+**返回**：[`ArrivalThresholds`](#arrivalthresholds)
+
+#### set_arrival_thresholds
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+整体替换到位判定阈值，到位判定要求连续两次采样落在阈值内。
+
+```cpp
+[[nodiscard]] ::fabot::arm::ArrivalThresholdsApplied set_arrival_thresholds(
+    double joint_tolerance = 0.02,
+    double pose_position_tolerance = 0.02,
+    double pose_orientation_tolerance = 0.635,
+    double wait_timeout = 5.0,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::arm::ArrivalThresholdsApplied set_arrival_thresholds(
+    const ::fabot::arm::ArrivalThresholds& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+**返回**：[`ArrivalThresholdsApplied`](#arrivalthresholdsapplied)
+
+### 柔顺控制
+
+全部柔顺命令默认超时 `1000 ms`，均提供便捷与请求体双重载。
+
+#### get_compliance_mask
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] std::vector<double> get_compliance_mask(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### set_compliance_mask
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] std::vector<double> set_compliance_mask(
+    const std::vector<double>& values,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### get_compliance_wrench
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::types::Wrench3d get_compliance_wrench(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### set_compliance_wrench
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::types::Wrench3d set_compliance_wrench(
+    const ::fabot::types::Vector3d& force,
+    const ::fabot::types::Vector3d& torque,
+    const std::string& frame_id = "",
+    std::uint64_t stamp_ns = 0,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::types::Wrench3d set_compliance_wrench(
+    const ::fabot::types::Wrench3d& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### get_compliance_linear_limit
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] double get_compliance_linear_limit(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### set_compliance_linear_limit
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] double set_compliance_linear_limit(
+    double value,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### get_compliance_angular_limit
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] double get_compliance_angular_limit(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### set_compliance_angular_limit
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] double set_compliance_angular_limit(
+    double value,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+### 实时伺服
+
+:::warning 伺服安全约定
+伺服命令只下发单次目标，不会在超时或断连后自动回零。停止跟随必须显式发零速度或切换模式，见 [并发与安全](../usage/basics/concurrency-and-safety.md)。
+:::
+
+#### servo_pose
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::types::Pose3d servo_pose(
+    double x, double y, double z,
+    double qx = 0.0, double qy = 0.0, double qz = 0.0, double qw = 1.0,
+    const std::string& frame_id = "",
+    std::uint64_t stamp_ns = 0,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::types::Pose3d servo_pose(
+    const ::fabot::types::Pose3d& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+#### servo_twist
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::types::Twist3d servo_twist(
+    const ::fabot::types::Vector3d& linear,
+    const ::fabot::types::Vector3d& angular,
+    const std::string& frame_id = "",
+    std::uint64_t stamp_ns = 0,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::types::Twist3d servo_twist(
+    const ::fabot::types::Twist3d& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+### 长时运动操作
+
+全部 7 个运动 Operation 均**只接收对应的 request 结构体**，立即返回强类型 Operation 句柄，共享 `arm` 资源（`queue` 排队）。每个句柄类都提供一致的方法集：
+
+```cpp
+const std::string& id() const noexcept;
+<Op>Snapshot get() const;      // state / feedback(Progress) / result(Outcome) / error / is_terminal()
+<Op>Snapshot cancel() const;
+std::unique_ptr<OperationSubscription> on_event(std::function<void(<Op>Event)> cb) const;
+```
+
+#### move_joint
+
+<ApiMetaBar kind="operation" resource="arm · queue" cancellable />
+
+单点关节空间运动，自动经 `HOLD` 切入 `MOVEJ`。
+
+```cpp
+[[nodiscard]] MoveJointOperation move_joint(const ::fabot::arm::JointMove& request) const;
+```
+
+**参数**：[`JointMove`](#jointmove) · **返回**：`MoveJointOperation`
+
+#### move_joint_path
+
+<ApiMetaBar kind="operation" resource="arm · queue" cancellable />
+
+沿关节路点序列运动（至少 2 个路点），自动切入 `MOVEJ`。
+
+```cpp
+[[nodiscard]] MoveJointPathOperation move_joint_path(const ::fabot::arm::JointPathMove& request) const;
+```
+
+**参数**：[`JointPathMove`](#jointpathmove) · **返回**：`MoveJointPathOperation`
+
+#### move_pose
+
+<ApiMetaBar kind="operation" resource="arm · queue" cancellable />
+
+末端位姿绝对运动。接受 `OCS2` 或 `COMPLIANCE`，其他状态自动切入 `OCS2`。
+
+```cpp
+[[nodiscard]] MovePoseOperation move_pose(const ::fabot::arm::PoseMove& request) const;
+```
+
+**参数**：[`PoseMove`](#posemove) · **返回**：`MovePoseOperation`
+
+#### move_pose_relative
+
+<ApiMetaBar kind="operation" resource="arm · queue" cancellable />
+
+末端位姿增量运动（`request.target` 为相对当前位姿的增量）。
+
+```cpp
+[[nodiscard]] MovePoseRelativeOperation move_pose_relative(const ::fabot::arm::PoseMove& request) const;
+```
+
+**参数**：[`PoseMove`](#posemove) · **返回**：`MovePoseRelativeOperation`
+
+#### move_pose_path
+
+<ApiMetaBar kind="operation" resource="arm · queue" cancellable />
+
+沿末端位姿路点序列运动（至少 2 个路点，各路点自带 `frame_id`）。
+
+```cpp
+[[nodiscard]] MovePosePathOperation move_pose_path(const ::fabot::arm::PosePathMove& request) const;
+```
+
+**参数**：[`PosePathMove`](#posepathmove) · **返回**：`MovePosePathOperation`
+
+#### move_pose_arc_by_points
+
+<ApiMetaBar kind="operation" resource="arm · queue" cancellable />
+
+三点圆弧运动：从当前位姿经 `via` 到 `end`。
+
+```cpp
+[[nodiscard]] MovePoseArcByPointsOperation move_pose_arc_by_points(
+    const ::fabot::arm::PoseArcPointsMove& request) const;
+```
+
+**参数**：[`PoseArcPointsMove`](#posearcpointsmove) · **返回**：`MovePoseArcByPointsOperation`
+
+#### move_pose_arc_by_center
+
+<ApiMetaBar kind="operation" resource="arm · queue" cancellable />
+
+圆心圆弧运动：圆心由 `center.frame_id` 定位。
+
+```cpp
+[[nodiscard]] MovePoseArcByCenterOperation move_pose_arc_by_center(
+    const ::fabot::arm::PoseArcCenterMove& request) const;
+```
+
+**参数**：[`PoseArcCenterMove`](#posearccentermove) · **返回**：`MovePoseArcByCenterOperation`
+
+## 数据通道
+
+打开通道即建立租约并返回类型化通道句柄（提供 `id()`、`descriptor()`、`on_frame(cb)`、`renew()`、`close()`）。默认 `qos = fabot::client::QosProfile::Latest`。
+
+| 方法 | 通道类 | 帧结构与 payload | 说明 |
+|------|--------|------------------|------|
+| [`joint`](#joint) | `JointChannel` | `JointChannelFrame` (`JointState`) | 关节位置、速度、力矩流 |
+| [`pose`](#pose) | `PoseChannel` | `PoseChannelFrame` (`Pose3d`) | 末端位姿流 |
+| [`wrench`](#wrench) | `WrenchChannel` | `WrenchChannelFrame` (`Wrench3d`) | 原始六维力流 |
+| [`filtered_wrench`](#filtered_wrench) | `FilteredWrenchChannel` | `FilteredWrenchChannelFrame` (`Wrench3d`) | 滤波后六维力流 |
+
+#### joint
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] JointChannel joint(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+#### pose
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] PoseChannel pose(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+#### wrench
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] WrenchChannel wrench(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+#### filtered_wrench
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] FilteredWrenchChannel filtered_wrench(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+```cpp
+auto ch = robot.left_arm().joint();
+auto sub = ch.on_frame([](fabot::arm::JointChannelEvent ev) {
+    if (const auto* frame = std::get_if<fabot::arm::JointChannelFrame>(&ev)) {
+        std::cout << "seq=" << frame->sequence << " q0=" << frame->payload.positions.at(0) << '\n';
+    }
+});
+// 结束时释放订阅并关闭通道
+sub.reset();
+ch.close();
+```
+
+## 事件
+
+通过 `robot.left_arm().events()` / `robot.right_arm().events()` 获取 `fabot::arm::ArmEvents`，返回 `fabot::client::SubscriptionToken`。
+
+:::warning 回调线程约束
+事件回调运行在 SDK I/O 线程，须保持轻量且**禁止调用任何阻塞代理方法**。读取 payload 前须先检查 `Result<T>`。
+:::
+
+| 入口 | 回调参数类型 | 说明 |
+|------|--------------|------|
+| `events().fault_changed().subscribe(cb)` | `Result<fabot::arm::FaultChangedEvent>` | 单臂故障集合变化 |
+| `events().lifecycle_changed().subscribe(cb)` | `Result<fabot::client::LifecycleChangedEvent>` | 生命周期或健康度变化 |
+| `events().subscribe(cb)` | `Result<fabot::client::Event>` | 通配订阅该臂全部事件 |
+
+## 数据类型与枚举
+
+所有结构体位于命名空间 `fabot::arm`（定义于 `<fabot/generated/arm_generated.h>`）。所有 6 个运动请求体均共享相同的时序约束字段：`duration`（秒）、`wait_timeout`（秒）、`mode`（`fabot::types::TimingMode`）、`velocity`、`acceleration`、`jerk`（均为 `double`，默认 `0.0`）。
+
+### ArrivalThresholds
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `joint_tolerance` | `double` | `0.02` | 关节到位容差（弧度） |
+| `pose_position_tolerance` | `double` | `0.02` | 末端位置容差（米） |
+| `pose_orientation_tolerance` | `double` | `0.635` | 末端姿态容差（`1 - \|dot(q, q_target)\|`，非弧度） |
+| `wait_timeout` | `double` | `5.0` | 追加到位等待上限（秒） |
+
+### ArrivalThresholdsApplied
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `outcome` | `std::unique_ptr<fabot::types::Outcome>` | 执行结果 |
+| `applied` | `std::unique_ptr<ArrivalThresholds>` | 生效配置 |
+
+### JointMove
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `target` | `std::unique_ptr<fabot::types::JointPositions>` | `nullptr` | 目标关节角（弧度） |
+| `tolerance` | `double` | `0.0` | 到位容差（弧度）；`0` 沿用缺省 |
+| `mode` / `duration` / `wait_timeout` / `velocity` / `acceleration` / `jerk` | `TimingMode` / `double` | `DEFAULT` / `0.0` | 通用运动时序参数 |
+
+### JointPathMove
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `waypoints` | `std::vector<std::unique_ptr<fabot::types::JointPositions>>` | `{}` | 关节路点列表（至少 2 个） |
+| `tolerance` | `double` | `0.0` | 终点到位容差（弧度） |
+| `mode` / `duration` / `wait_timeout` / `velocity` / `acceleration` / `jerk` | `TimingMode` / `double` | `DEFAULT` / `0.0` | 通用运动时序参数 |
+
+### PoseMove
+
+用于 `move_pose` 与 `move_pose_relative`。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `target` | `std::unique_ptr<fabot::types::Pose3d>` | `nullptr` | 目标位姿（绝对或增量） |
+| `end_frame` | `std::string` | `""` | 受控末端坐标系；空串为 TCP 或法兰 |
+| `position_tolerance` / `orientation_tolerance` | `double` | `0.0` | 位置（米）/ 姿态（`1 - \|dot\|`）到位容差 |
+| `mode` / `duration` / `wait_timeout` / `velocity` / `acceleration` / `jerk` | `TimingMode` / `double` | `DEFAULT` / `0.0` | 通用运动时序参数 |
+
+### PosePathMove
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `waypoints` | `std::vector<std::unique_ptr<fabot::types::Pose3d>>` | `{}` | 末端位姿路点序列（至少 2 个） |
+| `end_frame` / `position_tolerance` / `orientation_tolerance` | `std::string` / `double` | `""` / `0.0` | 同 [`PoseMove`](#posemove) |
+| `mode` / `duration` / `wait_timeout` / `velocity` / `acceleration` / `jerk` | `TimingMode` / `double` | `DEFAULT` / `0.0` | 通用运动时序参数 |
+
+### PoseArcPointsMove
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `target` | `std::unique_ptr<fabot::types::PoseArcByPoints>` | `nullptr` | 三点圆弧目标（`via` + `end`） |
+| `end_frame` / `position_tolerance` / `orientation_tolerance` | `std::string` / `double` | `""` / `0.0` | 同 [`PoseMove`](#posemove) |
+| `mode` / `duration` / `wait_timeout` / `velocity` / `acceleration` / `jerk` | `TimingMode` / `double` | `DEFAULT` / `0.0` | 通用运动时序参数 |
+
+### PoseArcCenterMove
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `target` | `std::unique_ptr<fabot::types::PoseArcByCenter>` | `nullptr` | 圆心圆弧目标（`center` + `end`） |
+| `end_frame` / `position_tolerance` / `orientation_tolerance` | `std::string` / `double` | `""` / `0.0` | 同 [`PoseMove`](#posemove) |
+| `mode` / `duration` / `wait_timeout` / `velocity` / `acceleration` / `jerk` | `TimingMode` / `double` | `DEFAULT` / `0.0` | 通用运动时序参数 |
+
+## 状态、故障与资源并发
+
+### 资源锁与并发
+
+| 资源 | 策略 | 占用成员 | 不占资源 |
+|------|------|----------|----------|
+| `arm` | `queue` | 全部 7 个 `move_*` Operation | 查询、限值/柔顺配置、使能/抱闸、伺服 Command |
+
+左右臂互不阻塞；同臂运动 Operation 按提交顺序串行排队，均可通过 `op.cancel()` 取消。本模块无状态袋，请用 `get_joint()` / `get_pose()` / 通道读取运动学状态，用 `health()` / `get_lifecycle()` / `get_faults()` 读取健康与故障。
+
+<ApiDetails summary="公共 Proxy 成员（所有能力槽位通用）">
+
+`ArmProxy` 具备所有能力 Proxy 共有的骨架成员，详见 [C++ API 参考总览 · 统一的 Proxy 骨架](./index.md#统一的-proxy-骨架)：
+
+- **健康与生命周期**：`health()`、`get_lifecycle()`、`get_slot_status()`、`get_faults()`、`self_check()`、`ping()`
+- **句柄与配置**：`handle()`、`events()`、`get_config()`、`set_config()`
+
+</ApiDetails>
+
+## 相关
+
+- [C++ 机械臂示例](../examples/arm.md)
+- [C++ API 参考总览](./index.md) · [核心类型与枚举](./types.md)
+- [与 Python 的差异](../usage/testing/migration.md)
+- [Python 机械臂参考](../../python/reference/arm.md)

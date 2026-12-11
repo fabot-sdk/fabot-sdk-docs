@@ -1,0 +1,868 @@
+---
+title: 机械臂 Arm
+status: draft
+description: 单臂能力参考：坐标系与控制模型、36 个 Command、7 个运动 Operation、4 路状态通道、5 个坐标系属性、ArrivalThresholds 与运动请求体定义，以及状态机前置条件与 arm 资源队列规则。
+owner: fabot-core
+updated: 2026-12-11
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# 机械臂 Arm
+
+<ApiHeader
+  id="arm"
+  slots={['robot.left_arm', 'robot.right_arm']}
+  domain="motion"
+  version="1.1.0"
+  resource="arm (queue)"
+  importPath="from fabot.capabilities.arm import ArrivalThresholds, ArrivalThresholdsApplied"
+  summary="单臂全功能控制：关节/末端位姿读取、使能与抱闸、运动限值与到位阈值、六维力与柔顺控制、实时伺服、7 种轨迹运动 Operation 及 4 路高速数据通道。左右臂共用同一套 API、彼此独立。"
+  traits={[
+    { label: '36 Commands', kind: 'command' },
+    { label: '7 Operations', kind: 'operation' },
+    { label: '4 Channels', kind: 'channel' },
+    { label: '5 坐标系属性', kind: 'property' },
+  ]}
+/>
+
+## 核心概念与工作模型
+
+单臂接口按执行特性分为三类控制面；左右臂（`robot.left_arm` / `robot.right_arm`）各自持有独立的 `arm` 资源队列，可并行执行互不阻塞，同臂任务则严格串行排队：
+
+```mermaid
+flowchart LR
+    Read["状态与配置读写\nCommand · 无锁"] --> Ctrl["单臂控制器"]
+    Servo["实时伺服\nservo_pose / servo_twist\nCommand · 无锁"] --> Ctrl
+    Motion["轨迹运动\nmove_joint / move_pose*\nOperation"] --> Queue["资源锁 arm（queue 排队）"]
+    Queue --> Ctrl
+    Ctrl --> Streams["数据通道\njoint / pose / wrench / filtered_wrench"]
+```
+
+- **坐标系与末端约定**：
+  - `Pose3d.frame_id` 指定目标参考坐标系；空串 `""` 缺省为槽位基准 `arm_base`（可通过 `proxy.base_frame` 读取）。
+  - `end_frame` 指定受控末端坐标系；空串 `""` 缺省为当前激活的工具 TCP，无工具时回退为法兰（`proxy.tcp_frame` / `proxy.eef_frame`）。
+- **国际单位制与姿态容差**：
+  - 位置单位 **米（m）**，关节角 **弧度（rad）**，线速度 **m/s**，角速度 **rad/s**，线加速度 **m/s²**，角加速度 **rad/s²**，力 **N**，力矩 **N·m**，时长与超时参数为 **秒（s）**（`timeout_ms` 除外，单位毫秒）。
+  - 姿态到位容差 `pose_orientation_tolerance` 按四元数点积距离 `1 - |dot(q, q_target)|` 计算，**不是弧度**。到位判定要求连续两次采样均落入阈值内。
+- **控制器状态机（FSM）切换规则**：
+  - `move_joint` / `move_joint_path` 需要控制器处于 `MOVEJ`；适配器会自动经 `HOLD` 完成切换，无需先调用 `motion.set_mode`。
+  - `move_pose` / `move_pose_relative` / `move_pose_path` 接受 `OCS2` 或 `COMPLIANCE`；处于其他状态时适配器会自动经 `HOLD` 切入 `OCS2`（**不会**自动进入 `COMPLIANCE`）。
+  - `set_brake` **不会**自动切换状态机：调用前控制器必须已处于 `HOLD`，否则返回 `fsm_state_unexpected`。
+- **时序求解模式（`TimingMode`）**：
+  - `TimingMode.DEFAULT`：沿用槽位限值与缺省时长（见 `get_default_duration()`）。
+  - `TimingMode.DURATION`：按 `duration`（须 `> 0`）指定的总时长执行。
+  - `TimingMode.VELOCITY`：按 `velocity`（须 `> 0`）及可选的 `acceleration` / `jerk` 约束求解时间最优轨迹（求解结果为下界）。
+
+## 快速上手
+
+```python
+from fabot import Robot
+from fabot.types import JointPositions, Pose3d, TimingMode
+
+with Robot.connect() as robot:
+    robot.wait_ready(["left_arm"])
+    arm = robot.left_arm
+
+    # 1. 读取当前关节与末端位姿
+    joints = arm.get_joint()
+    pose = arm.get_pose(frame_id=arm.base_frame)
+    print(f"side={arm.side}, base={arm.base_frame}, joints={len(joints.positions)}, z={pose.z:.3f}m")
+
+    # 2. 关节空间相对微调（2 秒完成）
+    target_q = list(joints.positions)
+    target_q[1] += 0.15
+    op_j = arm.move_joint(
+        JointPositions(positions=target_q),
+        mode=TimingMode.DURATION,
+        duration=2.0,
+    )
+    res = op_j.wait(timeout=10.0)
+    print("move_joint:", res.success, res.status_message)
+
+    # 3. 末端位姿绝对运动并监听进度快照
+    op_p = arm.move_pose(
+        Pose3d(x=0.30, y=0.10, z=0.40, qw=1.0, frame_id=arm.base_frame),
+        position_tolerance=0.01,
+    )
+    for snap in op_p.events(poll_timeout_ms=200, timeout_ms=30000):
+        print(snap.state, snap.feedback)
+        if snap.terminal:
+            break
+```
+
+## API 速查索引
+
+### 状态与传感
+
+| 入口 | 类型 | 默认超时 | 说明 |
+|------|------|----------|------|
+| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | 读取当前关节位置（rad）、速度、力矩与时间戳（别名 `get_joints`） |
+| [`get_pose`](#get_pose) | <ApiBadge kind="command" /> | `1000 ms` | 读取当前末端位姿 `Pose3d` |
+| [`get_wrench`](#get_wrench) | <ApiBadge kind="command" /> | `1000 ms` | 读取末端原始六维力（未滤波） |
+| [`get_filtered_wrench`](#get_filtered_wrench) | <ApiBadge kind="command" /> | `1000 ms` | 读取滤波后的末端六维力 |
+| [`set_wrench_zero`](#set_wrench_zero) | <ApiBadge kind="command" /> | `1000 ms` | 触发力传感器零偏标定 |
+
+### 使能、抱闸与限值阈值
+
+| 入口 | 类型 | 默认超时 | 说明 |
+|------|------|----------|------|
+| [`get_enable`](#get_enable) / [`set_enable`](#set_enable) | <ApiBadge kind="command" /> | `1000 / 3000 ms` | 查询或切换关节使能状态 |
+| [`get_brake`](#get_brake) / [`set_brake`](#set_brake) | <ApiBadge kind="command" /> | `10000 ms` | 查询或控制抱闸开关（写操作要求处于 `HOLD`） |
+| [运动限值与默认时长（16 个读写命令）](#运动限值与默认时长) | <ApiBadge kind="command" /> | `1000 ms` | 关节/线/角速度、加速度、关节 jerk 上限与缺省运动时长 |
+| [`get_arrival_thresholds`](#get_arrival_thresholds) / [`set_arrival_thresholds`](#set_arrival_thresholds) | <ApiBadge kind="command" /> | `1000 ms` | 读写到位判定容差与追加等待上限 |
+
+### 柔顺控制与实时伺服
+
+| 入口 | 类型 | 默认超时 | 说明 |
+|------|------|----------|------|
+| [`get_compliance_mask`](#get_compliance_mask) / [`set_compliance_mask`](#set_compliance_mask) | <ApiBadge kind="command" /> | `1000 ms` | 读写柔顺控制各自由度权重 |
+| [`get_compliance_wrench`](#get_compliance_wrench) / [`set_compliance_wrench`](#set_compliance_wrench) | <ApiBadge kind="command" /> | `1000 ms` | 读写柔顺控制目标力与力矩 |
+| [`get_compliance_linear_limit`](#get_compliance_linear_limit) / [`set_compliance_linear_limit`](#set_compliance_linear_limit) | <ApiBadge kind="command" /> | `1000 ms` | 读写柔顺线位移限幅（m） |
+| [`get_compliance_angular_limit`](#get_compliance_angular_limit) / [`set_compliance_angular_limit`](#set_compliance_angular_limit) | <ApiBadge kind="command" /> | `1000 ms` | 读写柔顺角位移限幅（rad） |
+| [`servo_pose`](#servo_pose) | <ApiBadge kind="command" /> | `3000 ms` | 下发单次位姿伺服目标 |
+| [`servo_twist`](#servo_twist) | <ApiBadge kind="command" /> | `1000 ms` | 下发单次速度伺服目标 |
+
+### 长时运动操作、通道与事件
+
+| 入口 | 类型 | 资源锁 | 说明 |
+|------|------|--------|------|
+| [`move_joint`](#move_joint) | <ApiBadge kind="operation" /> | `arm` | 单点关节空间运动 |
+| [`move_joint_path`](#move_joint_path) | <ApiBadge kind="operation" /> | `arm` | 关节路点序列运动（≥2 路点） |
+| [`move_pose`](#move_pose) | <ApiBadge kind="operation" /> | `arm` | 末端位姿绝对运动 |
+| [`move_pose_relative`](#move_pose_relative) | <ApiBadge kind="operation" /> | `arm` | 末端位姿增量运动 |
+| [`move_pose_path`](#move_pose_path) | <ApiBadge kind="operation" /> | `arm` | 末端位姿路点序列运动 |
+| [`move_pose_arc_by_points`](#move_pose_arc_by_points) | <ApiBadge kind="operation" /> | `arm` | 三点圆弧运动（当前点 → `via` → `end`） |
+| [`move_pose_arc_by_center`](#move_pose_arc_by_center) | <ApiBadge kind="operation" /> | `arm` | 圆心圆弧运动 |
+| [`joint`](#joint) / [`pose`](#pose) / [`wrench`](#wrench) / [`filtered_wrench`](#filtered_wrench) | <ApiBadge kind="channel" /> | — | 关节、位姿、原始力、滤波力实时状态流 |
+| [`fault_changed`](#事件) / [`lifecycle_changed`](#事件) | <ApiBadge kind="event" /> | — | 槽位故障集合与生命周期变化事件 |
+
+## 代理属性
+
+`ArmProxy` 暴露 5 个只读身份与坐标系名称属性，可直接传给 `get_pose()`、`Pose3d.frame_id` 或 `robot.frames`：
+
+| 属性 | 类型 | 说明 |
+|------|------|------|
+| `side` | `str` | 侧别标识（如 `"left"` / `"right"`） |
+| `base_frame` | `str` | 该臂的基座参考坐标系名 |
+| `eef_frame` | `str` | 末端法兰坐标系名 |
+| `tcp_frame` | `str` | 当前激活工具中心点（TCP）坐标系名 |
+| `ft_frame` | `str` | 六维力传感器坐标系名 |
+
+## 方法与操作
+
+> 参数名与默认值以签名块为准；未标 `*` 的参数可按位置或关键字传入，`*` 之后的只能按关键字传入。字段名采用下划线写法（如 `frame_id`），同时接受原样驼峰别名。
+
+### 状态与传感读取
+
+#### get_joint
+
+<ApiMetaBar kind="command" timeout="1000 ms" alias="get_joints" />
+
+读取当前关节采样：位置（弧度）、速度（rad/s）、力矩（N·m）与时间戳。
+
+```python
+get_joint(*, timeout_ms: int = 1000) -> JointState
+```
+
+**返回**：[`JointState`](./types.md)（`positions` / `velocities` / `efforts` / `stamp_ns`）
+
+#### get_pose
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+读取当前末端在指定参考系下的位姿。
+
+```python
+get_pose(*, frame_id: str = "", end_frame: str = "", timeout_ms: int = 1000) -> Pose3d
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `frame_id` | `str` | `""` | 参考坐标系名；空串表示槽位缺省基准（`arm_base`） |
+| `end_frame` | `str` | `""` | 受控末端坐标系名；空串表示当前工具 TCP，无工具时为法兰 |
+| `timeout_ms` | `int` | `1000` | 单次调用超时（毫秒） |
+
+**返回**：[`Pose3d`](./types.md)（`x` / `y` / `z` / `qx` / `qy` / `qz` / `qw` / `frame_id` / `stamp_ns`）
+
+#### get_wrench
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+读取末端六维力传感器原始采样（未滤波）。
+
+```python
+get_wrench(*, timeout_ms: int = 1000) -> Wrench3d
+```
+
+**返回**：[`Wrench3d`](./types.md)（`force: Vector3d` 单位 N，`torque: Vector3d` 单位 N·m，`frame_id`，`stamp_ns`）
+
+#### get_filtered_wrench
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+读取经过滤波处理的末端六维力采样。
+
+```python
+get_filtered_wrench(*, timeout_ms: int = 1000) -> Wrench3d
+```
+
+**返回**：[`Wrench3d`](./types.md)
+
+#### set_wrench_zero
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+触发一次六维力传感器零偏标定（去皮）。标定时应确保末端无外力接触。
+
+```python
+set_wrench_zero(zero: bool = True, *, timeout_ms: int = 1000) -> bool
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `zero` | `bool` | `True` | 是否执行零偏标定 |
+| `timeout_ms` | `int` | `1000` | 单次调用超时（毫秒） |
+
+**返回**：`bool`（代理层自动解包 `WrenchZero`）
+
+### 使能与抱闸
+
+#### get_enable
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+查询当前关节使能状态。
+
+```python
+get_enable(*, timeout_ms: int = 1000) -> bool
+```
+
+#### set_enable
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+使能或失能机械臂关节，返回实际生效状态。
+
+```python
+set_enable(enabled: bool, *, timeout_ms: int = 3000) -> bool
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `enabled` | `bool` | <ApiBadge kind="required" /> | `True` 使能，`False` 失能 |
+| `timeout_ms` | `int` | `3000` | 单次调用超时（毫秒） |
+
+#### get_brake
+
+<ApiMetaBar kind="command" timeout="10000 ms" />
+
+查询关节抱闸状态（`True` 表示已松闸）。不受控制器 FSM 状态限制。
+
+```python
+get_brake(*, timeout_ms: int = 10000) -> bool
+```
+
+#### set_brake
+
+<ApiMetaBar kind="command" timeout="10000 ms" />
+
+松开或闭合关节抱闸，返回生效状态。
+
+```python
+set_brake(open: bool, *, timeout_ms: int = 10000) -> bool
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `open` | `bool` | <ApiBadge kind="required" /> | `True` 松闸，`False` 抱闸 |
+| `timeout_ms` | `int` | `10000` | 单次调用超时（毫秒） |
+
+:::warning 前置状态机约束
+`set_brake` 不会自动切换控制器状态机。调用前机械臂必须已处于 `HOLD` 状态，否则控制器返回 `fsm_state_unexpected`。松闸前请确认周边无碰撞风险。
+:::
+
+### 运动限值与默认时长
+
+这一组 16 个标量读写命令共享同一套签名模式：所有 `get_*` 不带位置参数、所有 `set_*` 接收单个 `value: float` 并返回写入后**实际生效值**（由控制器裁剪后返回；代理层自动将 `Float64` 解包为 `float`）。默认超时均为 **`1000 ms`**。
+
+```python
+# 统一签名模式（全部 8 对读写命令）
+get_<param>(*, timeout_ms: int = 1000) -> float
+set_<param>(value: float, *, timeout_ms: int = 1000) -> float
+```
+
+| 读命令 (`get_*`) | 写命令 (`set_*`) | 单位 | 说明 |
+|------------------|------------------|------|------|
+| `get_joint_velocity_limit` | `set_joint_velocity_limit` | `rad/s` | 关节角速度上限 |
+| `get_linear_velocity_limit` | `set_linear_velocity_limit` | `m/s` | 末端线速度上限 |
+| `get_angular_velocity_limit` | `set_angular_velocity_limit` | `rad/s` | 末端角速度上限 |
+| `get_joint_acceleration_limit` | `set_joint_acceleration_limit` | `rad/s²` | 关节角加速度上限 |
+| `get_linear_acceleration_limit` | `set_linear_acceleration_limit` | `m/s²` | 末端线加速度上限 |
+| `get_angular_acceleration_limit` | `set_angular_acceleration_limit` | `rad/s²` | 末端角加速度上限 |
+| `get_joint_jerk_limit` | `set_joint_jerk_limit` | `rad/s³` | 关节加加速度（jerk）上限 |
+| `get_default_duration` | `set_default_duration` | `s` | `TimingMode.DEFAULT` 下的缺省运动时长 |
+
+```python
+v_applied = robot.left_arm.set_linear_velocity_limit(0.4)
+t_default = robot.left_arm.get_default_duration()
+```
+
+### 到位判定阈值
+
+#### get_arrival_thresholds
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+读取该槽位当前的到位判定阈值配置。
+
+```python
+get_arrival_thresholds(*, timeout_ms: int = 1000) -> ArrivalThresholds
+```
+
+**返回**：[`ArrivalThresholds`](#arrivalthresholds)
+
+#### set_arrival_thresholds
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+整体替换该槽位的到位判定阈值，返回 `outcome` 与实际生效值。到位判定要求**连续两次采样**都在阈值内。
+
+```python
+set_arrival_thresholds(
+    *,
+    joint_tolerance: float = 0.02,
+    pose_position_tolerance: float = 0.02,
+    pose_orientation_tolerance: float = 0.635,
+    wait_timeout: float = 5.0,
+    timeout_ms: int = 1000,
+) -> ArrivalThresholdsApplied
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `joint_tolerance` | `float` | `0.02` | 关节到位容差（弧度）；须为有限正数 |
+| `pose_position_tolerance` | `float` | `0.02` | 末端位置容差（米）；须为有限正数 |
+| `pose_orientation_tolerance` | `float` | `0.635` | 末端姿态容差，按 `1 - \|dot(q, q_target)\|` 计算，非弧度 |
+| `wait_timeout` | `float` | `5.0` | 在轨迹名义时长之上追加的到位等待上限（秒） |
+| `timeout_ms` | `int` | `1000` | 单次调用超时（毫秒） |
+
+**返回**：[`ArrivalThresholdsApplied`](#arrivalthresholdsapplied)
+
+### 柔顺控制
+
+用于配置六维力柔顺（导纳/阻抗）控制参数，所有命令默认超时 `1000 ms`。
+
+#### get_compliance_mask
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+读取柔顺控制各自由度权重（代理层解包 `Doubles` 为 `list[float]`）。
+
+```python
+get_compliance_mask(*, timeout_ms: int = 1000) -> list[float]
+```
+
+#### set_compliance_mask
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+设置柔顺控制各自由度权重，返回实际生效值。
+
+```python
+set_compliance_mask(values: list[float], *, timeout_ms: int = 1000) -> list[float]
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `values` | `list[float]` | <ApiBadge kind="required" /> | 6 维自由度柔顺权重数组（`[fx, fy, fz, tx, ty, tz]`） |
+| `timeout_ms` | `int` | `1000` | 单次调用超时（毫秒） |
+
+#### get_compliance_wrench
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+读取柔顺控制目标力与力矩。
+
+```python
+get_compliance_wrench(*, timeout_ms: int = 1000) -> Wrench3d
+```
+
+#### set_compliance_wrench
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+设置柔顺控制的目标力与力矩，返回生效值。
+
+```python
+set_compliance_wrench(
+    *,
+    force: Vector3d,
+    torque: Vector3d,
+    frame_id: str = "",
+    stamp_ns: int = 0,
+    timeout_ms: int = 1000,
+) -> Wrench3d
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `force` | `Vector3d` | <ApiBadge kind="required" /> | 目标力矢量（N） |
+| `torque` | `Vector3d` | <ApiBadge kind="required" /> | 目标力矩矢量（N·m） |
+| `frame_id` | `str` | `""` | 参考坐标系名；空串表示槽位缺省基准 |
+| `stamp_ns` | `int` | `0` | 目标时刻（纳秒）；`0` 表示立即生效 |
+| `timeout_ms` | `int` | `1000` | 单次调用超时（毫秒） |
+
+**返回**：[`Wrench3d`](./types.md)
+
+#### get_compliance_linear_limit
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+读取柔顺控制的线位移限幅（米）。
+
+```python
+get_compliance_linear_limit(*, timeout_ms: int = 1000) -> float
+```
+
+#### set_compliance_linear_limit
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+设置柔顺控制线位移限幅（米），返回生效值。
+
+```python
+set_compliance_linear_limit(value: float, *, timeout_ms: int = 1000) -> float
+```
+
+#### get_compliance_angular_limit
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+读取柔顺控制的角位移限幅（弧度）。
+
+```python
+get_compliance_angular_limit(*, timeout_ms: int = 1000) -> float
+```
+
+#### set_compliance_angular_limit
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+设置柔顺控制角位移限幅（弧度），返回生效值。
+
+```python
+set_compliance_angular_limit(value: float, *, timeout_ms: int = 1000) -> float
+```
+
+### 实时伺服
+
+短周期连续控制命令，不进入 `arm` 资源队列，适合外部高频闭环跟踪。
+
+:::warning 伺服安全约定
+伺服命令只下发单次目标，不创建持久任务句柄。停止跟随或发生异常时须显式发零速度或切换模式，不要依赖客户端断连来停臂，见 [并发与安全](../usage/basics/concurrency-and-safety.md)。
+:::
+
+#### servo_pose
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+下发一次位姿伺服目标，返回实际生效位姿。可直接传完整的 `Pose3d`，也可按分量传入 `x` / `y` / `z` / `qx` / `qy` / `qz` / `qw`。
+
+```python
+servo_pose(
+    target: Pose3d | None = None,
+    *,
+    x: float = 0.0,
+    y: float = 0.0,
+    z: float = 0.0,
+    qx: float = 0.0,
+    qy: float = 0.0,
+    qz: float = 0.0,
+    qw: float = 1.0,
+    frame_id: str = "",
+    stamp_ns: int = 0,
+    timeout_ms: int = 3000,
+) -> Pose3d
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `target` | `Pose3d \| None` | `None` | 完整目标位姿；传入时优先于下方标量分量 |
+| `x` / `y` / `z` | `float` | `0.0` | 目标位置分量（米） |
+| `qx` / `qy` / `qz` / `qw` | `float` | `0.0` / `0.0` / `0.0` / `1.0` | 目标姿态四元数分量 |
+| `frame_id` | `str` | `""` | 参考坐标系名；空串表示槽位缺省基准 |
+| `stamp_ns` | `int` | `0` | 目标时刻（纳秒）；`0` 表示最新 |
+| `timeout_ms` | `int` | `3000` | 单次调用超时（毫秒） |
+
+**返回**：[`Pose3d`](./types.md)
+
+#### servo_twist
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+下发一次速度伺服目标，返回实际生效速度。
+
+```python
+servo_twist(
+    *,
+    linear: Vector3d,
+    angular: Vector3d,
+    frame_id: str = "",
+    stamp_ns: int = 0,
+    timeout_ms: int = 1000,
+) -> Twist3d
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `linear` | `Vector3d` | <ApiBadge kind="required" /> | 线速度矢量（m/s） |
+| `angular` | `Vector3d` | <ApiBadge kind="required" /> | 角速度矢量（rad/s） |
+| `frame_id` | `str` | `""` | 参考坐标系名；空串表示槽位缺省基准 |
+| `stamp_ns` | `int` | `0` | 目标时刻（纳秒）；`0` 表示最新 |
+| `timeout_ms` | `int` | `1000` | 单次调用超时（毫秒） |
+
+**返回**：[`Twist3d`](./types.md)
+
+### 长时运动操作
+
+全部 7 个 `move_*` 均为长时 **Operation**：调用立即返回句柄，共享 `arm` 资源并按 `queue` 排队执行。每个句柄支持 `id` / `get()` / `wait()` / `cancel()` / `events()`，并可用作迭代器与 `with` 上下文管理器（反馈为 `Progress`，终态结果为 `Outcome`），详见 [命令与长时操作](../usage/basics/commands-operations.md)。
+
+:::note 通用运动时序参数（全部 7 个 `move_*` 共享）
+以下关键字参数在所有 7 个运动 Operation 中语义完全一致，下文各方法表不再重复：
+
+| 参数 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `mode` | `TimingMode` | `TimingMode.DEFAULT` | 时长求解模式：`DEFAULT` 沿用槽位缺省；`DURATION` 按 `duration` 执行；`VELOCITY` 按速度约束求解时间最优下界 |
+| `duration` | `float` | `0.0` | 总时长（秒）；仅 `mode=DURATION` 时生效且须 `> 0`，其余模式忽略 |
+| `velocity` | `float` | `0.0` | 速度约束；`mode=VELOCITY` 时须 `> 0`（关节运动单位 `rad/s`，位姿运动为线速度 `m/s`） |
+| `acceleration` | `float` | `0.0` | 加速度约束（`mode=VELOCITY` 可选） |
+| `jerk` | `float` | `0.0` | 加加速度约束（`mode=VELOCITY` 可选） |
+| `wait_timeout` | `float` | `0.0` | 轨迹结束后的额外到位等待上限（秒）；`0` 表示沿用槽位缺省 |
+:::
+
+#### move_joint
+
+<ApiMetaBar kind="operation" resource="arm · queue" cancellable />
+
+单点关节空间运动。适配器会自动经 `HOLD` 切入 `MOVEJ`。`target` 也可直接传入 `list[float]`，代理层自动包装为 `JointPositions`。
+
+```python
+move_joint(
+    target: JointPositions,
+    *,
+    tolerance: float = 0.0,
+    duration: float = 0.0,
+    wait_timeout: float = 0.0,
+    mode: TimingMode = TimingMode.DEFAULT,
+    velocity: float = 0.0,
+    acceleration: float = 0.0,
+    jerk: float = 0.0,
+) -> MoveJointOperation
+```
+
+| 特有参数 | 类型 | 必填 / 默认 | 说明 |
+|----------|------|-------------|------|
+| `target` | `JointPositions` | <ApiBadge kind="required" /> | 目标关节角（弧度）；可简写为 `list[float]` |
+| `tolerance` | `float` | `0.0` | 关节到位容差（弧度）；`0` 表示沿用槽位缺省 |
+
+**返回**：`MoveJointOperation`
+
+#### move_joint_path
+
+<ApiMetaBar kind="operation" resource="arm · queue" cancellable />
+
+沿关节路点序列连续运动：至少提供 2 个路点，从当前关节位置衔接到第一个路点。自动切入 `MOVEJ`。
+
+```python
+move_joint_path(
+    waypoints: list[JointPositions],
+    *,
+    tolerance: float = 0.0,
+    duration: float = 0.0,
+    wait_timeout: float = 0.0,
+    mode: TimingMode = TimingMode.DEFAULT,
+    velocity: float = 0.0,
+    acceleration: float = 0.0,
+    jerk: float = 0.0,
+) -> MoveJointPathOperation
+```
+
+| 特有参数 | 类型 | 必填 / 默认 | 说明 |
+|----------|------|-------------|------|
+| `waypoints` | `list[JointPositions]` | <ApiBadge kind="required" /> | 关节路点列表（至少 2 个，单位弧度） |
+| `tolerance` | `float` | `0.0` | 终点到位容差（弧度）；`0` 表示沿用槽位缺省 |
+
+**返回**：`MoveJointPathOperation`
+
+#### move_pose
+
+<ApiMetaBar kind="operation" resource="arm · queue" cancellable />
+
+末端位姿绝对运动。参考系取 `target.frame_id`（空串缺省 `arm_base`）。接受 `OCS2` 或 `COMPLIANCE`，其余状态自动切入 `OCS2`。
+
+```python
+move_pose(
+    target: Pose3d,
+    *,
+    end_frame: str = "",
+    position_tolerance: float = 0.0,
+    orientation_tolerance: float = 0.0,
+    duration: float = 0.0,
+    wait_timeout: float = 0.0,
+    mode: TimingMode = TimingMode.DEFAULT,
+    velocity: float = 0.0,
+    acceleration: float = 0.0,
+    jerk: float = 0.0,
+) -> MovePoseOperation
+```
+
+| 特有参数 | 类型 | 必填 / 默认 | 说明 |
+|----------|------|-------------|------|
+| `target` | `Pose3d` | <ApiBadge kind="required" /> | 绝对目标位姿（含 `frame_id`） |
+| `end_frame` | `str` | `""` | 受控末端坐标系；空串为当前 TCP 或法兰 |
+| `position_tolerance` | `float` | `0.0` | 位置到位容差（米）；`0` 沿用缺省 |
+| `orientation_tolerance` | `float` | `0.0` | 姿态到位容差（`1 - \|dot(q, q_target)\|`）；`0` 沿用缺省 |
+
+**返回**：`MovePoseOperation`
+
+#### move_pose_relative
+
+<ApiMetaBar kind="operation" resource="arm · queue" cancellable />
+
+末端位姿增量运动：`target` 表示相对当前末端位姿的位姿增量。参数与 `move_pose` 相同。
+
+```python
+move_pose_relative(
+    target: Pose3d,
+    *,
+    end_frame: str = "",
+    position_tolerance: float = 0.0,
+    orientation_tolerance: float = 0.0,
+    duration: float = 0.0,
+    wait_timeout: float = 0.0,
+    mode: TimingMode = TimingMode.DEFAULT,
+    velocity: float = 0.0,
+    acceleration: float = 0.0,
+    jerk: float = 0.0,
+) -> MovePoseRelativeOperation
+```
+
+**返回**：`MovePoseRelativeOperation`
+
+#### move_pose_path
+
+<ApiMetaBar kind="operation" resource="arm · queue" cancellable />
+
+沿末端位姿路点序列运动，每个路点可携带各自 `frame_id`。接受 `OCS2` 或 `COMPLIANCE`，其余状态自动切入 `OCS2`。
+
+```python
+move_pose_path(
+    waypoints: list[Pose3d],
+    *,
+    end_frame: str = "",
+    position_tolerance: float = 0.0,
+    orientation_tolerance: float = 0.0,
+    duration: float = 0.0,
+    wait_timeout: float = 0.0,
+    mode: TimingMode = TimingMode.DEFAULT,
+    velocity: float = 0.0,
+    acceleration: float = 0.0,
+    jerk: float = 0.0,
+) -> MovePosePathOperation
+```
+
+| 特有参数 | 类型 | 必填 / 默认 | 说明 |
+|----------|------|-------------|------|
+| `waypoints` | `list[Pose3d]` | <ApiBadge kind="required" /> | 末端位姿路点序列（至少 2 个） |
+| `end_frame` / `position_tolerance` / `orientation_tolerance` | `str` / `float` | `""` / `0.0` / `0.0` | 同 [`move_pose`](#move_pose) |
+
+**返回**：`MovePosePathOperation`
+
+#### move_pose_arc_by_points
+
+<ApiMetaBar kind="operation" resource="arm · queue" cancellable />
+
+三点圆弧运动：以当前末端位姿为起点，经中间点 `via` 运动到终点 `end`。
+
+```python
+move_pose_arc_by_points(
+    target: PoseArcByPoints,
+    *,
+    end_frame: str = "",
+    position_tolerance: float = 0.0,
+    orientation_tolerance: float = 0.0,
+    duration: float = 0.0,
+    wait_timeout: float = 0.0,
+    mode: TimingMode = TimingMode.DEFAULT,
+    velocity: float = 0.0,
+    acceleration: float = 0.0,
+    jerk: float = 0.0,
+) -> MovePoseArcByPointsOperation
+```
+
+| 特有参数 | 类型 | 必填 / 默认 | 说明 |
+|----------|------|-------------|------|
+| `target` | [`PoseArcByPoints`](./types.md) | <ApiBadge kind="required" /> | 含中间点 `via` 与终点 `end` 的圆弧目标 |
+| `end_frame` / `position_tolerance` / `orientation_tolerance` | `str` / `float` | `""` / `0.0` / `0.0` | 同 [`move_pose`](#move_pose) |
+
+**返回**：`MovePoseArcByPointsOperation`
+
+#### move_pose_arc_by_center
+
+<ApiMetaBar kind="operation" resource="arm · queue" cancellable />
+
+圆心圆弧运动：圆心位置由 `target.center.frame_id` 定位。
+
+```python
+move_pose_arc_by_center(
+    target: PoseArcByCenter,
+    *,
+    end_frame: str = "",
+    position_tolerance: float = 0.0,
+    orientation_tolerance: float = 0.0,
+    duration: float = 0.0,
+    wait_timeout: float = 0.0,
+    mode: TimingMode = TimingMode.DEFAULT,
+    velocity: float = 0.0,
+    acceleration: float = 0.0,
+    jerk: float = 0.0,
+) -> MovePoseArcByCenterOperation
+```
+
+| 特有参数 | 类型 | 必填 / 默认 | 说明 |
+|----------|------|-------------|------|
+| `target` | [`PoseArcByCenter`](./types.md) | <ApiBadge kind="required" /> | 含圆心与终点约束的圆弧目标 |
+| `end_frame` / `position_tolerance` / `orientation_tolerance` | `str` / `float` | `""` / `0.0` / `0.0` | 同 [`move_pose`](#move_pose) |
+
+**返回**：`MovePoseArcByCenterOperation`
+
+## 数据通道
+
+打开通道即建立租约并返回类型化 Channel 句柄（支持 `frames()` 迭代、`next()` 取单帧、`renew()` 续租、`close()` 或 `with` 释放）。所有通道默认 `qos_profile="latest"`；通用机制见 [事件与数据通道](../usage/data/events-channels.md)。
+
+| 方法 | 通道类 | 帧 payload 类型 | 说明 |
+|------|--------|-----------------|------|
+| [`joint`](#joint) | `JointChannel` | [`JointState`](./types.md) | 实时关节位置、速度、力矩流 |
+| [`pose`](#pose) | `PoseChannel` | [`Pose3d`](./types.md) | 实时末端位姿流 |
+| [`wrench`](#wrench) | `WrenchChannel` | [`Wrench3d`](./types.md) | 原始六维力流（未滤波） |
+| [`filtered_wrench`](#filtered_wrench) | `FilteredWrenchChannel` | [`Wrench3d`](./types.md) | 滤波后六维力流 |
+
+#### joint
+
+<ApiMetaBar kind="channel" />
+
+```python
+joint(qos_profile: str = "latest") -> JointChannel
+```
+
+#### pose
+
+<ApiMetaBar kind="channel" />
+
+```python
+pose(qos_profile: str = "latest") -> PoseChannel
+```
+
+#### wrench
+
+<ApiMetaBar kind="channel" />
+
+```python
+wrench(qos_profile: str = "latest") -> WrenchChannel
+```
+
+#### filtered_wrench
+
+<ApiMetaBar kind="channel" />
+
+```python
+filtered_wrench(qos_profile: str = "latest") -> FilteredWrenchChannel
+```
+
+```python
+with robot.left_arm.joint(qos_profile="latest") as ch:
+    for frame in ch.frames(poll_timeout_ms=100, timeout_ms=2000):
+        print(frame.sequence, frame.payload.positions)
+```
+
+## 事件
+
+通过 `robot.left_arm.events` / `robot.right_arm.events` 订阅。本模块暴露两个公共平台事件，无额外专属事件。
+
+:::warning 回调线程约束
+事件回调在 SDK I/O 线程执行，必须保持轻量、**禁止调用任何阻塞 API**。
+:::
+
+| 入口 | 事件类型 | payload | 说明 |
+|------|----------|---------|------|
+| `events.fault_changed` | `FaultChangedEvent` | `event.faults`：`Faults` | 单臂故障集合变化 |
+| `events.lifecycle_changed` | `LifecycleChangedEvent` | `event.lifecycle`：`CapabilityLifecycleSnapshot` | 生命周期或健康度变化 |
+| `events.subscribe(cb)` | 通配订阅 | 原始 `Event` | 订阅该臂全部事件 |
+
+## 数据类型与枚举
+
+### ArrivalThresholds
+
+单臂到位判定阈值配置。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `joint_tolerance` | `float` | `0.02` | 关节到位容差（弧度）；须为有限正数 |
+| `pose_position_tolerance` | `float` | `0.02` | 末端位置容差（米）；须为有限正数 |
+| `pose_orientation_tolerance` | `float` | `0.635` | 末端姿态容差，取 `1 - \|dot(q, q_target)\|`，非弧度 |
+| `wait_timeout` | `float` | `5.0` | 在运动时长之上追加的到位等待上限（秒） |
+
+### ArrivalThresholdsApplied
+
+`set_arrival_thresholds()` 的返回体。
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `outcome` | `Outcome \| None` | 本次设置的结果 |
+| `applied` | [`ArrivalThresholds`](#arrivalthresholds) `\| None` | 实际生效的阈值配置 |
+
+<ApiDetails summary="本模块引用的公共类型（详见「通用类型与枚举」）">
+
+- 运动与传感：`JointState`、`JointPositions`、`Pose3d`、`Twist3d`、`Wrench3d`、`Vector3d`、`PoseArcByPoints`、`PoseArcByCenter`
+- 时序与任务：`TimingMode`（`DEFAULT` / `DURATION` / `VELOCITY`）、`Progress`、`Outcome`
+
+字段完整定义见 [通用类型与枚举](./types.md)。
+
+</ApiDetails>
+
+## 状态、故障与资源并发
+
+### 状态说明
+
+本模块**没有 `status()` 状态袋**。查询实时运动学数据请使用 `get_joint()` / `get_pose()` 或订阅数据通道；查询槽位可用性与生命周期使用 `health()` / `lifecycle()`。
+
+### 资源锁与并发
+
+| 资源 | 策略 | 占用成员 | 不占资源 |
+|------|------|----------|----------|
+| `arm` | `queue` | 全部 7 个 `move_*` Operation | 所有查询、限值/柔顺配置、使能/抱闸、伺服 Command |
+
+左右臂各自独立持有自己的 `arm` 资源，可同时下发左臂与右臂运动实现并发；同一条臂上的多个运动 Operation 严格按提交顺序排队执行，均支持 `cancel()` 取消。
+
+### 常见错误与故障处理
+
+- **状态机不符（`fsm_state_unexpected`）**：调用 `set_brake()` 时控制器未处于 `HOLD`。
+- **参数越界或无效**：`mode=DURATION` 时 `duration <= 0`、`mode=VELOCITY` 时 `velocity <= 0`、`move_*_path` 路点少于 2 个，均会报错。
+- **故障袋查询**：`robot.left_arm.faults()` 返回 `Faults`（`revision` + `records: list[FaultState]`），可用 `Catalogs.format_fault(record)` 翻译为可读文本，见 [文本目录 Catalogs](./catalogs.md) 与 [诊断码参考](./error-codes.md)。
+
+<ApiDetails summary="公共 Proxy 成员（所有能力槽位通用）">
+
+`ArmProxy` 同时暴露标准能力 Proxy 骨架，详见 [参考总览 · 统一的 Proxy 骨架](./index.md#统一的-proxy-骨架)：
+
+- **健康与生命周期**：`health() -> SlotHealth`、`lifecycle() -> CapabilityLifecycleSnapshot`、`faults() -> Faults`、`self_check(...)`、`ping(...)`
+- **标识与配置**：`slot_id`、`handle`、`has_adapter`、`as_adapter(type)`、`get_config()`、`set_config(cfg)`、`edit_config()`
+
+</ApiDetails>
+
+## 相关
+
+- [机械臂使用示例](../examples/arm.md)
+- [双臂 Arms](./arms.md) · [运动 Motion](./motion.md)
+- [坐标系 API](./frames.md) · [通用类型与枚举](./types.md)
+- [C++ 机械臂参考](../../cpp/reference/arm.md)
