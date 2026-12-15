@@ -1,0 +1,369 @@
+---
+title: IO (GPIO lines and chips)
+status: draft
+description: "C++ GPIO reference: both overloads of each IoProxy Command, chip-plus-offset addressing, and LineApplied / Chips / PinDirection. No resource lock and no status bag. UNKNOWN is not a legal direction."
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# IO (GPIO lines and chips)
+
+<ApiHeader
+  id="io"
+  slots={['robot.io()']}
+  domain="io"
+  version="1.1.0"
+  resource="none"
+  importPath="#include <fabot/capabilities/io/io_proxy.hpp>"
+  summary="fabot::io::IoProxy acquires and releases GPIO lines and reads or writes digital levels. Every Command has a convenience overload and a request-struct overload."
+  traits={[
+    { label: '5 Commands · 2 overloads', kind: 'command' },
+    { label: 'No Operations', kind: 'neutral' },
+    { label: 'No Channels', kind: 'neutral' },
+    { label: 'No status bag', kind: 'neutral' },
+  ]}
+/>
+
+## Core Concepts & Working Model
+
+A line is addressed by a **chip** and an **offset on that chip**. Acquire it before reading or writing, and release it when finished:
+
+```mermaid
+flowchart LR
+    List["chips lists chips and lines"] --> Pick["choose chip and line"]
+    Pick --> Acq["acquire sets direction"]
+    Acq --> Rw["set_level / get_level"]
+    Rw --> Rel["release"]
+```
+
+- **Addressing.** `chip` matches a kernel label first (for example `tegra264-gpio`). When the label is empty, it matches the kernel device name `gpiochipN`. `line` is the offset on that chip, starting at `0`. Call [`chips`](#chips) when the wiring is unknown.
+- **Acquire is idempotent.** Calling [`acquire`](#acquire) again for the same chip, line, and direction succeeds and **does not rewrite the level already driven**. A different direction is rejected; [`release`](#release) first. `OUTPUT` uses `value` as the initial level. `INPUT` ignores `value`.
+- **`UNKNOWN` is not a legal direction.** `PinDirection::UNKNOWN` (integer `0`) cannot be passed to [`acquire`](#acquire).
+- **Read and write preconditions.** [`set_level`](#set_level) requires a line already acquired as `OUTPUT`. [`get_level`](#get_level) works for both directions and returns the level actually read.
+- **A failed release keeps the claim.** Retry [`release`](#release). When the capability process exits, including a forced kill, the kernel releases the line with the file descriptor. On an orderly exit, held outputs are driven low and then released.
+- **No resource lock.** Every command lists an empty resource set. A claimed line is exclusive to its holder.
+- **Two overloads.** Each Command has a convenience overload and a request-struct overload. `outcome` is a `std::unique_ptr`; check it before dereferencing. Nested `Chip` and `ChipLine` pointers need the same check. If self-check leaves the slot `Inactive`, the other commands are rejected and [`chips`](#chips) can still answer. This module has no configuration domain.
+
+## Quick Start
+
+```cpp
+#include <iostream>
+#include <fabot/robot.hpp>
+
+int main() {
+    auto conn = fabot::Robot::connect("127.0.0.1", 7557).get();
+    if (!conn) return 1;
+    auto robot = std::move(conn.value());
+    robot.wait_ready({"io"});
+
+    auto applied = robot.io().acquire(
+        "tegra264-gpio", 17, fabot::io::PinDirection::OUTPUT, false);
+    if (applied.outcome && !applied.outcome->success) {
+        std::cerr << applied.outcome->status_message << '\n';
+        return 1;
+    }
+
+    auto written = robot.io().set_level("tegra264-gpio", 17, true);
+    if (written.outcome && !written.outcome->success) {
+        std::cerr << written.outcome->status_message << '\n';
+        return 1;
+    }
+
+    auto level = robot.io().get_level("tegra264-gpio", 17);
+    if (level.outcome && !level.outcome->success) {
+        std::cerr << level.outcome->status_message << '\n';
+        return 1;
+    }
+    std::cout << std::boolalpha << level.value << '\n';
+
+    auto released = robot.io().release("tegra264-gpio", 17);
+    if (released.outcome && !released.outcome->success) {
+        std::cerr << released.outcome->status_message << '\n';
+        return 1;
+    }
+    return 0;
+}
+```
+
+## API Quick Index
+
+| Entry | Kind | Default timeout | Resource | Summary |
+|-------|------|-----------------|----------|---------|
+| [`chips`](#chips) | <ApiBadge kind="command" /> | `1000 ms` | — | List gpiochips, line names, and consumers |
+| [`acquire`](#acquire) | <ApiBadge kind="command" /> | `1000 ms` | — | Claim a line and set its direction; outputs also take an initial level |
+| [`set_level`](#set_level) | <ApiBadge kind="command" /> | `1000 ms` | — | Write a digital output; the line must be acquired as `OUTPUT` |
+| [`get_level`](#get_level) | <ApiBadge kind="command" /> | `1000 ms` | — | Read the current level of a claimed line |
+| [`release`](#release) | <ApiBadge kind="command" /> | `1000 ms` | — | Release a claimed line |
+| [`fault_changed`](#events) | <ApiBadge kind="event" /> | — | — | Fault set changed (`Result<FaultChangedEvent>`) |
+| [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | — | Lifecycle changed (`Result<LifecycleChangedEvent>`) |
+
+## Methods
+
+> Namespace: `fabot::io`. Proxy class: `IoProxy`, obtained from `robot.io()`. Every timeout uses `std::chrono::milliseconds`.
+
+### chips
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+List visible gpiochips. If the scan fails, the command still returns and `outcome->success` is `false`.
+
+```cpp
+[[nodiscard]] ::fabot::io::Chips chips(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::io::Chips chips(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+**Returns**: [`Chips`](#chips-result)
+
+`chips` is not gated by the capability self-check. It remains available when the other commands are rejected.
+
+### acquire
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+Claim a line and set its direction. Repeating the call for the same line and the same direction succeeds and does not rewrite the driven level.
+
+```cpp
+// Convenience overload
+[[nodiscard]] ::fabot::io::LineApplied acquire(
+    const std::string& chip,
+    std::uint32_t line,
+    ::fabot::io::PinDirection direction,
+    bool value,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+// Request-struct overload
+[[nodiscard]] ::fabot::io::LineApplied acquire(
+    const ::fabot::io::LineClaim& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+**Parameters**
+
+| Name | Type | Required / Default | Description |
+|------|------|--------------------|-------------|
+| `chip` | `const std::string&` | <ApiBadge kind="required" /> | Chip label, or `gpiochipN` when the label is empty |
+| `line` | `std::uint32_t` | <ApiBadge kind="required" /> | Offset on that chip, starting at `0` |
+| `direction` | `PinDirection` | <ApiBadge kind="required" /> | Direction. `UNKNOWN` (`0`) is rejected |
+| `value` | `bool` | <ApiBadge kind="required" /> | Initial output level; ignored for `INPUT` |
+| `request` | `const LineClaim&` | <ApiBadge kind="required" /> | Request struct |
+| `timeout` | `std::chrono::milliseconds` | `1000ms` | Per-call timeout |
+
+**Returns**: [`LineApplied`](#lineapplied)
+
+A successful acquire clears the previous claim, occupancy, and permission faults.
+
+### set_level
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+Write a digital output level. The line must already be acquired as `OUTPUT`.
+
+```cpp
+[[nodiscard]] ::fabot::io::LineLevelApplied set_level(
+    const std::string& chip,
+    std::uint32_t line,
+    bool value,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::io::LineLevelApplied set_level(
+    const ::fabot::io::LineLevel& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+**Parameters**
+
+| Name | Type | Required / Default | Description |
+|------|------|--------------------|-------------|
+| `chip` | `const std::string&` | <ApiBadge kind="required" /> | Chip label, or the kernel device name when the label is empty |
+| `line` | `std::uint32_t` | <ApiBadge kind="required" /> | Offset on that chip, starting at `0` |
+| `value` | `bool` | <ApiBadge kind="required" /> | Level to drive |
+| `request` | `const LineLevel&` | <ApiBadge kind="required" /> | Request struct |
+| `timeout` | `std::chrono::milliseconds` | `1000ms` | Per-call timeout |
+
+**Returns**: [`LineLevelApplied`](#linelevelapplied)
+
+### get_level
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+Read the current level of a claimed line. Both input and output lines are accepted.
+
+```cpp
+[[nodiscard]] ::fabot::io::LineLevelApplied get_level(
+    const std::string& chip,
+    std::uint32_t line,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::io::LineLevelApplied get_level(
+    const ::fabot::io::Line& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+**Parameters**
+
+| Name | Type | Required / Default | Description |
+|------|------|--------------------|-------------|
+| `chip` | `const std::string&` | <ApiBadge kind="required" /> | Chip label, or the kernel device name when the label is empty |
+| `line` | `std::uint32_t` | <ApiBadge kind="required" /> | Offset on that chip, starting at `0` |
+| `request` | `const Line&` | <ApiBadge kind="required" /> | Request struct with `chip` and `line` |
+| `timeout` | `std::chrono::milliseconds` | `1000ms` | Per-call timeout |
+
+**Returns**: [`LineLevelApplied`](#linelevelapplied)
+
+### release
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+Release a claimed line. An unclaimed line is rejected. On failure the line stays claimed; retry the call.
+
+```cpp
+[[nodiscard]] ::fabot::io::LineApplied release(
+    const std::string& chip,
+    std::uint32_t line,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::io::LineApplied release(
+    const ::fabot::io::Line& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+**Parameters**
+
+| Name | Type | Required / Default | Description |
+|------|------|--------------------|-------------|
+| `chip` | `const std::string&` | <ApiBadge kind="required" /> | Chip label, or the kernel device name when the label is empty |
+| `line` | `std::uint32_t` | <ApiBadge kind="required" /> | Offset on that chip, starting at `0` |
+| `request` | `const Line&` | <ApiBadge kind="required" /> | Request struct with `chip` and `line` |
+| `timeout` | `std::chrono::milliseconds` | `1000ms` | Per-call timeout |
+
+**Returns**: [`LineApplied`](#lineapplied)
+
+## Channels
+
+This module **has no data channels**.
+
+## Events
+
+`robot.io().events()` returns `fabot::io::IoEvents` by value. `subscribe` returns `fabot::client::SubscriptionToken`; destroying or releasing the token unsubscribes.
+
+:::warning Callback thread
+Callbacks run on the SDK I/O thread. Keep them short and **do not call synchronous proxy methods** from a callback. Each callback argument is a `fabot::client::Result<T>`; check it before reading the value.
+:::
+
+| Entry | Callback argument | Summary |
+|-------|-------------------|---------|
+| `robot.io().events().fault_changed().subscribe(cb)` | `Result<fabot::io::FaultChangedEvent>` | IO fault set changed |
+| `robot.io().events().lifecycle_changed().subscribe(cb)` | `Result<fabot::client::LifecycleChangedEvent>` | Lifecycle or health changed |
+| `robot.io().events().subscribe(cb)` | `Result<fabot::client::Event>` | Wildcard subscription for this slot |
+
+## Types & Enums
+
+Declared in `<fabot/generated/io_generated.h>` under namespace `fabot::io`. Nested pointers may be null; check them before dereferencing.
+
+### LineApplied
+
+Return value of [`acquire`](#acquire) and [`release`](#release) (`LineAppliedT` alias). `chip` and `line` echo the request.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `outcome` | `std::unique_ptr<fabot::types::Outcome>` | empty | Result of this call |
+| `chip` | `std::string` | `""` | Echoed chip |
+| `line` | `std::uint32_t` | `0` | Echoed line offset |
+
+### LineLevelApplied
+
+Return value of [`set_level`](#set_level) and [`get_level`](#get_level) (`LineLevelAppliedT` alias).
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `outcome` | `std::unique_ptr<fabot::types::Outcome>` | empty | Result of this call |
+| `chip` | `std::string` | `""` | Echoed chip |
+| `line` | `std::uint32_t` | `0` | Echoed line offset |
+| `value` | `bool` | `false` | Actual level |
+
+### Chips Result
+
+Return value of [`chips`](#chips). The type name is `Chips` (`ChipsT` alias).
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `outcome` | `std::unique_ptr<fabot::types::Outcome>` | empty | `success` is `false` when the scan fails |
+| `chips` | `std::vector<std::unique_ptr<Chip>>` | empty | Chip list |
+
+### Chip
+
+One gpiochip (`ChipT` alias). `label` may be empty. When it is empty, the other methods address the chip by `name` (`gpiochipN`).
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `name` | `std::string` | `""` | Kernel device name |
+| `label` | `std::string` | `""` | Stable label; may be empty |
+| `lines` | `std::vector<std::unique_ptr<ChipLine>>` | empty | Lines on this chip |
+
+### ChipLine
+
+One line (`ChipLineT` alias). `name` and `consumer` come from the kernel and may be empty.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `line` | `std::uint32_t` | `0` | Offset on the chip, starting at `0` |
+| `name` | `std::string` | `""` | Kernel line name |
+| `consumer` | `std::string` | `""` | Current holder; empty means unclaimed |
+
+### PinDirection
+
+Direction passed to [`acquire`](#acquire) (`enum class PinDirection : uint8_t`).
+
+| Name | Value | Description |
+|------|-------|-------------|
+| `PinDirection::UNKNOWN` | `0` | Not a legal command value |
+| `PinDirection::INPUT` | `1` | Input; `value` is ignored |
+| `PinDirection::OUTPUT` | `2` | Output; `value` is the initial level |
+
+<ApiDetails summary="Request structs (LineClaim / Line / LineLevel)">
+
+- `LineClaim` (`acquire`): `std::string chip`, `uint32_t line = 0`, `PinDirection direction = UNKNOWN`, `bool value = false`
+- `Line` (`release` / `get_level`): `std::string chip`, `uint32_t line = 0`
+- `LineLevel` (`set_level`): `std::string chip`, `uint32_t line = 0`, `bool value = false`
+
+`value` on the convenience overload has no default and must be passed. The `false` above is only the struct-field default.
+
+</ApiDetails>
+
+## Status, Faults & Concurrency
+
+### Resource Locking
+
+| Resource | Policy | Commands acquiring it | Lock-free |
+|----------|--------|-----------------------|-----------|
+| (none declared) | — | — | `chips`, `acquire`, `release`, `set_level`, `get_level` |
+
+No exclusive resource is declared, so commands do not queue. A claimed line is exclusive to its holder until release.
+
+### Errors & Faults
+
+- **Synchronous error model**: transport and timeout failures throw. Illegal arguments (empty `chip`, `line` past the end of the chip, `PinDirection::UNKNOWN`) are rejected with an error such as `InvalidArgument`. An unknown chip, a label clash, a direction mismatch, an unclaimed line, `set_level` on an input, and device or read/write failures also surface as exceptions. Hardware failures are latched as slot faults. See [Commands and Operations](../usage/basics/commands-operations.md).
+- **Failed `chips()` scan**: the command still returns; check `outcome->success`.
+- **Slot faults**: `robot.io().get_faults()` returns `fabot::io::Faults`. This module has no status bag. Use `consumer` from [`chips`](#chips) to see whether a line is held.
+
+<ApiDetails summary="Shared Proxy members (common to every capability slot)">
+
+`IoProxy` exposes the common capability Proxy skeleton. See [C++ API Reference Overview · The Shared Proxy Skeleton](./index.md#the-shared-proxy-skeleton):
+
+- **Health and lifecycle**: `health()`, `get_lifecycle()`, `get_slot_status()`, `get_faults()`, `self_check()`, `ping()`
+- **Handle and configuration**: `handle()`, `events()`, `get_config()`, `set_config()`
+
+</ApiDetails>
+
+## See Also
+
+- [C++ IO Example](../examples/io.md)
+- [C++ API Reference Overview](./index.md)
+- [Differences from Python](../usage/testing/migration.md)
+- [Python IO Reference](../../python/reference/io.md)

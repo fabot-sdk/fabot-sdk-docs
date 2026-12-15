@@ -1,0 +1,354 @@
+---
+title: Light
+status: draft
+description: "C++ light-strip reference: both overloads of each of the five LightProxy Commands, the four-field appearance model, and LightStatus / LightMode. No resource lock and no field-bearing status bag. The Python get_state alias is not generated on this proxy."
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# Light
+
+<ApiHeader
+  id="light"
+  slots={['robot.light()']}
+  domain="light"
+  version="1.1.0"
+  resource="none"
+  importPath="#include <fabot/capabilities/light/light_proxy.hpp>"
+  summary="fabot::light::LightProxy controls strip mode, color, brightness, and animation period. Every Command has a convenience overload and a request-struct overload."
+  traits={[
+    { label: '5 Commands · 2 overloads', kind: 'command' },
+    { label: 'No Operations', kind: 'neutral' },
+    { label: 'No Channels', kind: 'neutral' },
+    { label: 'No status bag', kind: 'neutral' },
+  ]}
+/>
+
+## Core Concepts & Working Model
+
+Strip appearance is four independent fields. Writing one of them leaves the others unchanged:
+
+```mermaid
+flowchart LR
+    subgraph Strip [Strip appearance]
+        Mode["mode LightMode"]
+        Color["color Rgb8"]
+        Bright["brightness 0 to 255"]
+        Period["period_ms"]
+    end
+    SetMode["set_mode"] --> Mode
+    SetMode --> Color
+    SetMode --> Period
+    SetColor["set_color"] --> Color
+    SetBright["set_brightness"] --> Bright
+    SetPeriod["set_period"] --> Period
+    Mode --> Snap["LightStatus snapshot"]
+    Color --> Snap
+    Bright --> Snap
+    Period --> Snap
+```
+
+- **The latest write wins.** [`set_mode`](#set_mode) writes mode, color, and period together and **does not change brightness**. [`set_color`](#set_color), [`set_brightness`](#set_brightness), and [`set_period`](#set_period) each change only their own field.
+- **Some modes ignore color.** `LightMode::OFF` and `LightMode::RAINBOW` do not use the color. The convenience overload still requires `color`; those two modes discard it.
+- **`UNKNOWN` is not a legal command value.** `LightMode::UNKNOWN` (integer `0`) means the mode has not been observed yet. Passing it, or a mode this robot does not implement, to [`set_mode`](#set_mode) is rejected.
+- **Period is invisible for solid and off.** [`set_period`](#set_period) is accepted under `OFF` / `SOLID`, and the strip does not change.
+- **No resource lock.** Every command lists an empty resource set, so calls neither queue nor exclude one another.
+- **Two overloads and errors.** Each Command has a convenience overload and a request-struct overload. Transport and timeout failures throw. `LightMode::UNKNOWN` is rejected as an illegal argument. `outcome` and `status` are `std::unique_ptr`; check them before dereferencing.
+
+## Quick Start
+
+```cpp
+#include <chrono>
+#include <iostream>
+#include <fabot/robot.hpp>
+
+using namespace std::chrono_literals;
+
+int main() {
+    auto conn = fabot::Robot::connect("127.0.0.1", 7557).get();
+    if (!conn) return 1;
+    auto robot = std::move(conn.value());
+    robot.wait_ready({"light"});
+
+    fabot::types::Rgb8 color;
+    color.r = 255;
+    color.g = 0;
+    color.b = 0;
+    auto applied = robot.light().set_mode(
+        fabot::light::LightMode::BREATHE, color, 2000);
+    if (applied.outcome && !applied.outcome->success) {
+        std::cerr << applied.outcome->status_message << '\n';
+        return 1;
+    }
+    if (!applied.status) {
+        std::cerr << "light snapshot missing\n";
+        return 1;
+    }
+    std::cout << static_cast<int>(applied.status->mode)
+              << " period=" << applied.status->period_ms
+              << " brightness=" << static_cast<int>(applied.status->brightness) << '\n';
+
+    (void)robot.light().set_brightness(128);
+    return 0;
+}
+```
+
+## API Quick Index
+
+| Entry | Kind | Default timeout | Resource | Summary |
+|-------|------|-----------------|----------|---------|
+| [`set_mode`](#set_mode) | <ApiBadge kind="command" /> | `1000 ms` | — | Switch mode and set color plus period; brightness stays |
+| [`set_color`](#set_color) | <ApiBadge kind="command" /> | `1000 ms` | — | Change color only |
+| [`set_brightness`](#set_brightness) | <ApiBadge kind="command" /> | `1000 ms` | — | Change brightness only (`0`–`255`) |
+| [`set_period`](#set_period) | <ApiBadge kind="command" /> | `1000 ms` | — | Change the animation period; no visible effect for `OFF` / `SOLID` |
+| [`get_status`](#get_status) | <ApiBadge kind="command" /> | `1000 ms` | — | Read the strip snapshot |
+| [`fault_changed`](#events) | <ApiBadge kind="event" /> | — | — | Fault set changed (`Result<FaultChangedEvent>`) |
+| [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | — | Lifecycle changed (`Result<LifecycleChangedEvent>`) |
+
+## Methods
+
+> Namespace: `fabot::light`. Proxy class: `LightProxy`, obtained from `robot.light()`. Every timeout uses `std::chrono::milliseconds`. The Python alias `get_state` is not generated on this proxy; call `get_status`.
+
+### set_mode
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+Switch the lighting mode and write color and period in the same call. Brightness is left unchanged.
+
+```cpp
+// Convenience overload
+[[nodiscard]] ::fabot::light::LightStatusApplied set_mode(
+    ::fabot::light::LightMode mode,
+    const ::fabot::types::Rgb8& color,
+    std::uint32_t period_ms = 0,
+    std::int32_t target_light = 0,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+// Request-struct overload
+[[nodiscard]] ::fabot::light::LightStatusApplied set_mode(
+    const ::fabot::light::LightModeChange& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+**Parameters**
+
+| Name | Type | Required / Default | Description |
+|------|------|--------------------|-------------|
+| `mode` | `LightMode` | <ApiBadge kind="required" /> | Target mode. `UNKNOWN` (`0`) is rejected |
+| `color` | `const Rgb8&` | <ApiBadge kind="required" /> | Color. Ignored by `OFF` and `RAINBOW` |
+| `period_ms` | `std::uint32_t` | `0` | Animation period in milliseconds |
+| `target_light` | `std::int32_t` | `0` | Strip index; `0` selects the default strip |
+| `request` | `const LightModeChange&` | <ApiBadge kind="required" /> | Request struct; fields are in the disclosure below |
+| `timeout` | `std::chrono::milliseconds` | `1000ms` | Per-call timeout |
+
+**Returns**: [`LightStatusApplied`](#lightstatusapplied)
+
+### set_color
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+Change color only. Mode, brightness, and period stay as they are.
+
+```cpp
+// Convenience overload
+[[nodiscard]] ::fabot::light::LightStatusApplied set_color(
+    std::uint8_t r,
+    std::uint8_t g,
+    std::uint8_t b,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+// Request-struct overload
+[[nodiscard]] ::fabot::light::LightStatusApplied set_color(
+    const ::fabot::types::Rgb8& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+**Parameters**
+
+| Name | Type | Required / Default | Description |
+|------|------|--------------------|-------------|
+| `r` | `std::uint8_t` | <ApiBadge kind="required" /> | Red component, `0`–`255` |
+| `g` | `std::uint8_t` | <ApiBadge kind="required" /> | Green component, `0`–`255` |
+| `b` | `std::uint8_t` | <ApiBadge kind="required" /> | Blue component, `0`–`255` |
+| `request` | `const Rgb8&` | <ApiBadge kind="required" /> | Request struct with `r`, `g`, and `b` |
+| `timeout` | `std::chrono::milliseconds` | `1000ms` | Per-call timeout |
+
+**Returns**: [`LightStatusApplied`](#lightstatusapplied)
+
+### set_brightness
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+Change brightness only. Mode is unchanged.
+
+```cpp
+// Convenience overload
+[[nodiscard]] ::fabot::light::LightStatusApplied set_brightness(
+    std::uint8_t brightness,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+// Request-struct overload
+[[nodiscard]] ::fabot::light::LightStatusApplied set_brightness(
+    const ::fabot::light::Brightness& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+**Parameters**
+
+| Name | Type | Required / Default | Description |
+|------|------|--------------------|-------------|
+| `brightness` | `std::uint8_t` | <ApiBadge kind="required" /> | Brightness, `0`–`255` |
+| `request` | `const Brightness&` | <ApiBadge kind="required" /> | Request struct with `brightness` |
+| `timeout` | `std::chrono::milliseconds` | `1000ms` | Per-call timeout |
+
+**Returns**: [`LightStatusApplied`](#lightstatusapplied)
+
+### set_period
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+Change the animation period only. Mode is unchanged. Accepted for `OFF` and `SOLID`, with no visible effect.
+
+```cpp
+// Convenience overload
+[[nodiscard]] ::fabot::light::LightStatusApplied set_period(
+    std::uint32_t period_ms,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+// Request-struct overload
+[[nodiscard]] ::fabot::light::LightStatusApplied set_period(
+    const ::fabot::light::Period& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+**Parameters**
+
+| Name | Type | Required / Default | Description |
+|------|------|--------------------|-------------|
+| `period_ms` | `std::uint32_t` | <ApiBadge kind="required" /> | Animation period in milliseconds |
+| `request` | `const Period&` | <ApiBadge kind="required" /> | Request struct with `period_ms` |
+| `timeout` | `std::chrono::milliseconds` | `1000ms` | Per-call timeout |
+
+**Returns**: [`LightStatusApplied`](#lightstatusapplied)
+
+### get_status
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+Read the full strip snapshot. This call does not take a resource lock.
+
+```cpp
+[[nodiscard]] ::fabot::light::LightStatusApplied get_status(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::light::LightStatusApplied get_status(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+**Returns**: [`LightStatusApplied`](#lightstatusapplied)
+
+:::note Alias difference from Python
+Python `get_state` is an alias of `get_status`. C++ `LightProxy` has no `get_state`; call `get_status`.
+:::
+
+## Channels
+
+This module **has no data channels**.
+
+## Events
+
+`robot.light().events()` returns `fabot::light::LightEvents` by value. `subscribe` returns `fabot::client::SubscriptionToken`; destroying or releasing the token unsubscribes.
+
+:::warning Callback thread
+Callbacks run on the SDK I/O thread. Keep them short and **do not call synchronous proxy methods** from a callback. Each callback argument is a `fabot::client::Result<T>`; check it before reading the value.
+:::
+
+| Entry | Callback argument | Summary |
+|-------|-------------------|---------|
+| `robot.light().events().fault_changed().subscribe(cb)` | `Result<fabot::light::FaultChangedEvent>` | Light fault set changed |
+| `robot.light().events().lifecycle_changed().subscribe(cb)` | `Result<fabot::client::LifecycleChangedEvent>` | Lifecycle or health changed |
+| `robot.light().events().subscribe(cb)` | `Result<fabot::client::Event>` | Wildcard subscription for this slot |
+
+## Types & Enums
+
+Declared in `<fabot/generated/light_generated.h>` under namespace `fabot::light`. Nested pointers may be null; check them before dereferencing.
+
+### LightStatusApplied
+
+Uniform command result (`LightStatusAppliedT` alias).
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `outcome` | `std::unique_ptr<fabot::types::Outcome>` | Call outcome (`success` / `status_message`) |
+| `status` | `std::unique_ptr<LightStatus>` | Strip snapshot after the call |
+
+### LightStatus
+
+Read-only strip snapshot (`LightStatusT` alias).
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `mode` | [`LightMode`](#lightmode) | `LightMode::UNKNOWN` | Current mode |
+| `color` | `std::unique_ptr<fabot::types::Rgb8T>` | empty | Current color |
+| `brightness` | `std::uint8_t` | `0` | Current brightness, `0`–`255` |
+| `period_ms` | `std::uint32_t` | `0` | Current animation period in milliseconds |
+| `led_count` | `std::uint32_t` | `0` | Number of LEDs |
+
+### LightMode
+
+Mutually exclusive lighting mode (`enum class LightMode : uint8_t`).
+
+| Name | Value | Description |
+|------|-------|-------------|
+| `LightMode::UNKNOWN` | `0` | Mode not yet observed; not a legal command value |
+| `LightMode::OFF` | `1` | Strip off; color is ignored |
+| `LightMode::SOLID` | `2` | Steady on; period has no visible effect |
+| `LightMode::BLINK` | `3` | Blink |
+| `LightMode::BREATHE` | `4` | Breathe |
+| `LightMode::RAINBOW` | `5` | Rainbow; color is ignored |
+| `LightMode::CHASE` | `6` | Chase |
+
+<ApiDetails summary="Request structs (LightModeChange / Brightness / Period / Rgb8)">
+
+Request-struct overloads take one of the following:
+
+- `LightModeChange`: `LightMode mode = LightMode::UNKNOWN`, `std::unique_ptr<Rgb8T> color`, `uint32_t period_ms = 0`, `int32_t target_light = 0`
+- `Brightness`: `uint8_t brightness = 0`
+- `Period`: `uint32_t period_ms = 0`
+- `fabot::types::Rgb8`: `uint8_t r = 0`, `uint8_t g = 0`, `uint8_t b = 0`
+
+</ApiDetails>
+
+## Status, Faults & Concurrency
+
+### Resource Locking
+
+| Resource | Policy | Commands acquiring it | Lock-free |
+|----------|--------|-----------------------|-----------|
+| (none declared) | — | — | `set_mode`, `set_color`, `set_brightness`, `set_period`, `get_status` |
+
+None of the five commands takes an exclusive resource. Calls do not queue or exclude one another.
+
+### Errors & Faults
+
+- **Synchronous error model**: transport and timeout failures throw. `LightMode::UNKNOWN`, and modes this robot does not implement, are rejected and the strip is left unchanged. Domain results appear in `applied.outcome->success`. See [Commands and Operations](../usage/basics/commands-operations.md) and [Differences from Python](../usage/testing/migration.md).
+- **Slot faults**: `robot.light().get_faults()` returns `fabot::light::Faults`. This module has no field-bearing status bag; appearance comes from [`get_status`](#get_status).
+
+<ApiDetails summary="Shared Proxy members (common to every capability slot)">
+
+`LightProxy` exposes the common capability Proxy skeleton. See [C++ API Reference Overview · The Shared Proxy Skeleton](./index.md#the-shared-proxy-skeleton):
+
+- **Health and lifecycle**: `health()`, `get_lifecycle()`, `get_slot_status()`, `get_faults()`, `self_check()`, `ping()`
+- **Handle and configuration**: `handle()`, `events()`, `get_config()`, `set_config()`
+
+</ApiDetails>
+
+## See Also
+
+- [C++ Light Example](../examples/light.md)
+- [C++ API Reference Overview](./index.md)
+- [Differences from Python](../usage/testing/migration.md)
+- [Python Light Reference](../../python/reference/light.md)

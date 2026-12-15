@@ -1,0 +1,140 @@
+---
+title: 运行环境配置 Ros2Environment
+status: draft
+description: 运行环境配置参考。ROS 2 域号、是否只在本机通信、路由器归属。入口 robot.environments.ros2。没有 start() / stop()。
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
+
+# 运行环境配置 Ros2Environment
+
+<ApiHeader
+  id="fabot_env_ros2"
+  slots={['robot.environments.ros2']}
+  domain="—"
+  version="0.1.0"
+  importPath="from fabot.environments.ros2 import CommunicationRouter, Ros2EnvironmentConfig"
+  summary="环境身份 fabot_env_ros2 的配置面，不是进程。只有 get_config、set_config 与 edit_config。身份记录有 id 与 version，没有能力域。"
+  traits={[
+    { label: '配置读写', kind: 'property' },
+  ]}
+/>
+
+## 核心概念与工作模型
+
+`robot.environments.ros2` 是 `Ros2EnvironmentHandle`。它描述 ROS 2 图标识：域号、是否只在本机通信、数据面路由器由谁启动。进程启停在 [ROS 2 服务](./ros2.md)。
+
+```mermaid
+flowchart LR
+    Env["robot.environments.ros2"] --> Cfg["communication"]
+    Cfg --> Units["下次启动的进程"]
+```
+
+- **没有 `start()` / `stop()`。** 改动在相关进程下次启动时由 rclpy / rclcpp 读取，并会重启环境继承链包含 `fabot_env_ros2` 的运行单元。RMW 保持 `rmw_zenoh_cpp`。
+- **`domain_id` 默认 `0`，范围 0 到 232。** 只有同域节点能互相发现。
+- **`router` 默认 `owned`。** `owned` 由本机启动路由器，7447 被占用时改到下一个空闲端口，会话跟着换。`attach` 不启动路由器，单元连接已有的 `tcp/localhost:7447`。缺省键等同 `owned`。
+- 当前 C++ 头文件里的 `CommunicationConfig` 是另一组字段（默认域号、`start_router`、监听与连接地址）。以 [C++ 运行环境配置](../../../cpp/reference/services/ros2_environment.md) 为准，不要把本页字段抄到 C++。
+
+## 快速上手
+
+```python
+from fabot import Robot
+from fabot.environments.ros2 import CommunicationRouter
+
+with Robot.connect() as robot:
+    env = robot.environments.ros2
+    cfg = env.get_config()
+    cfg.communication.domain_id = 1
+    cfg.communication.localhost_only = True
+    cfg.communication.router = CommunicationRouter.Attach
+    env.set_config(cfg)
+```
+
+## API 速查索引
+
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`get_config`](#get_config) | <ApiBadge kind="command" /> | — | — | 读 `Ros2EnvironmentConfig` |
+| [`set_config`](#set_config) | <ApiBadge kind="command" /> | — | — | CAS 提交 |
+| [`edit_config`](#edit_config) | <ApiBadge kind="command" /> | — | — | 读—改—写 |
+
+## 方法
+
+### get_config
+
+<ApiMetaBar kind="command" />
+
+```python
+get_config() -> Ros2EnvironmentConfig
+```
+
+### set_config
+
+<ApiMetaBar kind="command" />
+
+```python
+set_config(config: Ros2EnvironmentConfig, *, only_domains=None) -> Ros2EnvironmentConfig
+```
+
+`only_domains` 为 `None` 时提交对象上的域（只有 `communication`）。冲突抛 `ConfigurationConflict`。成功后返回重新读取的配置。
+
+### edit_config
+
+<ApiMetaBar kind="command" />
+
+```python
+edit_config()
+```
+
+上下文管理器。退出时提交变化的域。
+
+```python
+with robot.environments.ros2.edit_config() as cfg:
+    cfg.communication.domain_id = 1
+```
+
+## 数据通道
+
+没有数据通道。
+
+## 事件
+
+没有事件入口。
+
+## 数据类型与枚举
+
+### Ros2EnvironmentConfig
+
+`ENVIRONMENT_ID` 为 `fabot_env_ros2`。配置域 `communication`。
+
+### CommunicationConfig
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `domain_id` | `int` | `0` | `ROS_DOMAIN_ID`，范围 0..232 |
+| `localhost_only` | `bool` | `False` | 为真时只在本机回环通信 |
+| `router` | [`CommunicationRouter`](#communicationrouter) | `Owned` | 路由器归属 |
+
+`field_options()`、`field_help()`、`field_labels()` 给出候选值与说明。
+
+### CommunicationRouter
+
+`StrEnum`。
+
+| 枚举项 | 值 | 说明 |
+|--------|----|------|
+| `Owned` | `"owned"` | 本机启动路由器；7447 忙则顺延端口 |
+| `Attach` | `"attach"` | 连接已有的 `tcp/localhost:7447` |
+
+## 状态、故障与资源并发
+
+没有进程状态，没有资源锁，没有专属故障码。提交冲突抛 `ConfigurationConflict`。
+
+## 相关
+
+- [平台服务概览](./index.md)
+- [ROS 2 服务](./ros2.md)
+- [服务配置](../../usage/configuration/services.md)
+- [C++ 运行环境配置](../../../cpp/reference/services/ros2_environment.md)

@@ -1,0 +1,597 @@
+---
+title: Chassis
+status: draft
+description: "Chassis capability reference: map-frame pose, velocity and odometry, parking / lock / pause, velocity servo, and three navigation Operations. Slot robot.chassis; navigation takes the chassis resource (queue, 180-second default limit). MANUAL allows velocity servo and body-relative motion; AUTONOMOUS allows map navigation."
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# Chassis
+
+<ApiHeader
+  id="chassis"
+  slots={['robot.chassis']}
+  domain="motion"
+  version="1.1.0"
+  resource="chassis (queue)"
+  importPath="from fabot.capabilities.chassis import ChassisMode, NavigationMode, ChassisStage"
+  summary="Planar chassis control: map-frame pose and velocity, odometry, station list, manual / autonomous mode, parking / lock / pause, velocity servo and brake, plus absolute, relative, and station navigation Operations and three state Channels."
+  traits={[
+    { label: '24 Commands', kind: 'command' },
+    { label: '3 Operations', kind: 'operation' },
+    { label: '3 Channels', kind: 'channel' },
+    { label: '3 Frame Properties', kind: 'property' },
+  ]}
+/>
+
+## Core Concepts & Working Model
+
+Chassis calls fall into three layers. State reads, mode changes, and velocity servo are synchronous Commands and do not take the `chassis` resource. The three navigation calls are long-running Operations. They share one `chassis` lock with policy `queue` and a default limit of **180 seconds** (180000 ms).
+
+```mermaid
+flowchart LR
+    Read["Pose and state reads\nCommand · no lock"] --> Ctrl["Chassis controller"]
+    Servo["Velocity servo and brake\nservo_twist / stop\nCommand · no lock"] --> Ctrl
+    Nav["Navigation\nmove_pose / move_pose_relative / move_station\nOperation"] --> Queue["Resource lock chassis · queue"]
+    Queue --> Ctrl
+    Ctrl --> Streams["Channels\npose / twist / stage"]
+```
+
+- **Mode and planning**:
+  - `ChassisMode.MANUAL` allows `servo_twist` and body-relative motion (`move_pose_relative`). `servo_twist` is allowed only in `MANUAL`.
+  - `ChassisMode.AUTONOMOUS` allows map navigation (`move_pose`, `move_station`).
+  - `NavigationMode` only selects the planner (autonomous, line follow, or point to point). It does not change `ChassisMode`.
+- **Frames and units**:
+  - Absolute poses are expressed in the map frame. An empty `frame_id` selects the slot default; feedback keeps the source frame in `frame_id`. The three read-only names are under [Proxy Properties](#proxy-properties).
+  - Position is meters, heading `theta` is radians, linear velocity is m/s, angular velocity is rad/s, linear acceleration is m/s², and angular acceleration is rad/s².
+  - Command `timeout_ms` is the per-call timeout in milliseconds. The Operation default limit is the 180 seconds above. `wait_timeout` is a separate budget in seconds.
+- **Stage, pause, and brake**:
+  - `ChassisStage` is a read-only projection of the task and faults. There is no setter.
+  - `set_pause(paused=True)` pauses in-flight navigation and does not drop `move_*` handles. `stop()` is a platform brake. It does not depend on the last velocity target and does not change Operation handles. Cancel in-flight navigation with `cancel()`.
+- **Arrival tolerances**: `position_tolerance` is meters and `orientation_tolerance` is a heading tolerance. `0` keeps the slot default.
+
+## Quick Start
+
+```python
+from fabot import Robot
+from fabot.capabilities.chassis import ChassisMode, NavigationMode
+from fabot.types import Pose2d
+
+with Robot.connect() as robot:
+    robot.wait_ready(["chassis"])
+    chassis = robot.chassis
+
+    chassis.set_mode(ChassisMode.AUTONOMOUS)
+    pose = chassis.get_pose()
+    print(chassis.map_frame, pose.x, pose.y, pose.theta)
+
+    op = chassis.move_pose(
+        Pose2d(x=pose.x + 1.0, y=pose.y, theta=pose.theta, frame_id=chassis.map_frame),
+        mode=NavigationMode.POINT_TO_POINT,
+        position_tolerance=0.05,
+        orientation_tolerance=0.1,
+    )
+    result = op.wait(timeout=30.0)
+    if result is None or not result.success:
+        message = result.status_message if result else "move_pose timed out"
+        raise RuntimeError(message)
+    print(result.status_message)
+```
+
+## API Quick Index
+
+### Pose & Odometry
+
+| Entry | Kind | Default timeout | Summary |
+|-------|------|-----------------|---------|
+| [`get_pose`](#get_pose) | <ApiBadge kind="command" /> | `3000 ms` | Read the map-frame pose `Pose2d` |
+| [`set_pose`](#set_pose) | <ApiBadge kind="command" /> | `5000 ms` | Reset the map-frame pose and return the applied value |
+| [`get_twist`](#get_twist) | <ApiBadge kind="command" /> | `3000 ms` | Read the current planar velocity `Twist2d` |
+| [`get_odometer`](#get_odometer) | <ApiBadge kind="command" /> | `3000 ms` | Read the accumulated odometer `Odometer` |
+| [`get_stage`](#get_stage) | <ApiBadge kind="command" /> | `3000 ms` | Read the read-only motion stage `ChassisStage` |
+| [`get_station`](#get_station) | <ApiBadge kind="command" /> | `5000 ms` | Read the map station list (alias `get_stations`) |
+
+### Mode, Parking, Lock & Pause
+
+| Entry | Kind | Default timeout | Summary |
+|-------|------|-----------------|---------|
+| [`get_mode`](#get_mode) / [`set_mode`](#set_mode) | <ApiBadge kind="command" /> | `3000 ms` | Read or switch `ChassisMode` |
+| [`get_parking`](#get_parking) / [`set_parking`](#set_parking) | <ApiBadge kind="command" /> | `3000 ms` | Read or set the parking latch |
+| [`get_lock`](#get_lock) / [`set_lock`](#set_lock) | <ApiBadge kind="command" /> | `3000 ms` | Read or lock the chassis degree of freedom |
+| [`get_pause`](#get_pause) / [`set_pause`](#set_pause) | <ApiBadge kind="command" /> | `3000 ms` | Read, pause, or resume in-flight navigation |
+
+### Speed & Acceleration Limits
+
+| Entry | Kind | Default timeout | Summary |
+|-------|------|-----------------|---------|
+| [Speed & acceleration limits (8 accessors)](#speed--acceleration-limits) | <ApiBadge kind="command" /> | `3000 ms` | Linear / angular velocity and acceleration caps |
+
+### Navigation & Servo
+
+| Entry | Kind | Default timeout / limit | Resource | Summary |
+|-------|------|-------------------------|----------|---------|
+| [`servo_twist`](#servo_twist) | <ApiBadge kind="command" /> | `2000 ms` | — | Velocity servo, `MANUAL` only |
+| [`stop`](#stop) | <ApiBadge kind="command" /> | `5000 ms` | — | Platform brake; does not cancel handles |
+| [`move_pose`](#move_pose) | <ApiBadge kind="operation" /> | `180 s` | `chassis` | Absolute map-frame navigation |
+| [`move_pose_relative`](#move_pose_relative) | <ApiBadge kind="operation" /> | `180 s` | `chassis` | Body-frame relative motion |
+| [`move_station`](#move_station) | <ApiBadge kind="operation" /> | `180 s` | `chassis` | Navigate to a station |
+| [`pose`](#pose) / [`twist`](#twist) / [`stage`](#stage) | <ApiBadge kind="channel" /> | — | — | Pose, velocity, and stage streams |
+| [`fault_changed`](#events) / [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | — | Fault-set and lifecycle changes |
+
+## Proxy Properties
+
+`ChassisProxy` exposes three read-only frame names. Pass them as `Pose2d.frame_id` or as `frame_id` on `set_pose` / `servo_twist`:
+
+| Property | Type | Default | Summary |
+|----------|------|---------|---------|
+| `base_frame` | `str` | `base_link` | Body base frame |
+| `map_frame` | `str` | `map` | Map frame used by absolute navigation |
+| `odom_frame` | `str` | `odom` | Odometry frame |
+
+## Methods & Operations
+
+> Signatures below are authoritative for names and defaults. Parameters before `*` accept positional or keyword form; parameters after `*` are keyword-only. Documented fields use snake_case (`frame_id`, `wait_timeout`). Generated objects also accept the camelCase alias (`frameId`, `waitTimeout`).
+
+### Pose, Twist & Odometer
+
+#### get_pose
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+Read the map-frame pose.
+
+```python
+get_pose(*, timeout_ms: int = 3000) -> Pose2d
+```
+
+**Returns**: [`Pose2d`](./types.md) (`x` / `y` in meters, `theta` in radians, `frame_id`, `stamp_ns`)
+
+#### set_pose
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+Reset the map-frame pose (relocalization) and return the applied pose.
+
+```python
+set_pose(*, x: float, y: float, theta: float = 0.0, frame_id: str = "", stamp_ns: int = 0, timeout_ms: int = 5000) -> Pose2d
+```
+
+| Parameter | Type | Required / default | Summary |
+|-----------|------|--------------------|---------|
+| `x` / `y` | `float` | <ApiBadge kind="required" /> | Position, meters |
+| `theta` | `float` | `0.0` | Heading, radians |
+| `frame_id` | `str` | `""` | Reference frame; empty selects the slot default |
+| `stamp_ns` | `int` | `0` | Target time in nanoseconds; `0` means latest |
+| `timeout_ms` | `int` | `5000` | Per-call timeout in milliseconds |
+
+**Returns**: [`Pose2d`](./types.md)
+
+#### get_twist
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+Read the current planar velocity.
+
+```python
+get_twist(*, timeout_ms: int = 3000) -> Twist2d
+```
+
+**Returns**: [`Twist2d`](./types.md) (`vx` / `vy` in m/s, `vtheta` in rad/s, `frame_id`, `stamp_ns`)
+
+#### get_odometer
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+Read accumulated odometry for dead reckoning and slip checks. When `available` is `False`, the other fields are meaningless.
+
+```python
+get_odometer(*, timeout_ms: int = 3000) -> Odometer
+```
+
+**Returns**: [`Odometer`](#odometer)
+
+#### get_stage
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+Read the current motion stage. The proxy unwraps [`Stage`](#stage) to `ChassisStage`. There is no setter.
+
+```python
+get_stage(*, timeout_ms: int = 3000) -> ChassisStage
+```
+
+**Returns**: [`ChassisStage`](#chassisstage)
+
+#### get_station
+
+<ApiMetaBar kind="command" timeout="5000 ms" alias="get_stations" />
+
+Read the map station list. `get_stations` is the same implementation. The proxy unwraps `Stations` to `list[StationInfo]`.
+
+```python
+get_station(*, timeout_ms: int = 5000) -> list[StationInfo]
+```
+
+**Returns**: [`list[StationInfo]`](#stationinfo). Pass `station.id` to [`move_station`](#move_station).
+
+### Mode & Motion Switches
+
+#### get_mode
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+Read the current chassis mode. The proxy unwraps `Mode` to `ChassisMode`.
+
+```python
+get_mode(*, timeout_ms: int = 3000) -> ChassisMode
+```
+
+**Returns**: [`ChassisMode`](#chassismode)
+
+#### set_mode
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+Switch between manual and autonomous mode and return the applied value.
+
+```python
+set_mode(mode: ChassisMode, *, timeout_ms: int = 3000) -> ChassisMode
+```
+
+| Parameter | Type | Required / default | Summary |
+|-----------|------|--------------------|---------|
+| `mode` | `ChassisMode` | <ApiBadge kind="required" /> | [`MANUAL`](#chassismode) or `AUTONOMOUS` |
+| `timeout_ms` | `int` | `3000` | Per-call timeout in milliseconds |
+
+**Returns**: [`ChassisMode`](#chassismode)
+
+#### get_parking
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+Read whether parking is latched. The proxy unwraps `Parking.parked` to `bool`.
+
+```python
+get_parking(*, timeout_ms: int = 3000) -> bool
+```
+
+#### set_parking
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+Set the parking latch and return the applied state.
+
+```python
+set_parking(*, parked: bool, timeout_ms: int = 3000) -> bool
+```
+
+| Parameter | Type | Required / default | Summary |
+|-----------|------|--------------------|---------|
+| `parked` | `bool` | <ApiBadge kind="required" /> | `True` latches parking |
+| `timeout_ms` | `int` | `3000` | Per-call timeout in milliseconds |
+
+#### get_lock
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+Read whether the chassis degree of freedom is locked. The proxy unwraps `Lock.locked` to `bool`.
+
+```python
+get_lock(*, timeout_ms: int = 3000) -> bool
+```
+
+#### set_lock
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+Lock or unlock the chassis degree of freedom and return the applied state.
+
+```python
+set_lock(*, locked: bool, timeout_ms: int = 3000) -> bool
+```
+
+| Parameter | Type | Required / default | Summary |
+|-----------|------|--------------------|---------|
+| `locked` | `bool` | <ApiBadge kind="required" /> | `True` locks the degree of freedom |
+| `timeout_ms` | `int` | `3000` | Per-call timeout in milliseconds |
+
+#### get_pause
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+Read whether in-flight navigation is paused. The proxy unwraps `Pause.paused` to `bool`.
+
+```python
+get_pause(*, timeout_ms: int = 3000) -> bool
+```
+
+#### set_pause
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+Pause or resume in-flight navigation and return the applied state. Pausing does not drop `move_*` handles.
+
+```python
+set_pause(*, paused: bool, timeout_ms: int = 3000) -> bool
+```
+
+| Parameter | Type | Required / default | Summary |
+|-----------|------|--------------------|---------|
+| `paused` | `bool` | <ApiBadge kind="required" /> | `True` pauses in-flight navigation |
+| `timeout_ms` | `int` | `3000` | Per-call timeout in milliseconds |
+
+### Speed & Acceleration Limits
+
+These eight scalar accessors share one signature. Each `get_*` takes no positional argument. Each `set_*` takes `value: float` and returns the **applied** value after the controller clamps it. The proxy unwraps `Float64` to `float`. The default timeout is **`3000 ms`**.
+
+```python
+get_<limit>(*, timeout_ms: int = 3000) -> float
+set_<limit>(value: float, *, timeout_ms: int = 3000) -> float
+```
+
+| Read | Write | Unit | Summary |
+|------|-------|------|---------|
+| `get_linear_velocity_limit` | `set_linear_velocity_limit` | `m/s` | Linear velocity cap |
+| `get_angular_velocity_limit` | `set_angular_velocity_limit` | `rad/s` | Angular velocity cap |
+| `get_linear_acceleration_limit` | `set_linear_acceleration_limit` | `m/s²` | Linear acceleration cap |
+| `get_angular_acceleration_limit` | `set_angular_acceleration_limit` | `rad/s²` | Angular acceleration cap |
+
+```python
+applied = robot.chassis.set_linear_velocity_limit(0.6)
+limit = robot.chassis.get_angular_velocity_limit()
+```
+
+### Servo & Brake
+
+:::warning Servo and brake
+`servo_twist` sends one velocity target and does not create an Operation handle. Send a zero twist to stop tracking, or call `stop()`. `stop()` is a platform brake: it does not depend on the last velocity target and does not cancel in-flight `move_*` handles. Do not rely on client disconnect to stop the chassis.
+:::
+
+#### servo_twist
+
+<ApiMetaBar kind="command" timeout="2000 ms" />
+
+Send one planar velocity target and return the applied velocity. Allowed only in `ChassisMode.MANUAL`.
+
+```python
+servo_twist(*, vx: float, vy: float, vtheta: float = 0.0, frame_id: str = "", stamp_ns: int = 0, timeout_ms: int = 2000) -> Twist2d
+```
+
+| Parameter | Type | Required / default | Summary |
+|-----------|------|--------------------|---------|
+| `vx` / `vy` | `float` | <ApiBadge kind="required" /> | Body-frame linear velocity, m/s |
+| `vtheta` | `float` | `0.0` | Angular velocity, rad/s |
+| `frame_id` | `str` | `""` | Reference frame; empty selects the slot default |
+| `stamp_ns` | `int` | `0` | Target time in nanoseconds; `0` means latest |
+| `timeout_ms` | `int` | `2000` | Per-call timeout in milliseconds |
+
+**Returns**: [`Twist2d`](./types.md)
+
+#### stop
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+Brake the chassis immediately. This does not change the state of in-flight Operation handles.
+
+```python
+stop(*, timeout_ms: int = 5000) -> Outcome
+```
+
+**Returns**: [`Outcome`](./types.md) (`success` / `status_message`)
+
+### Navigation Operations
+
+All three `move_*` calls are long-running Operations. The call returns a handle immediately, takes `chassis`, and queues with policy `queue`. The default limit is 180 seconds. Each handle provides `id` / `get()` / `wait()` / `cancel()` / `events()`, and works as an iterator and a `with` context manager. Feedback is `Progress` and the terminal result is `Outcome`. See [Commands & Operations](../usage/basics/commands-operations.md).
+
+:::note Navigation parameters
+`mode` (`NavigationMode`, default `AUTONOMOUS`) applies only to `move_pose` and `move_station`. `position_tolerance` (meters) and `orientation_tolerance` (heading) apply only to the two pose navigations; `0` keeps the slot default. `wait_timeout` (seconds) is the wait budget for this navigation; `0` keeps the default wait policy. It is neither Command `timeout_ms` nor the 180-second Operation limit.
+:::
+
+#### move_pose
+
+<ApiMetaBar kind="operation" timeout="180 s" resource="chassis · queue" cancellable />
+
+Navigate to an absolute map-frame pose. `AUTONOMOUS` allows this map navigation.
+
+```python
+move_pose(target: Pose2d, *, mode: NavigationMode = NavigationMode.AUTONOMOUS, position_tolerance: float = 0.0, orientation_tolerance: float = 0.0, wait_timeout: float = 0.0) -> MovePoseOperation
+```
+
+| Specific parameter | Type | Required / default | Summary |
+|--------------------|------|--------------------|---------|
+| `target` | `Pose2d` | <ApiBadge kind="required" /> | Map-frame goal pose |
+| `mode` | `NavigationMode` | `AUTONOMOUS` | Planner, see [NavigationMode](#navigationmode) |
+
+**Returns**: `MovePoseOperation`
+
+#### move_pose_relative
+
+<ApiMetaBar kind="operation" timeout="180 s" resource="chassis · queue" cancellable />
+
+Body-frame relative motion. `target.x` / `y` / `theta` are `dx` / `dy` / `dyaw`. There is no `mode` parameter. `MANUAL` allows this body-relative move.
+
+```python
+move_pose_relative(target: Pose2d, *, position_tolerance: float = 0.0, orientation_tolerance: float = 0.0, wait_timeout: float = 0.0) -> MovePoseRelativeOperation
+```
+
+| Specific parameter | Type | Required / default | Summary |
+|--------------------|------|--------------------|---------|
+| `target` | `Pose2d` | <ApiBadge kind="required" /> | Relative displacement; `theta` is the heading increment in radians |
+
+**Returns**: `MovePoseRelativeOperation`
+
+#### move_station
+
+<ApiMetaBar kind="operation" timeout="180 s" resource="chassis · queue" cancellable />
+
+Navigate to a map station. `station_id` is an integer from [`get_station()`](#get_station).
+
+```python
+move_station(station_id: int, *, mode: NavigationMode = NavigationMode.AUTONOMOUS, wait_timeout: float = 0.0) -> MoveStationOperation
+```
+
+| Specific parameter | Type | Required / default | Summary |
+|--------------------|------|--------------------|---------|
+| `station_id` | `int` | <ApiBadge kind="required" /> | Station id |
+| `mode` | `NavigationMode` | `AUTONOMOUS` | Planner |
+
+**Returns**: `MoveStationOperation`
+
+## Channels
+
+Opening a channel takes a lease and returns a typed Channel (`frames()`, `next()`, `renew()`, `close()`, and `with`). The default is `qos_profile="latest"`. See [Events & Channels](../usage/data/events-channels.md).
+
+| Method | Channel class | Frame payload | Summary |
+|--------|---------------|---------------|---------|
+| [`pose`](#pose) | `PoseChannel` | [`Pose2d`](./types.md) | Map-frame pose stream |
+| [`twist`](#twist) | `TwistChannel` | [`Twist2d`](./types.md) | Planar velocity stream |
+| [`stage`](#stage) | `StageChannel` | [`Stage`](#stage) | Motion-stage stream; field `stage` is `ChassisStage` |
+
+#### pose
+
+<ApiMetaBar kind="channel" />
+
+```python
+pose(qos_profile: str = "latest") -> PoseChannel
+```
+
+#### twist
+
+<ApiMetaBar kind="channel" />
+
+```python
+twist(qos_profile: str = "latest") -> TwistChannel
+```
+
+#### stage
+
+<ApiMetaBar kind="channel" />
+
+```python
+stage(qos_profile: str = "latest") -> StageChannel
+```
+
+```python
+with robot.chassis.pose(qos_profile="latest") as ch:
+    for frame in ch.frames(poll_timeout_ms=100, timeout_ms=2000):
+        print(frame.sequence, frame.payload.x, frame.payload.theta)
+```
+
+## Events
+
+Subscribe through `robot.chassis.events`. This module adds no extra events.
+
+:::warning Callback thread
+Event callbacks run on the SDK I/O thread. Keep them short and do not call any blocking API.
+:::
+
+| Entry | Event type | Payload | Summary |
+|-------|------------|---------|---------|
+| `events.fault_changed` | `FaultChangedEvent` | `event.faults`: `Faults` | Chassis fault set changed |
+| `events.lifecycle_changed` | `LifecycleChangedEvent` | `event.lifecycle`: `CapabilityLifecycleSnapshot` | Lifecycle or health changed |
+| `events.subscribe(cb)` | Wildcard | Raw `Event` | Every event on this slot |
+
+## Types & Enums
+
+Enum members are integer constants and compare equal to those integers. Snake_case fields also accept the camelCase alias.
+
+### ChassisMode
+
+| Member | Value | Summary |
+|--------|-------|---------|
+| `MANUAL` | `0` | Manual: allows `servo_twist` and body-relative motion |
+| `AUTONOMOUS` | `1` | Autonomous: allows map navigation |
+
+### NavigationMode
+
+Selects the planner for `move_pose` / `move_station` only.
+
+| Member | Value | Summary |
+|--------|-------|---------|
+| `AUTONOMOUS` | `0` | Autonomous planning (default of both navigation methods) |
+| `LINE_FOLLOW` | `1` | Line following |
+| `POINT_TO_POINT` | `2` | Point to point |
+
+### ChassisStage
+
+Read-only. `get_stage()` returns this enum directly. On a channel frame it is [`Stage.stage`](#stage).
+
+| Member | Value | Summary |
+|--------|-------|---------|
+| `IDLE` | `0` | Idle |
+| `MOVING` | `1` | Moving |
+| `PAUSED` | `2` | Paused |
+| `FAULTED` | `3` | Faulted |
+
+### Odometer
+
+| Field | Type | Default | Summary |
+|-------|------|---------|---------|
+| `x` | `float` | `0.0` | Accumulated forward distance, meters |
+| `y` | `float` | `0.0` | Accumulated lateral distance, meters |
+| `w` | `float` | `0.0` | Accumulated yaw, radians |
+| `available` | `bool` | `False` | Whether odometry is usable; other fields are meaningless when `False` |
+
+### StationInfo
+
+| Field | Type | Default | Summary |
+|-------|------|---------|---------|
+| `id` | `int` | `0` | Station id passed to `move_station` |
+| `name` | `str \| None` | `None` | Station name; absent when unset |
+| `pose` | `Pose2d \| None` | `None` | Station pose; absent when the backend does not provide one |
+
+### Stage
+
+Frame payload of the `stage()` channel. `get_stage()` unwraps this wrapper and does not return it.
+
+| Field | Type | Default | Summary |
+|-------|------|---------|---------|
+| `stage` | `ChassisStage` | `IDLE` | Motion stage |
+
+<ApiDetails summary="Shared types used by this module (see Common Types)">
+
+- Geometry and velocity: `Pose2d`, `Twist2d`
+- Task results: `Outcome`, `Progress`
+
+Field definitions are in [Common Types & Enums](./types.md).
+
+</ApiDetails>
+
+## Status, Faults & Concurrency
+
+### Status Notes
+
+This module has **no `status()` bag**. Read pose, velocity, odometry, and stage with the Commands above or with Channels. Read slot availability with `health()` / `lifecycle()`.
+
+### Resource Locking
+
+| Resource | Policy | Holders | Not locked |
+|----------|--------|---------|------------|
+| `chassis` | `queue` | `move_pose`, `move_pose_relative`, `move_station` | Every Command and all three Channels |
+
+A member takes the lock only when its resource list is non-empty. The three navigations queue in submission order and all support `cancel()`. Command resource lists are empty, so state reads, mode changes, servo, and `stop()` do not take `chassis`.
+
+### Common Errors & Faults
+
+- **Mode mismatch**: `servo_twist` is allowed only in `MANUAL`. Map navigation belongs to `AUTONOMOUS`; body-relative motion belongs to `MANUAL`.
+- **Brake versus cancel**: `stop()` does not finish an Operation handle. Call `op.cancel()` to end navigation. `set_pause` only pauses; it does not drop the handle.
+- **Odometry unavailable**: when `Odometer.available` is `False`, do not close a loop on `x` / `y` / `w`.
+- **Fault bag**: `robot.chassis.faults()` returns `Faults` (`revision` + `records`). Format text with `Catalogs.format_fault(record)`. See [Catalogs](./catalogs.md) and [Error Codes](./error-codes.md).
+
+<ApiDetails summary="Shared Proxy Members (common to all capability slots)">
+
+`ChassisProxy` exposes the standard capability Proxy skeleton documented in [Reference Overview · Common Proxy Surface](./index.md#common-proxy-surface):
+
+- **Health & lifecycle**: `health() -> SlotHealth`, `lifecycle() -> CapabilityLifecycleSnapshot`, `faults() -> Faults`, `self_check(...)`, `ping(...)`
+- **Identity & configuration**: `slot_id`, `handle`, `has_adapter`, `as_adapter(type)`, `get_config()`, `set_config(cfg)`, `edit_config()`
+
+</ApiDetails>
+
+## See Also
+
+- [Chassis Example](../examples/chassis.md)
+- [Motion](./motion.md)
+- [Frames API](./frames.md) · [Common Types & Enums](./types.md)
+- [C++ Chassis Reference](../../cpp/reference/chassis.md)

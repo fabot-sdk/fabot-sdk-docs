@@ -1,0 +1,361 @@
+---
+title: 夹爪 Gripper
+status: draft
+description: 夹爪能力参考：归一化开合度、关节采样、速度与力上限、加速度/jerk/缺省时长、伺服与两段运动 Operation。槽位 robot.left_gripper 与 robot.right_gripper 共用一套 API。运动占用资源 gripper（queue），没有默认服务端时限。
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# 夹爪 Gripper
+
+<ApiHeader
+  id="gripper"
+  slots={['robot.left_gripper', 'robot.right_gripper']}
+  domain="motion"
+  version="1.1.0"
+  resource="gripper (queue)"
+  importPath="from fabot.capabilities.gripper import JointMove, OpeningMove"
+  summary="单自由度二指夹爪：读取开合度与关节，设置速度、力、加速度、jerk 与缺省时长，伺服或按开合度/关节做长时运动。左右夹爪 API 相同、资源锁各自独立。"
+  traits={[
+    { label: '14 Commands', kind: 'command' },
+    { label: '2 Operations', kind: 'operation' },
+    { label: '2 Channels', kind: 'channel' },
+    { label: '无 status()', kind: 'neutral' },
+  ]}
+/>
+
+## 核心概念与工作模型
+
+左右夹爪（`robot.left_gripper` / `robot.right_gripper`）各有一把 `gripper` 锁，可以同时动；同一只夹爪上的运动按提交顺序排队。读命令、限值命令和伺服不进这把锁。
+
+```mermaid
+flowchart LR
+    Read["开合度、关节与限值\nCommand · 无锁"] --> Act["夹爪执行器"]
+    Servo["servo_opening / servo_joint\nCommand · 无锁"] --> Act
+    Motion["move_opening / move_joint\nOperation"] --> Queue["资源锁 gripper（queue）"]
+    Queue --> Act
+    Act --> Streams["opening / joint 通道"]
+```
+
+- **开合度**：取值 **[0, 1]**，`0` 全闭，`1` 全开。`0` 是合法目标，不是“缺省”哨兵。
+- **与关节的关系**：当前执行器上 `opening` 与 `joint.positions[0]` 恒等，反馈来自同一关节位置，量纲是归一化开合度，不是弧度。`move_joint` 的目标长度必须为 1，百分比执行器同样限制在 [0, 1]。
+- **不做状态机切换**：下发开合运动不要求控制器先进入某个运动模式。已确认的控制器状态都可以接受，只要当时有夹爪关节反馈。
+- **单位与时序**：速度上限和 `mode=VELOCITY` 的 `velocity` 是归一化开合度/秒，约束取值 **(0, 1]**。加速度、jerk 是同一根轴上的变化率上限。`default_duration` 与 `duration`、`wait_timeout` 的单位是秒。`TimingMode.DEFAULT`（`0`）沿用槽位限值与缺省时长；`DURATION` 要求 `duration > 0`；`VELOCITY` 要求 `velocity > 0`。
+- **`0.0` 的含义要分开看**：`tolerance == 0` 与 `wait_timeout == 0` 表示沿用槽位缺省。`duration` 是轨迹时长，只在 `DURATION` 下生效，不是等待预算。等待预算是 `wait_timeout`。
+- **两套超时**：Command 的 `timeout_ms` 只限制这一次 RPC。速度与力的读写默认 **8000 ms**，其余标量命令默认 **1000 ms**。两个运动 Operation **没有** `default_timeout_ms`。客户端还要等多久，由 `wait()` / `get()` 另计。
+- **没有状态袋**：本模块没有 `status()`。开合度用 [`get_opening()`](#get_opening) 或 [`opening`](#opening) 通道。
+
+字段以下划线命名（如 `stamp_ns`、`wait_timeout`），同时接受驼峰别名（`stampNs`、`waitTimeout`）。
+
+## 快速上手
+
+```python
+from fabot import Robot
+from fabot.types import TimingMode
+
+with Robot.connect() as robot:
+    robot.wait_ready(["left_gripper"])
+    grip = robot.left_gripper
+
+    before = grip.get_opening()
+    op = grip.move_opening(0.0, mode=TimingMode.DURATION, duration=1.0)
+    result = op.wait(timeout=5.0)
+    if result is None or not result.success:
+        message = result.status_message if result else "夹爪闭合失败"
+        raise RuntimeError(message)
+    print(grip.side, before, grip.get_opening())
+```
+
+`move_opening(0.0, ...)` 是全闭，不是“不填目标”。
+
+## API 速查索引
+
+### 开合、关节与限值
+
+| 入口 | 类型 | 默认超时 | 说明 |
+|------|------|----------|------|
+| [`get_opening`](#get_opening) | <ApiBadge kind="command" /> | `1000 ms` | 当前开合度，`Float64` 解包为 `float` |
+| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | 关节采样 [`JointState`](./types.md)；别名 `get_joints` |
+| [速度与力上限](#限值读写) | <ApiBadge kind="command" /> | `8000 ms` | `get`/`set` `_velocity_limit` 与 `_force_limit` |
+| [加速度、jerk 与缺省时长](#限值读写) | <ApiBadge kind="command" /> | `1000 ms` | 其余三对标量读写 |
+
+### 伺服、运动、通道与事件
+
+| 入口 | 类型 | 超时 / 时限 | 资源锁 | 说明 |
+|------|------|-------------|--------|------|
+| [`servo_opening`](#servo_opening) | <ApiBadge kind="command" /> | `timeout_ms=1000` | — | 一次开合度目标，返回生效值 |
+| [`servo_joint`](#servo_joint) | <ApiBadge kind="command" /> | `timeout_ms=1000` | — | 一次关节目标，返回 `list[float]` |
+| [`move_opening`](#move_opening) | <ApiBadge kind="operation" /> | 无 `default_timeout_ms` | `gripper` | 归一化开合度运动 |
+| [`move_joint`](#move_joint) | <ApiBadge kind="operation" /> | 无 `default_timeout_ms` | `gripper` | 单关节目标，长度必须为 1 |
+| [`opening`](#opening) / [`joint`](#joint) | <ApiBadge kind="channel" /> | — | — | 开合度流与关节流 |
+| [`fault_changed`](#事件) / [`lifecycle_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 无模块专属事件 |
+
+## 代理属性
+
+`GripperProxy` 有一个只读侧别。左槽是 `"left"`，右槽是 `"right"`，与 `robot.left_gripper` / `robot.right_gripper` 对应。
+
+| 属性 | 类型 | 说明 |
+|------|------|------|
+| `side` | `str` | 侧别，`"left"` 或 `"right"` |
+
+## 方法与操作
+
+> `*` 之后只能按关键字传入。写命令返回控制器裁剪后的生效值。
+
+### 开合与关节读取
+
+#### get_opening
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+读取当前开合度。代理把 `Float64` 解包成 `float`。
+
+```python
+get_opening(*, timeout_ms: int = 1000) -> float
+```
+
+#### get_joint
+
+<ApiMetaBar kind="command" timeout="1000 ms" alias="get_joints" />
+
+读取关节采样。`get_joints` 是同一方法的别名，不是另一套参数。当前执行器上 `positions[0]` 等于 [`get_opening()`](#get_opening)。
+
+```python
+get_joint(*, timeout_ms: int = 1000) -> JointState
+```
+
+**返回**：[`JointState`](./types.md)（`positions` / `velocities` / `efforts` / `stamp_ns`）
+
+### 限值读写
+
+10 个标量读写命令分成两组超时，都不占用 `gripper` 锁。签名相同，返回值都是解包后的 `float`。
+
+```python
+get_<param>(*, timeout_ms: int = <默认>) -> float
+set_<param>(value: float, *, timeout_ms: int = <默认>) -> float
+```
+
+| 读命令 | 写命令 | 默认超时 | 说明 |
+|--------|--------|----------|------|
+| `get_velocity_limit` | `set_velocity_limit` | `8000 ms` | 速度上限，归一化开合度/秒 |
+| `get_force_limit` | `set_force_limit` | `8000 ms` | 力上限，返回生效值；量纲由执行器解释 |
+| `get_acceleration_limit` | `set_acceleration_limit` | `1000 ms` | 同一开合轴上的加速度上限 |
+| `get_jerk_limit` | `set_jerk_limit` | `1000 ms` | 同一开合轴上的 jerk 上限 |
+| `get_default_duration` | `set_default_duration` | `1000 ms` | `TimingMode.DEFAULT` 的缺省时长（秒） |
+
+```python
+speed = robot.left_gripper.set_velocity_limit(0.5)
+force = robot.left_gripper.get_force_limit()
+```
+
+### 实时伺服
+
+#### servo_opening
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+下发一次开合度目标，返回生效值。不占用 `gripper` 锁，也不建立持续会话。
+
+```python
+servo_opening(value: float, *, timeout_ms: int = 1000) -> float
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `value` | `float` | <ApiBadge kind="required" /> | 目标开合度，[0, 1] |
+| `timeout_ms` | `int` | `1000` | 单次 RPC 超时（毫秒） |
+
+#### servo_joint
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+下发一次关节目标。请求按 `Doubles` 发送，响应 `JointPositions` 在代理层解包成 `list[float]`（取 `positions`）。
+
+```python
+servo_joint(values: list[float], *, timeout_ms: int = 1000) -> list[float]
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `values` | `list[float]` | <ApiBadge kind="required" /> | 关节目标；当前执行器长度为 1，与开合度同量纲 |
+| `timeout_ms` | `int` | `1000` | 单次 RPC 超时（毫秒） |
+
+### 开合运动操作
+
+两个方法都立即返回句柄，占用本侧的 `gripper`，策略 `queue`，可取消。它们**没有**服务端默认时限。句柄提供 `id` / `get()` / `wait()` / `cancel()` / `events()`，也可当迭代器和 `with` 上下文。反馈为 [`Progress`](./types.md)，终态结果为 [`Outcome`](./types.md)。
+
+:::note 两段运动共用的时序参数
+| 参数 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `mode` | `TimingMode` | `TimingMode.DEFAULT` | `DEFAULT` 沿用槽位缺省；`DURATION` 使用 `duration`；`VELOCITY` 按速度约束求解 |
+| `duration` | `float` | `0.0` | 轨迹总时长（秒）。仅 `DURATION` 生效，且须 `> 0`。它不是等待预算 |
+| `velocity` | `float` | `0.0` | 速度约束，归一化开合度/秒。`VELOCITY` 时须在 (0, 1] |
+| `acceleration` | `float` | `0.0` | 加速度约束，`VELOCITY` 时可选 |
+| `jerk` | `float` | `0.0` | jerk 约束，`VELOCITY` 时可选 |
+| `wait_timeout` | `float` | `0.0` | 到位等待预算（秒）。`0` 沿用槽位缺省 |
+| `tolerance` | `float` | `0.0` | 到位容差。`0` 沿用槽位缺省 |
+:::
+
+#### move_opening
+
+<ApiMetaBar kind="operation" resource="gripper · queue" cancellable />
+
+按归一化开合度运动。
+
+```python
+move_opening(
+    target: float,
+    *,
+    tolerance: float = 0.0,
+    wait_timeout: float = 0.0,
+    mode: TimingMode = TimingMode.DEFAULT,
+    velocity: float = 0.0,
+    acceleration: float = 0.0,
+    jerk: float = 0.0,
+    duration: float = 0.0,
+) -> MoveOpeningOperation
+```
+
+| 特有参数 | 类型 | 必填 / 默认 | 说明 |
+|----------|------|-------------|------|
+| `target` | `float` | <ApiBadge kind="required" /> | 目标开合度，[0, 1]。`0` 全闭，`1` 全开 |
+
+**返回**：`MoveOpeningOperation`。请求体见 [`OpeningMove`](#openingmove)。
+
+#### move_joint
+
+<ApiMetaBar kind="operation" resource="gripper · queue" cancellable />
+
+按关节目标运动。`target` 可以是 [`Doubles`](./types.md)，也可以直接传 `list[float]`，代理会包成 `Doubles`。`values` 长度必须为 1。
+
+```python
+move_joint(
+    target: Doubles,
+    *,
+    tolerance: float = 0.0,
+    wait_timeout: float = 0.0,
+    mode: TimingMode = TimingMode.DEFAULT,
+    velocity: float = 0.0,
+    acceleration: float = 0.0,
+    jerk: float = 0.0,
+    duration: float = 0.0,
+) -> MoveJointOperation
+```
+
+| 特有参数 | 类型 | 必填 / 默认 | 说明 |
+|----------|------|-------------|------|
+| `target` | `Doubles` | <ApiBadge kind="required" /> | `values` 长度必须为 1；也可直接传 `list[float]` |
+
+**返回**：`MoveJointOperation`。请求体见 [`JointMove`](#jointmove)。
+
+## 数据通道
+
+打开即建立租约。默认 `qos_profile="latest"`，也可传 `"realtime"` 或 `"reliable"`。通用机制见 [事件与数据通道](../usage/data/events-channels.md)。
+
+| 方法 | 通道类 | 帧 payload | 说明 |
+|------|--------|------------|------|
+| [`opening`](#opening) | `OpeningChannel` | [`Float64`](./types.md) | `value` 为当前开合度 |
+| [`joint`](#joint) | `JointChannel` | [`JointState`](./types.md) | 关节位置、速度、力矩与时间戳 |
+
+#### opening
+
+<ApiMetaBar kind="channel" />
+
+```python
+opening(qos_profile: str = "latest") -> OpeningChannel
+```
+
+#### joint
+
+<ApiMetaBar kind="channel" />
+
+```python
+joint(qos_profile: str = "latest") -> JointChannel
+```
+
+```python
+with robot.left_gripper.opening(qos_profile="latest") as ch:
+    for frame in ch.frames(poll_timeout_ms=100, timeout_ms=2000):
+        print(frame.sequence, frame.payload.value)
+```
+
+## 事件
+
+本模块没有专属业务事件。`robot.left_gripper.events` 与 `robot.right_gripper.events` 只提供槽位共有的两个平台事件。
+
+:::warning 回调线程约束
+事件回调在 SDK I/O 线程执行，必须保持轻量，禁止调用任何阻塞 API。
+:::
+
+| 入口 | 事件类型 | payload | 说明 |
+|------|----------|---------|------|
+| `events.fault_changed` | `FaultChangedEvent` | `event.faults`：`Faults` | 该夹爪的故障集合变化 |
+| `events.lifecycle_changed` | `LifecycleChangedEvent` | `event.lifecycle`：`CapabilityLifecycleSnapshot` | 生命周期或健康度变化 |
+| `events.subscribe(cb)` | 通配订阅 | 原始 `Event` | 该槽位的全部事件 |
+
+## 数据类型与枚举
+
+`JointState`、`Doubles`、`JointPositions`、`Float64`、`Outcome`、`Progress`、`TimingMode` 见 [通用类型与枚举](./types.md)。
+
+### OpeningMove
+
+`move_opening` 的请求体。Python 由关键字参数填入。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `target` | `float` | `0.0` | 目标开合度 |
+| `tolerance` | `float` | `0.0` | 到位容差；`0` 沿用缺省 |
+| `wait_timeout` | `float` | `0.0` | 等待预算（秒）；`0` 沿用缺省 |
+| `mode` | `TimingMode` | `DEFAULT` (`0`) | 时序模式 |
+| `velocity` | `float` | `0.0` | 速度约束（归一化开合度/秒） |
+| `acceleration` | `float` | `0.0` | 加速度约束 |
+| `jerk` | `float` | `0.0` | jerk 约束 |
+| `duration` | `float` | `0.0` | 轨迹时长（秒） |
+
+### JointMove
+
+`move_joint` 的请求体。`target` 缺省是空，调用时必须提供，且 `values` 长度为 1。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `target` | `Doubles \| None` | `None` | 关节目标 |
+| `tolerance` / `wait_timeout` / `mode` / `velocity` / `acceleration` / `jerk` / `duration` | 同 [`OpeningMove`](#openingmove) | 同左 | 时序字段与开合运动相同 |
+
+## 状态、故障与资源并发
+
+### 状态说明
+
+本模块**没有 `status()`**，整机聚合里也没有夹爪状态袋。查询用 `get_opening()` / `get_joint()` 或两条通道。槽位是否可用走 `health()` / `lifecycle()`。
+
+### 资源锁与并发
+
+| 资源 | 策略 | 占用成员 | 不占资源 |
+|------|------|----------|----------|
+| `gripper` | `queue` | `move_opening`、`move_joint` | 全部 Command，含两次伺服和全部限值读写 |
+
+左右夹爪各持有自己的 `gripper` 锁。同一只夹爪上后到的运动排队，可用 `cancel()` 取消。
+
+### 常见错误与故障处理
+
+- **目标非法**：开合度超出 [0, 1]，或 `move_joint` 的 `values` 长度不是 1。
+- **时序参数**：`mode=DURATION` 时 `duration <= 0`，或 `mode=VELOCITY` 时 `velocity` 不在 (0, 1]，都会被拒绝。
+- **故障袋**：`robot.left_gripper.faults()` 返回 `Faults`（`revision` + `records`）。文本用 `Catalogs.format_fault(record)`，见 [文本目录 Catalogs](./catalogs.md) 与 [诊断码参考](./error-codes.md)。
+
+<ApiDetails summary="公共 Proxy 成员（所有能力槽位通用）">
+
+`GripperProxy` 同时具备标准能力 Proxy 的公共成员，详见 [参考总览 · 统一的 Proxy 骨架](./index.md#统一的-proxy-骨架)：
+
+- **健康与生命周期**：`health() -> SlotHealth`、`lifecycle() -> CapabilityLifecycleSnapshot`、`faults() -> Faults`、`self_check(...)`、`ping(...)`
+- **标识与配置**：`slot_id`、`handle`、`has_adapter`、`as_adapter(type)`、`get_config()`、`set_config(cfg)`、`edit_config()`
+
+</ApiDetails>
+
+## 相关
+
+- [夹爪使用示例](../examples/gripper.md)
+- [命令与长时操作](../usage/basics/commands-operations.md)
+- [事件与数据通道](../usage/data/events-channels.md)
+- [通用类型与枚举](./types.md)
+- [C++ 夹爪参考](../../cpp/reference/gripper.md)

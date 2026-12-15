@@ -87,16 +87,15 @@ robot.skills.<name>.ping(payload: bytes = b"", count: int = 1, timeout_ms: int =
 
 ```python
 robot.skills.<name>.get_config() -> CameraSyncConfig | VoiceAiuiConfig
-robot.skills.<name>.set_config(config, *, only_domains=None) -> CameraSyncConfig | VoiceAiuiConfig
+robot.skills.<name>.set_config(config) -> CameraSyncConfig | VoiceAiuiConfig
 robot.skills.<name>.edit_config()  # context manager
 ```
 
 | Name | Type | Default | Description |
 |------|------|---------|-------------|
-| `config` | config dataclass | (required) | Target config |
-| `only_domains` | `set[str] \| None` | `None` | Commit only these domains; `None` means all |
+| `config` | config dataclass | (required) | Target config; `set_config()` commits the domains present on the object |
 
-`set_config()` commits with CAS, raises `ConfigurationConflict` on contention and returns the freshly read config on success; `edit_config()` commits only changed domains on exit. The rules match capability config, see [Configuration](../../examples/configuration.md).
+`set_config()` commits with CAS, raises `ConfigurationConflict` on contention, and returns the freshly read config. It has no `only_domains` parameter; `edit_config()` commits only the domains that changed. The rules match capability config, see [Configuration](../../examples/configuration.md).
 
 ## Channels
 

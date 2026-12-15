@@ -4,7 +4,9 @@
 Usage:
     python3 scripts/check-doc-api-cpp.py [--headers PATH]
 
-With no --headers the newest of these paths that exists is used:
+With no --headers every path below that exists is indexed. Skills, services,
+and the robot config types ship in the installed prefix and are absent from
+the public capability facade, so both roots are required:
   1. ../fabot_system/build/amd64/colcon/fabot_sdk_cpp/generated/public/include/fabot
   2. ../fabot_system/build/amd64/cpp-sdk/prefix/include/fabot_sdk_cpp/fabot
 
@@ -53,13 +55,10 @@ ALLOWED_HEADINGS = {
 }
 
 
-def resolve_headers(explicit: str | None) -> Path | None:
+def resolve_headers(explicit: str | None) -> list[Path]:
     if explicit:
-        return Path(explicit)
-    for candidate in CANDIDATE_ROOTS:
-        if candidate.is_dir():
-            return candidate
-    return None
+        return [Path(explicit)]
+    return [candidate for candidate in CANDIDATE_ROOTS if candidate.is_dir()]
 
 
 def index_headers(roots: list[Path]) -> tuple[set[str], set[str]]:
@@ -94,15 +93,15 @@ def main() -> int:
     parser.add_argument("--headers", default=None, help="fabot header root")
     args = parser.parse_args()
 
-    root = resolve_headers(args.headers)
-    if root is None:
+    roots = resolve_headers(args.headers)
+    if not roots:
         print(
             "cannot find generated C++ headers; pass --headers or build the SDK first",
             file=sys.stderr,
         )
         return 2
 
-    callables, types = index_headers([root, *SUPPORT_ROOTS])
+    callables, types = index_headers([*roots, *SUPPORT_ROOTS])
     known = callables | types | ALLOWED_HEADINGS
 
     problems: list[str] = []

@@ -1,0 +1,354 @@
+---
+title: Multi-camera Sync CameraSync
+status: draft
+description: "CameraSync skill reference: timestamp-aligned multi-camera frame sets, get_sync_groups / capture_synced signatures, two channels, the status bag, and enums. No resource lock."
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# Multi-camera Sync CameraSync
+
+<ApiHeader
+  id="fabot_camera_sync"
+  slots={['robot.skills.camera_sync']}
+  domain="perception"
+  version="1.1.0"
+  importPath="from fabot.skills.camera_sync import SyncGroupList, SyncedFrameSet"
+  summary="Aligns same-kind streams from several camera slots by timestamp and returns one multi-camera frame set. Discover the groups, then capture once or subscribe."
+  traits={[
+    { label: '2 Commands', kind: 'command' },
+    { label: 'No Operations', kind: 'neutral' },
+    { label: '2 Channels', kind: 'channel' },
+    { label: 'Has status()', kind: 'property' },
+  ]}
+/>
+
+## Core Concepts & Sync Model
+
+A sync group is the pairing unit declared in configuration: camera inputs, a time tolerance, and a policy for missing members. At runtime the skill assembles members around a target timestamp and produces a [`SyncedFrameSet`](#syncedframeset).
+
+```mermaid
+flowchart LR
+    Cams["Camera slots"] --> Group["Sync group\naligned by timestamp"]
+    Meta["get_sync_groups / sync_groups"] --> Group
+    Group --> Once["capture_synced\none Command"]
+    Group --> Stream["synced_frames\ncontinuous channel"]
+    Once --> Set["SyncedFrameSet"]
+    Stream --> Set
+```
+
+- **No Operation and no resource lock.** `capture_synced` is a short Command. An empty resource list means calls do not queue or exclude each other.
+- **Two ways to read frames.** [`get_sync_groups`](#get_sync_groups) and [`sync_groups`](#sync_groups) describe groups. [`capture_synced`](#capture_synced) grabs one set. [`synced_frames`](#synced_frames) keeps producing sets.
+- **The client returns an expanded frame set.** `capture_synced` and `synced_frames` yield a [`SyncedFrameSet`](#syncedframeset) that already contains image frames. An empty `client_boot_id` is filled with the local boot id. When this host cannot use shared memory, the transport hint becomes inline. If a shared-memory read fails, the client switches to inline and retries once.
+- **Field names** in this page are snake_case (`group_id`). Generated objects also accept the camelCase alias (`groupId`).
+- **Time units:** group tolerance and wait are milliseconds. Stamps, tolerance, and uncertainty on a frame set are nanoseconds.
+
+## Quick Start
+
+```python
+from fabot import Robot
+
+with Robot.connect() as robot:
+    sync = robot.skills.camera_sync
+    groups = sync.get_sync_groups()
+    if not groups.groups:
+        raise RuntimeError("no sync groups")
+
+    frame_set = sync.capture_synced(group_id=groups.groups[0].id)
+    print(frame_set.group_id, frame_set.complete, len(frame_set))
+    print(frame_set["head_camera"])
+```
+
+`len(frame_set)` and iteration both walk `frames`. Indexing by slot name returns that member's image frame and raises `KeyError` when the slot is absent.
+
+## API Quick Index
+
+| Entry | Kind | Default timeout | Resource | Description |
+|------|------|----------|--------|------|
+| [`get_sync_groups`](#get_sync_groups) | <ApiBadge kind="command" /> | `1000 ms` | — | Read the sync-group list |
+| [`capture_synced`](#capture_synced) | <ApiBadge kind="command" /> | `5000 ms` | — | Capture one multi-camera set |
+| [`sync_groups`](#sync_groups) | <ApiBadge kind="channel" /> | — | — | Group list; `info` only, no frames |
+| [`synced_frames`](#synced_frames) | <ApiBadge kind="channel" /> | — | — | Continuous synced frame sets |
+| [`fault_changed`](#events) | <ApiBadge kind="event" /> | — | — | Fault set changed; payload is `Faults` |
+| [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | — | Lifecycle changed; payload is `CapabilityLifecycleSnapshot` |
+
+Pass `timeout_ms` to override a Command timeout. Channel mechanics are in [Events & Channels](../../usage/data/events-channels.md).
+
+## Methods
+
+> Parameters after `*` are keyword-only.
+
+### get_sync_groups
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Reads the active sync groups plus clock domain, PTP lock, and frame-region overrun count.
+
+```python
+get_sync_groups(*, timeout_ms: int = 1000) -> SyncGroupList
+```
+
+**Parameters**
+
+| Parameter | Type | Required / default | Description |
+|------|------|-------------|------|
+| `timeout_ms` | `int` | `1000` | Call timeout in milliseconds; must be ≥ 0 |
+
+**Returns**: [`SyncGroupList`](#syncgrouplist)
+
+### capture_synced
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+Captures one multi-camera set for a sync group. `timeout_ms` is written into the capture request and is also the call timeout.
+
+```python
+capture_synced(*, group_id: str = "", wait_for_fresh: bool = True, timeout_ms: int = 5000, transport_hint: FrameTransportHint = FrameTransportHint.AUTO, client_boot_id: str = "") -> SyncedFrameSet
+```
+
+**Parameters**
+
+| Parameter | Type | Required / default | Description |
+|------|------|-------------|------|
+| `group_id` | `str` | `""` | Sync group id; empty selects the configured default group |
+| `wait_for_fresh` | `bool` | `True` | `True` waits for a new set; `False` may return the latest set |
+| `timeout_ms` | `int` | `5000` | How long to wait for the set, and the call timeout, in milliseconds |
+| `transport_hint` | [`FrameTransportHint`](#frametransporthint) | `AUTO` | Preferred frame transport |
+| `client_boot_id` | `str` | `""` | Client boot id; empty is filled with the local value |
+
+**Returns**: [`SyncedFrameSet`](#syncedframeset)
+
+## Channels
+
+Opening a channel takes a lease. `qos_profile` defaults to `"latest"`. Call `renew()` to extend the lease and `close()` to release it. The handle is also a context manager.
+
+| Channel | Method | Frame |
+|------|------|----|
+| `camera_sync.sync_groups` | [`sync_groups`](#sync_groups) | No frame stream; `info` is a [`SyncGroupList`](#syncgrouplist) |
+| `camera_sync.synced_frames` | [`synced_frames`](#synced_frames) | [`SyncedFrameSet`](#syncedframeset) |
+
+### sync_groups
+
+<ApiMetaBar kind="channel" />
+
+Group-list channel. The handle exposes `id`, `descriptor`, and `info`. It has no `frames()` or `next()`.
+
+```python
+sync_groups(qos_profile: str = "latest") -> SyncGroupsChannel
+```
+
+```python
+info = robot.skills.camera_sync.sync_groups().info
+print(info.active_group_count, info.ptp_locked)
+```
+
+### synced_frames
+
+<ApiMetaBar kind="channel" />
+
+Continuous synced frame sets. `frames()` polls with `poll_timeout_ms` defaulting to `1000`. `next()` waits `5.0` seconds when both `timeout` and `timeout_ms` are omitted, and returns that frame's `payload`.
+
+```python
+synced_frames(qos_profile: str = "latest") -> SyncedFramesChannel
+```
+
+```python
+with robot.skills.camera_sync.synced_frames() as channel:
+    frame_set = channel.next(timeout=2.0)
+    print(frame_set.sequence, frame_set.complete)
+```
+
+## Events
+
+This skill has no business events of its own. Subscribe to the two platform events through `robot.skills.camera_sync.events`.
+
+:::warning Callback thread
+Event callbacks run on the SDK I/O thread. Keep them short and do not call blocking APIs, including `capture_synced()`.
+:::
+
+| Entry | Event type | Payload | Description |
+|------|----------|---------|------|
+| `robot.skills.camera_sync.events.fault_changed` | `FaultChangedEvent` | `event.faults`: `Faults` | Fault set changed |
+| `robot.skills.camera_sync.events.lifecycle_changed` | `LifecycleChangedEvent` | `event.lifecycle`: `CapabilityLifecycleSnapshot` | Lifecycle or health changed |
+| `robot.skills.camera_sync.events.subscribe(cb)` | Wildcard | raw `Event` | Every event on this skill |
+
+## Types & Enums
+
+Structures used by the commands and channels are defined once here. `Outcome` is in [Types & Enums](../types.md). Image frames are in [Camera](../camera.md).
+
+### SyncGroupList
+
+Returned by `get_sync_groups()` and `sync_groups().info`.
+
+| Field | Type | Default | Description |
+|------|------|------|------|
+| `groups` | `list[`[`SyncGroup`](#syncgroup)`] \| None` | `None` | Sync groups |
+| `clock_domain` | `str \| None` | `None` | Clock domain used for alignment |
+| `clock_epoch_id` | `str \| None` | `None` | Clock epoch; a change means the clock source resynchronized |
+| `ptp_locked` | `bool` | `False` | Whether PTP is locked |
+| `active_group_count` | `int` | `0` | Number of active groups |
+| `region_overrun_total` | `int` | `0` | Cumulative frame-region retention overruns |
+
+### SyncGroup
+
+| Field | Type | Default | Description |
+|------|------|------|------|
+| `id` | `str \| None` | `None` | Sync group id |
+| `inputs` | `list[`[`SyncGroupInput`](#syncgroupinput)`] \| None` | `None` | Inputs in the group |
+| `tolerance_ms` | `int` | `0` | Maximum timestamp spread inside the group, in milliseconds |
+| `max_wait_ms` | `int` | `0` | Longest wait while assembling one set, in milliseconds |
+| `queue_depth` | `int` | `0` | Buffer depth per input |
+| `missing_policy` | `int` | `1` (`DROP_SET`) | See [`MissingPolicy`](#missingpolicy) |
+| `emitted_sets` | `int` | `0` | Sets emitted |
+| `dropped_sets` | `int` | `0` | Sets dropped |
+
+### SyncGroupInput
+
+| Field | Type | Default | Description |
+|------|------|------|------|
+| `slot` | `str \| None` | `None` | Camera slot |
+| `stream` | `int` | `0` (`UNKNOWN`) | See [`StreamKind`](#streamkind) |
+| `fps` | `int` | `0` | Nominal frame rate of this input |
+
+### SyncedFrameSet
+
+Payload of `capture_synced()` and `synced_frames`. Iteration and `len` walk `frames`. `frame_set[slot]` returns that slot's image frame.
+
+| Field | Type | Default | Description |
+|------|------|------|------|
+| `group_id` | `str` | `""` | Matched sync group id |
+| `sequence` | `int` | `0` | Set sequence |
+| `target_stamp_ns` | `int` | `0` | Alignment target time, in nanoseconds |
+| `clock_domain` | `str` | `""` | Clock domain of the stamps |
+| `clock_epoch_id` | `str` | `""` | Clock epoch |
+| `ptp_locked` | `bool` | `False` | Aligned while PTP was locked |
+| `tolerance_ns` | `int` | `0` | Tolerance actually applied, in nanoseconds |
+| `max_uncertainty_ns` | `int` | `0` | Largest member timestamp uncertainty, in nanoseconds |
+| `expires_at_ns` | `int` | `0` | Expiry time, in nanoseconds |
+| `complete` | `bool` | `False` | Every member matched a frame |
+| `sync_status` | `int` | `0` | See [`TemporalSyncStatus`](#temporalsyncstatus) |
+| `members` | `list[`[`SyncedMember`](#syncedmember)`]` | `[]` | Members |
+| `frames` | `list` | `[]` | Flattened member image frames |
+
+### SyncedMember
+
+| Field | Type | Default | Description |
+|------|------|------|------|
+| `slot` | `str` | `""` | Camera slot |
+| `stream` | `int` | `0` | [`StreamKind`](#streamkind) |
+| `match_status` | `int` | `0` | [`MemberMatchStatus`](#membermatchstatus) |
+| `delta_ns` | `int` | `0` | Offset from the target time, in nanoseconds |
+| `timestamp_uncertainty_ns` | `int` | `0` | Timestamp uncertainty, in nanoseconds |
+| `sync_epoch` | `int` | `0` | Sync epoch |
+| `frame` | image frame \| `None` | `None` | Expanded image frame |
+
+### Status
+
+Lightweight status bag returned by `robot.skills.camera_sync.status()`.
+
+| Field | Type | Default | Description |
+|------|------|------|------|
+| `clock_domain` | `str` | `"host_monotonic"` | Clock domain, at most 128 bytes |
+| `clock_epoch_id` | `str` | `"host_monotonic"` | Clock epoch, at most 128 bytes |
+| `ptp_locked` | `bool` | `False` | Whether PTP is locked |
+| `active_group_count` | `int` | `0` | Active group count |
+| `region_overrun_total` | `int` | `0` | Cumulative frame-region overruns |
+
+### MissingPolicy
+
+| Enumerator | Value | Description |
+|--------|----|------|
+| `UNKNOWN` | `0` | Unset |
+| `DROP_SET` | `1` | Drop the whole set when a member is missing; default on a group object |
+| `EMIT_PARTIAL` | `2` | Emit an incomplete set |
+| `REUSE_LATEST` | `3` | Fill the gap with that input's latest frame |
+
+### StreamKind
+
+| Enumerator | Value | Description |
+|--------|----|------|
+| `UNKNOWN` | `0` | Unknown stream |
+| `COLOR` | `1` | Color |
+| `DEPTH` | `2` | Depth |
+| `REGISTERED_DEPTH` | `3` | Depth registered to color |
+| `INFRARED` | `4` | Infrared |
+| `INFRARED_LEFT` | `5` | Left infrared |
+| `INFRARED_RIGHT` | `6` | Right infrared |
+| `CONFIDENCE` | `7` | Confidence |
+
+### MemberMatchStatus
+
+| Enumerator | Value | Description |
+|--------|----|------|
+| `UNKNOWN` | `0` | Not decided |
+| `MATCHED` | `1` | A frame inside the tolerance |
+| `REUSED` | `2` | An older frame was reused |
+| `MISSING` | `3` | This member is missing |
+
+### TemporalSyncStatus
+
+| Enumerator | Value | Description |
+|--------|----|------|
+| `UNKNOWN` | `0` | Unknown |
+| `HARDWARE_SYNCED` | `1` | Aligned by hardware sync |
+| `SOFTWARE_MATCHED` | `2` | Matched in software by timestamp |
+| `PARTIAL` | `3` | Only some members matched |
+| `TIMEOUT` | `4` | Wait timed out |
+| `INVALID_CLOCK` | `5` | Clock is invalid |
+
+### FrameTransportHint
+
+Defined as `fabot.capabilities.camera.FrameTransportHint`.
+
+| Enumerator | Value | Description |
+|--------|----|------|
+| `AUTO` | `0` | Prefer shared memory; fall back to inline |
+| `SHM_ONLY` | `1` | Shared memory only |
+| `INLINE_REQUIRED` | `2` | Frame bytes must be inline in the response |
+
+### CameraSyncConfig
+
+Configuration used by `get_config()` / `set_config()` / `edit_config()`. Domains are `alignment` and `frame_region`.
+
+| Field | Type | Default | Description |
+|------|------|----------|------|
+| `alignment.groups` | `list` | one group `front_cameras` | Each group has `id`, `inputs`, `tolerance_ms` (`16`), `max_wait_ms` (`33`), `queue_depth` (`8`), `missing_policy` (`drop_set`), `reuse_max_age_ms` (`1000`), and `clock` |
+| `alignment.groups[].inputs[]` | input | head, chest, and both wrist color cameras at `30` fps, `rgb8`, `1280×720` | `stream` is `color`, `depth`, `registered_depth`, `infrared`, `infrared_left`, or `infrared_right` |
+| `alignment.groups[].clock.fallback` | enum | `host_receive` | The other value is `reject` |
+| `alignment.groups[].clock.max_uncertainty_ms` | `float` | `33.334` | Maximum accepted timestamp uncertainty |
+| `frame_region.retention_ms` | `int` | `1000` | How long the frame region is retained |
+| `frame_region.max_region_bytes` | `int` | `536870912` | Frame-region byte cap |
+
+Read allowed values from `CameraSyncConfig.field_options()` instead of hard-coding a second list.
+
+## Status, Faults & Concurrency
+
+`status()` returns the [`Status`](#status) bag above. This skill publishes no dedicated fault catalog. Call `faults()` for `Faults` and format a record with `Catalogs.format_fault(record)`. See [Catalogs](../catalogs.md) and [Error Codes](../error-codes.md).
+
+### Resource Locking
+
+| Resource | Policy | Held by | Lock-free |
+|------|------|----------|----------|
+| — | — | none | `get_sync_groups`, `capture_synced`, `sync_groups`, `synced_frames` |
+
+Failures raise a `FabotError` subclass; a timeout raises `Timeout`. See [Error Handling](../../usage/diagnostics/errors.md).
+
+<ApiDetails summary="Shared proxy members (health, lifecycle, and config)">
+
+`robot.skills.camera_sync` has the common skill proxy surface. See [Skills overview](./index.md):
+
+- **Health and lifecycle**: `health()`, `lifecycle()`, `faults()`, `self_check(...)`, `ping(...)`, `status()`, `is_available`
+- **Identity**: `SKILL_ID` (`fabot_camera_sync`), `slot_id`, `handle`, `has_adapter`, `as_adapter(type)`, `events`
+- **Configuration**: `get_config() -> CameraSyncConfig`, `set_config(config) -> CameraSyncConfig`, `edit_config()`. `set_config()` has no `only_domains` parameter; `edit_config()` commits only changed domains. A conflict raises `ConfigurationConflict`
+
+</ApiDetails>
+
+## See Also
+
+- [Skills overview](./index.md)
+- [Camera](../camera.md)
+- [Skills](../../usage/configuration/skills.md)
+- [Commands & Operations](../../usage/basics/commands-operations.md)
+- [C++ CameraSync](../../../cpp/reference/skills/camera_sync.md)

@@ -1,0 +1,350 @@
+---
+title: Gripper
+status: draft
+description: "C++ gripper reference: dual-overload Commands on GripperProxy, request-only move_opening and move_joint, two channels, and a per-side gripper queue. The motion Operations have no server deadline."
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# Gripper
+
+<ApiHeader
+  id="gripper"
+  slots={['robot.left_gripper()', 'robot.right_gripper()']}
+  domain="motion"
+  version="1.1.0"
+  resource="gripper (queue)"
+  importPath="#include <fabot/capabilities/gripper/gripper_proxy.hpp>"
+  summary="fabot::gripper::GripperProxy drives one gripper. Every Command has a convenience overload and a request-struct overload. move_opening and move_joint take only a request struct. Left and right share the API and keep separate locks."
+  traits={[
+    { label: '14 Commands · dual overload', kind: 'command' },
+    { label: '2 Operations', kind: 'operation' },
+    { label: '2 Channels', kind: 'channel' },
+    { label: 'no status bag', kind: 'neutral' },
+  ]}
+/>
+
+## Core Concepts & Working Model
+
+`robot.left_gripper()` and `robot.right_gripper()` each hold a `gripper` lock. Reads, limits, and servo calls stay outside it. The two moves on one side run in submission order. The C++ proxy has no `side()` method: the accessor you call is the side. The Python alias `get_joints` is not generated here; call `get_joint`.
+
+```mermaid
+flowchart LR
+    Read["Opening, joint, and limits\nCommand · no lock"] --> Act["Gripper actuator"]
+    Servo["servo_opening / servo_joint\nCommand · no lock"] --> Act
+    Motion["move_opening / move_joint\nOperation"] --> Queue["Resource gripper (queue)"]
+    Queue --> Act
+    Act --> Streams["opening / joint channels"]
+```
+
+- **Opening** is in **[0, 1]**: `0` is fully closed, `1` is fully open. `0` is a legal target.
+- **Joint**: on the current actuator, opening and `JointState.positions[0]` are the same sample, in normalized opening, not radians. `JointMove.target` must contain exactly one value.
+- **No mode switch**: a move does not require a particular controller mode, as long as gripper joint feedback is present.
+- **Velocity** is normalized opening per second and must be in **(0, 1]** under `VELOCITY`. `duration` is the trajectory length, not the wait budget.
+- **Two clocks**: Command `timeout` is `std::chrono::milliseconds`. Velocity and force default to **8000 ms**. The other scalar commands default to **1000 ms**. Both Operations take only a request, have **no** `default_timeout_ms`, and have no Python `wait()`. Use `get()`, `on_event`, and `cancel()`.
+- **No status bag**. Read opening with `get_opening()` or the `opening` channel.
+
+Public fields are snake_case. Python objects also accept the camelCase aliases.
+
+## Quick Start
+
+```cpp
+#include <chrono>
+#include <iostream>
+#include <thread>
+#include <fabot/robot.hpp>
+
+using namespace std::chrono_literals;
+
+int main() {
+    auto conn = fabot::Robot::connect("127.0.0.1", 7557).get();
+    if (!conn) return 1;
+    auto robot = std::move(conn.value());
+    robot.wait_ready({"left_gripper"});
+
+    const auto& grip = robot.left_gripper();
+    const double before = grip.get_opening();
+
+    fabot::gripper::OpeningMove req;
+    req.target = 0.0;
+    req.mode = fabot::types::TimingMode::DURATION;
+    req.duration = 1.0;
+    auto op = grip.move_opening(req);
+    for (auto snap = op.get(); !snap.is_terminal(); snap = op.get()) {
+        std::this_thread::sleep_for(50ms);
+    }
+    const auto done = op.get();
+    if (!done.result || !done.result->success) {
+        std::cerr << "move_opening failed\n";
+        return 1;
+    }
+    std::cout << before << " -> " << grip.get_opening() << '\n';
+    return 0;
+}
+```
+
+`target = 0.0` means fully closed.
+
+## API Quick Index
+
+### Opening, Joint, and Limits
+
+| Entry | Kind | Default timeout | Description |
+|-------|------|-----------------|-------------|
+| [`get_opening`](#get_opening) | <ApiBadge kind="command" /> | `1000 ms` | Convenience returns `double`; the request overload returns `Float64` |
+| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | Both overloads return `JointState` |
+| [Velocity and force](#limit-accessors) | <ApiBadge kind="command" /> | `8000 ms` | `velocity_limit` and `force_limit` |
+| [Acceleration, jerk, and default duration](#limit-accessors) | <ApiBadge kind="command" /> | `1000 ms` | The other three pairs |
+
+### Servo, Moves, Channels, and Events
+
+| Entry | Kind | Timeout / deadline | Resource | Description |
+|-------|------|--------------------|----------|-------------|
+| [`servo_opening`](#servo_opening) | <ApiBadge kind="command" /> | `1000 ms` | — | Convenience returns `double` |
+| [`servo_joint`](#servo_joint) | <ApiBadge kind="command" /> | `1000 ms` | — | Convenience takes `vector<double>`; the request overload takes `Doubles` and returns `JointPositions` |
+| [`move_opening`](#move_opening) | <ApiBadge kind="operation" /> | no `default_timeout_ms` | `gripper` | [`OpeningMove`](#openingmove) only |
+| [`move_joint`](#move_joint) | <ApiBadge kind="operation" /> | no `default_timeout_ms` | `gripper` | [`JointMove`](#jointmove) only |
+| [`opening`](#opening) / [`joint`](#joint) | <ApiBadge kind="channel" /> | — | — | `on_frame` |
+| [`fault_changed`](#events) / [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | — | No module-specific event |
+
+## Methods & Operations
+
+> Namespace `fabot::gripper`. Every timeout is `std::chrono::milliseconds`.
+
+### Opening and Joint Reads
+
+#### get_opening
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="dual" />
+
+```cpp
+[[nodiscard]] double get_opening(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::types::Float64 get_opening(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### get_joint
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="dual" />
+
+Both overloads return `fabot::types::JointState`. On the current actuator, `positions[0]` equals the opening.
+
+```cpp
+[[nodiscard]] ::fabot::types::JointState get_joint(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::types::JointState get_joint(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+### Limit Accessors
+
+Convenience overloads use `double`. Request overloads use `Float64`. Velocity and force default to **8000 ms**. The other three pairs default to **1000 ms**. None of them take the `gripper` lock.
+
+```cpp
+[[nodiscard]] double get_<param>(std::chrono::milliseconds timeout = /*table*/) const;
+[[nodiscard]] double set_<param>(double value, std::chrono::milliseconds timeout = /*table*/) const;
+
+[[nodiscard]] ::fabot::types::Float64 get_<param>(
+    const ::fabot::types::Empty& request, std::chrono::milliseconds timeout = /*table*/) const;
+[[nodiscard]] ::fabot::types::Float64 set_<param>(
+    const ::fabot::types::Float64& request, std::chrono::milliseconds timeout = /*table*/) const;
+```
+
+| Getter | Setter | Default timeout | Description |
+|--------|--------|-----------------|-------------|
+| `get_velocity_limit` | `set_velocity_limit` | `8000 ms` | Normalized opening per second |
+| `get_force_limit` | `set_force_limit` | `8000 ms` | Force cap; returns the applied value |
+| `get_acceleration_limit` | `set_acceleration_limit` | `1000 ms` | Acceleration cap on the same axis |
+| `get_jerk_limit` | `set_jerk_limit` | `1000 ms` | Jerk cap on the same axis |
+| `get_default_duration` | `set_default_duration` | `1000 ms` | Duration used by `TimingMode::DEFAULT` (seconds) |
+
+Write the milliseconds from the table into `std::chrono::milliseconds{...}`. For the velocity cap:
+
+```cpp
+[[nodiscard]] double set_velocity_limit(
+    double value,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{8000}) const;
+```
+
+### Real-time Servo
+
+#### servo_opening
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="dual" />
+
+Send one opening target. This does not open a session.
+
+```cpp
+[[nodiscard]] double servo_opening(
+    double value,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::types::Float64 servo_opening(
+    const ::fabot::types::Float64& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### servo_joint
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="dual" />
+
+The convenience overload takes and returns `std::vector<double>`. The request overload takes `Doubles` and returns `JointPositions`.
+
+```cpp
+[[nodiscard]] std::vector<double> servo_joint(
+    const std::vector<double>& values,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::types::JointPositions servo_joint(
+    const ::fabot::types::Doubles& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+### Opening Motion Operations
+
+Both Operations **take only a request struct**. There is no `timeout` argument and no server deadline. They take this side's `gripper` lock (`queue`) and are cancellable. Handles expose `id()` / `get()` / `cancel()` / `on_event()`. Snapshot `feedback` is `Progress` and `result` is `Outcome`; both are `std::optional`.
+
+:::note Shared timing fields on the request
+`mode` defaults to `TimingMode::DEFAULT`. `duration`, `velocity`, `acceleration`, `jerk`, `wait_timeout`, and `tolerance` default to `0.0`. `duration` is the trajectory length under `DURATION` and must be greater than 0. Under `VELOCITY`, `velocity` must be in (0, 1]. Zero tolerance and zero wait budget use the slot default.
+:::
+
+#### move_opening
+
+<ApiMetaBar kind="operation" resource="gripper · queue" cancellable />
+
+```cpp
+[[nodiscard]] MoveOpeningOperation move_opening(
+    const ::fabot::gripper::OpeningMove& request) const;
+```
+
+**Parameter**: [`OpeningMove`](#openingmove) · **Returns**: `MoveOpeningOperation`
+
+#### move_joint
+
+<ApiMetaBar kind="operation" resource="gripper · queue" cancellable />
+
+`request.target` is `std::unique_ptr<fabot::types::Doubles>`. It must be non-null, and `values.size()` must be 1.
+
+```cpp
+[[nodiscard]] MoveJointOperation move_joint(
+    const ::fabot::gripper::JointMove& request) const;
+```
+
+**Parameter**: [`JointMove`](#jointmove) · **Returns**: `MoveJointOperation`
+
+## Channels
+
+The default QoS is `fabot::client::QosProfile::Latest`. A channel exposes `id()`, `descriptor()`, `on_frame(cb)`, `renew()`, and `close()`.
+
+| Method | Channel | Frame payload | Description |
+|--------|---------|---------------|-------------|
+| [`opening`](#opening) | `OpeningChannel` | `Float64` | `value` is the opening |
+| [`joint`](#joint) | `JointChannel` | `JointState` | Joint sample |
+
+#### opening
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] OpeningChannel opening(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+#### joint
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] JointChannel joint(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+```cpp
+auto ch = robot.left_gripper().opening();
+auto sub = ch.on_frame([](fabot::gripper::OpeningChannelEvent ev) {
+    if (const auto* frame = std::get_if<fabot::gripper::OpeningChannelFrame>(&ev)) {
+        std::cout << frame->sequence << ' ' << frame->payload.value << '\n';
+    }
+});
+sub.reset();
+ch.close();
+```
+
+## Events
+
+There is no module-specific event. `robot.left_gripper().events()` and `robot.right_gripper().events()` return `GripperEvents`.
+
+:::warning Callback thread
+Callbacks run on the SDK I/O thread. Do not call synchronous proxy methods. The argument is `Result<T>`; check it before reading the value.
+:::
+
+| Entry | Callback argument | Description |
+|-------|-------------------|-------------|
+| `events().fault_changed().subscribe(cb)` | `Result<FaultChangedEvent>` | Fault set for this gripper |
+| `events().lifecycle_changed().subscribe(cb)` | `Result<fabot::client::LifecycleChangedEvent>` | Lifecycle or health |
+| `events().subscribe(cb)` | `Result<fabot::client::Event>` | Wildcard subscription |
+
+## Types & Enums
+
+Defined in `<fabot/generated/gripper_generated.h>`. `using OpeningMove = OpeningMoveT`.
+
+### OpeningMove
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `target` | `double` | `0.0` | Target opening |
+| `tolerance` | `double` | `0.0` | Arrival tolerance; `0` uses the default |
+| `wait_timeout` | `double` | `0.0` | Wait budget (seconds); `0` uses the default |
+| `mode` | `fabot::types::TimingMode` | `DEFAULT` | Timing mode |
+| `velocity` | `double` | `0.0` | Normalized opening per second |
+| `acceleration` | `double` | `0.0` | Acceleration constraint |
+| `jerk` | `double` | `0.0` | Jerk constraint |
+| `duration` | `double` | `0.0` | Trajectory duration (seconds) |
+
+### JointMove
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `target` | `std::unique_ptr<fabot::types::Doubles>` | `nullptr` | Must be non-null, with `values` of length 1 |
+| `tolerance` / `wait_timeout` / `mode` / `velocity` / `acceleration` / `jerk` / `duration` | same as [`OpeningMove`](#openingmove) | same | Same timing fields |
+
+## Status, Faults & Concurrency
+
+### Status Bag
+
+There is no business field in a status bag. `get_slot_status()` is still on the shared skeleton, and its parsed result has no gripper fields. Read opening from `get_opening()` or the channel.
+
+### Resource Locking
+
+| Resource | Policy | Holders | Lock-free |
+|----------|--------|---------|-----------|
+| `gripper` | `queue` | `move_opening`, `move_joint` | Every Command |
+
+The two sides do not block each other. Moves on one side queue. `cancel()` aborts a running Operation.
+
+### Errors and Recovery
+
+Opening outside [0, 1], a null `JointMove.target`, a target whose length is not 1, `duration <= 0` under `DURATION`, or `velocity` outside (0, 1] under `VELOCITY` are rejected. Transport failure and timeout throw. `robot.left_gripper().get_faults()` returns this module's fault bag.
+
+<ApiDetails summary="Shared Proxy Members (common to all capability slots)">
+
+`GripperProxy` exposes the common capability Proxy skeleton. See [C++ API Reference Overview · The Shared Proxy Skeleton](./index.md#the-shared-proxy-skeleton):
+
+- **Health and lifecycle**: `health()`, `get_lifecycle()`, `get_slot_status()`, `get_faults()`, `self_check()`, `ping()`
+- **Handle and configuration**: `handle()`, `events()`, `get_config()`, `set_config()`
+
+</ApiDetails>
+
+## See Also
+
+- [C++ Gripper Example](../examples/gripper.md)
+- [C++ API Reference Overview](./index.md) · [Core Types and Enums](./types.md)
+- [Differences from Python](../usage/testing/migration.md)
+- [Python Gripper Reference](../../python/reference/gripper.md)

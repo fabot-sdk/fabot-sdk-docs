@@ -1,0 +1,551 @@
+---
+title: 灵巧手 Hand
+status: draft
+description: 灵巧手能力参考：左右手同一套 API、各自独立；开合度 0 为关闭配置、1 为打开配置，并按控制器关节顺序排列。17 个 Command、3 个 Operation、3 路通道；运动 Operation 占用资源 hand（queue）。到位等待缺省 10 秒，速度 / 力写入超时 8000 ms。
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# 灵巧手 Hand
+
+<ApiHeader
+  id="hand"
+  slots={['robot.left_hand', 'robot.right_hand']}
+  domain="motion"
+  version="1.1.0"
+  resource="hand (queue)"
+  importPath="from fabot.capabilities.hand import ArrivalThresholds, ArrivalThresholdsApplied, FingerTactile, HandTactile"
+  summary="多指灵巧手：逐关节开合度与关节角、速度 / 力上限、五指触觉、开合度与关节伺服，以及 3 个长时运动 Operation 和 3 路状态通道。左右手 API 相同、队列独立。"
+  traits={[
+    { label: '17 Commands', kind: 'command' },
+    { label: '3 Operations', kind: 'operation' },
+    { label: '3 Channels', kind: 'channel' },
+    { label: '1 侧别属性', kind: 'property' },
+  ]}
+/>
+
+## 核心概念与工作模型
+
+左右手（`robot.left_hand` / `robot.right_hand`）是同一套 API 的两个实例，各自持有资源 `hand`，策略 `queue`。两手可以同时运动；同一只手上的长时运动按提交顺序排队。查询、限值与伺服不占该资源：
+
+```mermaid
+flowchart LR
+    Read["开合度、关节与触觉\nCommand · 无锁"] --> Ctrl["手控制器"]
+    Servo["伺服\nservo_opening / servo_joint\nCommand · 无锁"] --> Ctrl
+    Motion["开合度 / 关节运动\nmove_opening / move_joint\nOperation"] --> Queue["资源锁 hand（queue）"]
+    Queue --> Ctrl
+    Ctrl --> Streams["数据通道\nopening / joint / tactile"]
+```
+
+- **开合度与关节角**：两者都是按手控制器 `joints` 顺序排列的数组。开合度 `0` 表示该关节的关闭配置，`1` 表示打开配置。`move_opening` 在当前开合度与目标之间逐关节线性插值。关节角单位为**弧度**。
+- **限值**：速度上限与力上限是与关节等长的数组。加速度、jerk 与缺省时长是单个标量。`set_velocity_limit` / `set_force_limit` 的默认超时是 **8000 ms**，对应的读取命令是 **1000 ms**。
+- **触觉**：`HandTactile` 按拇指、食指、中指、无名指、小指组织。每指是一个 [`FingerTactile`](#fingertactile)（`rows` / `cols` / `values` / `total_force`），手指对象可能为空。
+- **控制器状态机**：`move_opening`、`move_joint`、`move_joint_path` 接受 `OCS2` 或 `MOVEJ`。适配器会自行经 `HOLD` 进入 `MOVEJ`，不必先调用 `motion.set_mode`。
+- **时序求解**：`TimingMode.DEFAULT`（整数值 `0`）沿用槽位限值与 `get_default_duration()`；`DURATION` 按 `duration`（须 `> 0`）执行；`VELOCITY` 按 `velocity`（须 `> 0`）求解时间最优下界。开合度运动的速度单位是开合度/秒，关节运动是 rad/s。
+- **到位等待**：`set_arrival_thresholds` 的 `wait_timeout` 缺省 **10 秒**（与头部的 5 秒不同）。该写入只改内存，不持久化。
+
+## 快速上手
+
+```python
+from fabot import Robot
+from fabot.types import TimingMode
+
+with Robot.connect() as robot:
+    robot.wait_ready(["left_hand"])
+    hand = robot.left_hand
+
+    opening = hand.get_opening()
+    if not opening:
+        raise RuntimeError("开合度数组为空")
+    op = hand.move_opening(
+        [1.0] * len(opening),  # 1 表示打开配置
+        mode=TimingMode.DURATION,
+        duration=1.5,
+    )
+    result = op.wait(timeout=15.0)
+    if result is None or not result.success:
+        message = result.status_message if result is not None else "move_opening 超时"
+        raise RuntimeError(message)
+
+    tactile = hand.get_tactile()
+    thumb_force = tactile.thumb.total_force if tactile.thumb is not None else None
+    print(hand.side, result.success, thumb_force)
+```
+
+`robot.right_hand` 使用同一套调用，`side` 为 `"right"`，并占用自己的 `hand` 队列。
+
+## API 速查索引
+
+### 状态与传感
+
+| 入口 | 类型 | 默认超时 | 说明 |
+|------|------|----------|------|
+| [`get_opening`](#get_opening) | <ApiBadge kind="command" /> | `1000 ms` | 读取各关节开合度（`0` 关 / `1` 开） |
+| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | 读取关节位置、速度、力矩（别名 `get_joints`） |
+| [`get_tactile`](#get_tactile) | <ApiBadge kind="command" /> | `1000 ms` | 读取五指触觉阵列 |
+
+### 限值、阈值与伺服
+
+| 入口 | 类型 | 默认超时 | 说明 |
+|------|------|----------|------|
+| [逐关节速度与力上限](#逐关节速度与力上限) | <ApiBadge kind="command" /> | 读 `1000 ms` / 写 `8000 ms` | `get`/`set_velocity_limit` 与 `get`/`set_force_limit` |
+| [标量限值与默认时长](#标量限值与默认时长) | <ApiBadge kind="command" /> | `1000 ms` | 加速度、jerk 与缺省运动时长 |
+| [`get_arrival_thresholds`](#get_arrival_thresholds) / [`set_arrival_thresholds`](#set_arrival_thresholds) | <ApiBadge kind="command" /> | `1000 ms` | 读写到位容差；写入时 `wait_timeout` 缺省 `10 s` |
+| [`servo_opening`](#servo_opening) | <ApiBadge kind="command" /> | `1000 ms` | 下发一次开合度伺服目标 |
+| [`servo_joint`](#servo_joint) | <ApiBadge kind="command" /> | `1000 ms` | 下发一次关节伺服目标 |
+
+### 长时运动、通道与事件
+
+这三个 Operation 的 `deadline_ms` 为空，没有默认截止时间。
+
+| 入口 | 类型 | 资源锁 | 说明 |
+|------|------|--------|------|
+| [`move_opening`](#move_opening) | <ApiBadge kind="operation" /> | `hand` | 开合度运动，逐关节插值到开 / 闭配置 |
+| [`move_joint`](#move_joint) | <ApiBadge kind="operation" /> | `hand` | 关节弧度运动 |
+| [`move_joint_path`](#move_joint_path) | <ApiBadge kind="operation" /> | `hand` | 关节路点序列（至少 2 个路点） |
+| [`opening`](#opening) / [`joint`](#joint) / [`tactile`](#tactile) | <ApiBadge kind="channel" /> | — | 开合度、关节、触觉流 |
+| [`fault_changed`](#事件) / [`lifecycle_changed`](#事件) | <ApiBadge kind="event" /> | — | 故障集合与生命周期变化 |
+
+## 代理属性
+
+| 属性 | 类型 | 说明 |
+|------|------|------|
+| `side` | `str` | 只读侧别。`robot.left_hand.side` 为 `"left"`，`robot.right_hand.side` 为 `"right"` |
+
+## 方法与操作
+
+> 参数名与默认值以签名块为准。未标 `*` 的参数可按位置或关键字传入，`*` 之后的只能按关键字传入。字段名用下划线写法（如 `joint_tolerance`、`total_force`）；生成对象同时接受同义的驼峰别名（如 `totalForce`），后文只写下划线名。
+
+### 状态与传感读取
+
+#### get_opening
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+读取各关节开合度。代理把 `Doubles` 解包为 `list[float]`。顺序与控制器 `joints` 一致，`0` 为关闭配置，`1` 为打开配置。
+
+```python
+get_opening(*, timeout_ms: int = 1000) -> list[float]
+```
+
+#### get_joint
+
+<ApiMetaBar kind="command" timeout="1000 ms" alias="get_joints" />
+
+读取当前关节采样：位置（弧度）、速度、力矩与时间戳。`get_joints` 是同一方法的别名。
+
+```python
+get_joint(*, timeout_ms: int = 1000) -> JointState
+```
+
+**返回**：[`JointState`](./types.md)（`positions` / `velocities` / `efforts` / `stamp_ns`）
+
+#### get_tactile
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+读取五指触觉阵列与各指总接触力。
+
+```python
+get_tactile(*, timeout_ms: int = 1000) -> HandTactile
+```
+
+**返回**：[`HandTactile`](#handtactile)
+
+```python
+tactile = robot.right_hand.get_tactile()
+if tactile.thumb is not None:
+    print(tactile.thumb.total_force, tactile.index.total_force if tactile.index else None)
+```
+
+### 逐关节速度与力上限
+
+速度上限与力上限是与关节等长的数组，签名相同。读取默认超时 **`1000 ms`**，写入默认超时 **`8000 ms`**。代理把 `Doubles` 解包为 `list[float]`，写入返回**实际生效**的数组。两者都不占资源 `hand`。
+
+```python
+get_velocity_limit(*, timeout_ms: int = 1000) -> list[float]
+set_velocity_limit(values: list[float], *, timeout_ms: int = 8000) -> list[float]
+get_force_limit(*, timeout_ms: int = 1000) -> list[float]
+set_force_limit(values: list[float], *, timeout_ms: int = 8000) -> list[float]
+```
+
+| 读命令 | 写命令 | 默认超时 | 说明 |
+|--------|--------|----------|------|
+| `get_velocity_limit` | `set_velocity_limit` | `1000 / 8000 ms` | 按关节排列的速度上限 |
+| `get_force_limit` | `set_force_limit` | `1000 / 8000 ms` | 按关节排列的力上限 |
+
+要更短或更长的等待，显式传入 `timeout_ms`。
+
+```python
+current = robot.left_hand.get_velocity_limit()
+applied = robot.left_hand.set_velocity_limit(current)
+```
+
+### 标量限值与默认时长
+
+加速度、jerk 与缺省时长是单个 `float`，不是逐关节数组。`set_*` 返回写入后的生效值（`Float64` 解包为 `float`）。默认超时均为 **`1000 ms`**。
+
+```python
+get_<param>(*, timeout_ms: int = 1000) -> float
+set_<param>(value: float, *, timeout_ms: int = 1000) -> float
+```
+
+| 读命令 | 写命令 | 单位 | 说明 |
+|--------|--------|------|------|
+| `get_acceleration_limit` | `set_acceleration_limit` | 标量 | 加速度上限 |
+| `get_jerk_limit` | `set_jerk_limit` | 标量 | 加加速度上限 |
+| `get_default_duration` | `set_default_duration` | `s` | `TimingMode.DEFAULT` 下的缺省运动时长 |
+
+```python
+robot.left_hand.set_acceleration_limit(1.0)
+robot.left_hand.get_default_duration()
+```
+
+### 到位判定阈值
+
+#### get_arrival_thresholds
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+```python
+get_arrival_thresholds(*, timeout_ms: int = 1000) -> ArrivalThresholds
+```
+
+**返回**：[`ArrivalThresholds`](#arrivalthresholds)
+
+#### set_arrival_thresholds
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+整体替换到位判定阈值，返回结果与实际生效值。只改内存，不持久化，后续运动使用新值。
+
+```python
+set_arrival_thresholds(
+    *,
+    joint_tolerance: float = 0.02,
+    wait_timeout: float = 10.0,
+    timeout_ms: int = 1000,
+) -> ArrivalThresholdsApplied
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `joint_tolerance` | `float` | `0.02` | 关节到位容差（弧度）；须为有限正数 |
+| `wait_timeout` | `float` | `10.0` | 在运动时长之上追加的到位等待上限（秒） |
+| `timeout_ms` | `int` | `1000` | 单次调用超时（毫秒） |
+
+**返回**：[`ArrivalThresholdsApplied`](#arrivalthresholdsapplied)
+
+### 实时伺服
+
+短周期命令，不进入 `hand` 队列，也不建立持久任务句柄。
+
+:::warning 伺服安全约定
+伺服只下发单次目标。停止跟随时要显式再发一个保持目标，不要依赖客户端断连，见 [并发与安全](../usage/basics/concurrency-and-safety.md)。
+:::
+
+#### servo_opening
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+下发一次开合度伺服目标，返回生效后的开合度数组。
+
+```python
+servo_opening(values: list[float], *, timeout_ms: int = 1000) -> list[float]
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `values` | `list[float]` | <ApiBadge kind="required" /> | 目标开合度，顺序与 `get_opening()` 相同 |
+| `timeout_ms` | `int` | `1000` | 单次调用超时（毫秒） |
+
+#### servo_joint
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+下发一次关节伺服目标。代理把 `JointPositions` 解包为 `list[float]` 后返回生效位置。
+
+```python
+servo_joint(positions: list[float], *, timeout_ms: int = 1000) -> list[float]
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `positions` | `list[float]` | <ApiBadge kind="required" /> | 目标关节角（弧度） |
+| `timeout_ms` | `int` | `1000` | 单次调用超时（毫秒） |
+
+### 长时运动操作
+
+3 个 `move_*` 都是长时 **Operation**：调用立即返回句柄，占用该手自己的资源 `hand` 并按 `queue` 排队。句柄支持 `id` / `get()` / `wait()` / `cancel()` / `events()`，也可作迭代器与 `with` 上下文管理器。反馈为 [`Progress`](./types.md)，终态结果为 [`Outcome`](./types.md)。见 [命令与长时操作](../usage/basics/commands-operations.md)。
+
+:::note 三个运动 Operation 共用的时序参数
+下列关键字在 `move_opening`、`move_joint`、`move_joint_path` 上语义相同。签名里 `duration` 排在最后。
+
+| 参数 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `mode` | `TimingMode` | `TimingMode.DEFAULT`（`0`） | `DEFAULT` 沿用槽位缺省；`DURATION` 使用 `duration`；`VELOCITY` 按速度约束求解时间最优下界 |
+| `duration` | `float` | `0.0` | 总时长（秒）；仅 `DURATION` 且须 `> 0` |
+| `velocity` | `float` | `0.0` | `VELOCITY` 时须 `> 0`。开合度运动单位为开合度/秒，关节运动为 rad/s |
+| `acceleration` | `float` | `0.0` | 加速度约束（`VELOCITY` 可选） |
+| `jerk` | `float` | `0.0` | 加加速度约束（`VELOCITY` 可选） |
+| `wait_timeout` | `float` | `0.0` | 本次运动的到位等待（秒）；`0` 沿用槽位缺省（阈值缺省 10 秒） |
+:::
+
+#### move_opening
+
+<ApiMetaBar kind="operation" resource="hand · queue" cancellable />
+
+开合度运动。目标按关节从当前开合度线性插值到开 / 闭配置。`tolerance` 使用开合度单位。
+
+```python
+move_opening(
+    target: list[float],
+    *,
+    tolerance: float = 0.0,
+    wait_timeout: float = 0.0,
+    mode: TimingMode = TimingMode.DEFAULT,
+    velocity: float = 0.0,
+    acceleration: float = 0.0,
+    jerk: float = 0.0,
+    duration: float = 0.0,
+) -> MoveOpeningOperation
+```
+
+| 特有参数 | 类型 | 必填 / 默认 | 说明 |
+|----------|------|-------------|------|
+| `target` | `list[float]` | <ApiBadge kind="required" /> | 目标开合度；`0` 关闭配置，`1` 打开配置 |
+| `tolerance` | `float` | `0.0` | 开合度到位容差；`0` 沿用槽位缺省 |
+
+**返回**：`MoveOpeningOperation`
+
+#### move_joint
+
+<ApiMetaBar kind="operation" resource="hand · queue" cancellable />
+
+关节弧度运动。`tolerance` 单位为弧度。
+
+```python
+move_joint(
+    target: list[float],
+    *,
+    tolerance: float = 0.0,
+    wait_timeout: float = 0.0,
+    mode: TimingMode = TimingMode.DEFAULT,
+    velocity: float = 0.0,
+    acceleration: float = 0.0,
+    jerk: float = 0.0,
+    duration: float = 0.0,
+) -> MoveJointOperation
+```
+
+| 特有参数 | 类型 | 必填 / 默认 | 说明 |
+|----------|------|-------------|------|
+| `target` | `list[float]` | <ApiBadge kind="required" /> | 目标关节角（弧度），顺序与控制器 `joints` 一致 |
+| `tolerance` | `float` | `0.0` | 关节到位容差（弧度）；`0` 沿用槽位缺省 |
+
+**返回**：`MoveJointOperation`
+
+#### move_joint_path
+
+<ApiMetaBar kind="operation" resource="hand · queue" cancellable />
+
+沿关节路点序列运动。至少 2 个路点，从当前关节衔接到第一个路点。
+
+```python
+move_joint_path(
+    waypoints: list[JointPositions],
+    *,
+    tolerance: float = 0.0,
+    wait_timeout: float = 0.0,
+    mode: TimingMode = TimingMode.DEFAULT,
+    velocity: float = 0.0,
+    acceleration: float = 0.0,
+    jerk: float = 0.0,
+    duration: float = 0.0,
+) -> MoveJointPathOperation
+```
+
+| 特有参数 | 类型 | 必填 / 默认 | 说明 |
+|----------|------|-------------|------|
+| `waypoints` | `list[JointPositions]` | <ApiBadge kind="required" /> | 路点列表，至少 2 个，单位弧度 |
+| `tolerance` | `float` | `0.0` | 终点到位容差（弧度）；`0` 沿用槽位缺省 |
+
+**返回**：`MoveJointPathOperation`
+
+## 数据通道
+
+打开通道即建立租约并返回类型化 Channel（`frames()` 迭代、`next()` 取单帧、`renew()` 续租、`close()` 或 `with` 释放）。默认 `qos_profile="latest"`。见 [事件与数据通道](../usage/data/events-channels.md)。
+
+命令 `get_opening()` 把 `Doubles` 解包成 `list[float]`；通道帧的 payload 仍是 `Doubles`。
+
+| 方法 | 通道类 | 帧 payload | 说明 |
+|------|--------|------------|------|
+| [`opening`](#opening) | `OpeningChannel` | [`Doubles`](./types.md) | 各关节开合度 |
+| [`joint`](#joint) | `JointChannel` | [`JointState`](./types.md) | 关节位置、速度、力矩 |
+| [`tactile`](#tactile) | `TactileChannel` | [`HandTactile`](#handtactile) | 五指触觉阵列 |
+
+#### opening
+
+<ApiMetaBar kind="channel" />
+
+```python
+opening(qos_profile: str = "latest") -> OpeningChannel
+```
+
+#### joint
+
+<ApiMetaBar kind="channel" />
+
+```python
+joint(qos_profile: str = "latest") -> JointChannel
+```
+
+#### tactile
+
+<ApiMetaBar kind="channel" />
+
+```python
+tactile(qos_profile: str = "latest") -> TactileChannel
+```
+
+```python
+with robot.left_hand.tactile(qos_profile="latest") as ch:
+    frame = next(ch.frames(poll_timeout_ms=100, timeout_ms=2000))
+    thumb = frame.payload.thumb
+    if thumb is not None:
+        print(frame.sequence, thumb.total_force)
+```
+
+## 事件
+
+经 `robot.left_hand.events` / `robot.right_hand.events` 订阅。本模块没有额外专属事件。
+
+:::warning 回调线程约束
+事件回调在 SDK I/O 线程执行，必须保持轻量，**禁止调用任何阻塞 API**。
+:::
+
+| 入口 | 事件类型 | payload | 说明 |
+|------|----------|---------|------|
+| `events.fault_changed` | `FaultChangedEvent` | `event.faults`：`Faults` | 该手故障集合变化 |
+| `events.lifecycle_changed` | `LifecycleChangedEvent` | `event.lifecycle`：`CapabilityLifecycleSnapshot` | 生命周期或健康度变化 |
+| `events.subscribe(cb)` | 通配订阅 | 原始 `Event` | 订阅该手全部事件 |
+
+## 数据类型与枚举
+
+### FingerTactile
+
+单指触觉阵列。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `rows` | `int` | `0` | 阵列行数 |
+| `cols` | `int` | `0` | 阵列列数 |
+| `values` | `list[float]` | `[]` | 触觉采样，长度与 `rows * cols` 对应 |
+| `total_force` | `float` | `0.0` | 该指总接触力 |
+
+### HandTactile
+
+五指触觉。任一手指字段都可能是 `None`。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `thumb` | [`FingerTactile`](#fingertactile) `\| None` | `None` | 拇指 |
+| `index` | [`FingerTactile`](#fingertactile) `\| None` | `None` | 食指 |
+| `middle` | [`FingerTactile`](#fingertactile) `\| None` | `None` | 中指 |
+| `ring` | [`FingerTactile`](#fingertactile) `\| None` | `None` | 无名指 |
+| `pinky` | [`FingerTactile`](#fingertactile) `\| None` | `None` | 小指 |
+| `timestamp_us` | `int` | `0` | 采样时间戳（微秒） |
+
+### ArrivalThresholds
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `joint_tolerance` | `float` | `0.02` | 关节到位容差（弧度）；须为有限正数 |
+| `wait_timeout` | `float` | `10.0` | 追加到位等待上限（秒） |
+
+### ArrivalThresholdsApplied
+
+`set_arrival_thresholds()` 的返回体。
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `outcome` | [`Outcome`](./types.md) `\| None` | 本次设置的结果 |
+| `applied` | [`ArrivalThresholds`](#arrivalthresholds) `\| None` | 实际生效的阈值 |
+
+### OpeningMove
+
+`move_opening` 的请求体。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `target` | `list[float]` | `[]` | 目标开合度 |
+| `tolerance` | `float` | `0.0` | 开合度到位容差；`0` 沿用缺省 |
+| `wait_timeout` / `mode` / `velocity` / `acceleration` / `jerk` / `duration` | `float` / `TimingMode` | `0.0` / `DEFAULT` | 见 [共用时序参数](#长时运动操作) |
+
+### JointMove
+
+`move_joint` 的请求体。这里的 `target` 是 `list[float]`，不是 `JointPositions`。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `target` | `list[float]` | `[]` | 目标关节角（弧度） |
+| `tolerance` | `float` | `0.0` | 关节到位容差（弧度） |
+| `wait_timeout` / `mode` / `velocity` / `acceleration` / `jerk` / `duration` | `float` / `TimingMode` | `0.0` / `DEFAULT` | 见 [共用时序参数](#长时运动操作) |
+
+### JointPath
+
+`move_joint_path` 的请求体。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `waypoints` | `list[JointPositions]` | `[]` | 关节路点，至少 2 个 |
+| `tolerance` | `float` | `0.0` | 终点到位容差（弧度） |
+| `wait_timeout` / `mode` / `velocity` / `acceleration` / `jerk` / `duration` | `float` / `TimingMode` | `0.0` / `DEFAULT` | 见 [共用时序参数](#长时运动操作) |
+
+<ApiDetails summary="本模块引用的公共类型（详见「通用类型与枚举」）">
+
+- 运动与传感：`JointState`、`JointPositions`、`Doubles`
+- 时序与任务：`TimingMode`（`DEFAULT` / `DURATION` / `VELOCITY`）、`Progress`、`Outcome`
+
+字段定义见 [通用类型与枚举](./types.md)。
+
+</ApiDetails>
+
+## 状态、故障与资源并发
+
+### 状态说明
+
+本模块**没有 `status()` 状态袋**。开合度、关节与触觉得用对应的 `get_*` 或数据通道；槽位可用性用 `health()` / `lifecycle()`。
+
+### 资源锁与并发
+
+| 资源 | 策略 | 占用成员 | 不占资源 |
+|------|------|----------|----------|
+| `hand` | `queue` | `move_opening`、`move_joint`、`move_joint_path` | 查询、限值、到位阈值、伺服 |
+
+左右手各有自己的 `hand` 队列，互不阻塞。同一只手上的运动 Operation 按提交顺序排队，均可 `cancel()`。Command 的 `timeout_ms` 是单次调用超时；Operation 没有默认 `deadline_ms`。
+
+### 常见错误与故障处理
+
+- **参数无效**：`mode=DURATION` 时 `duration <= 0`，`mode=VELOCITY` 时 `velocity <= 0`，或 `move_joint_path` 路点少于 2 个。
+- **状态机**：三个运动 Operation 接受 `OCS2` 或 `MOVEJ`。适配器会经 `HOLD` 进入 `MOVEJ`，不要求先调用 `motion.set_mode`。
+- **故障袋**：`robot.left_hand.faults()` 返回 `Faults`（`revision` + `records`）。可读文本用 `Catalogs.format_fault(record)`，见 [文本目录 Catalogs](./catalogs.md) 与 [诊断码参考](./error-codes.md)。
+
+<ApiDetails summary="公共 Proxy 成员（所有能力槽位通用）">
+
+`HandProxy` 同时暴露标准能力 Proxy 骨架，详见 [参考总览 · 统一的 Proxy 骨架](./index.md#统一的-proxy-骨架)：
+
+- **健康与生命周期**：`health() -> SlotHealth`、`lifecycle() -> CapabilityLifecycleSnapshot`、`faults() -> Faults`、`self_check(...)`、`ping(...)`
+- **标识与配置**：`slot_id`、`handle`、`has_adapter`、`as_adapter(type)`、`get_config()`、`set_config(cfg)`、`edit_config()`
+
+</ApiDetails>
+
+## 相关
+
+- [灵巧手使用示例](../examples/hand.md)
+- [运动 Motion](./motion.md)
+- [坐标系 API](./frames.md) · [通用类型与枚举](./types.md)
+- [命令与长时操作](../usage/basics/commands-operations.md) · [状态、故障与生命周期](../usage/data/status-faults.md)
+- [C++ 灵巧手参考](../../cpp/reference/hand.md)

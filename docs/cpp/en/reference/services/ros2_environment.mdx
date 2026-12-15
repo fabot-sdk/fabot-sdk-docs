@@ -1,0 +1,134 @@
+---
+title: ROS 2 Environment (Ros2Environment)
+status: draft
+description: "C++ runtime environment reference. domain_id defaults to 55, with start_router plus listen and connect addresses. Entry point robot.environments().ros2(). There is no start or stop. set_config returns void."
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
+
+# ROS 2 Environment (Ros2Environment)
+
+<ApiHeader
+  id="fabot_env_ros2"
+  slots={['robot.environments().ros2()']}
+  domain="—"
+  version="0.1.0"
+  importPath="#include <fabot/environments.hpp>"
+  summary="fabot::Ros2EnvironmentHandle reads and writes the communication domain of environment fabot_env_ros2. The identity has an id and a version and no capability domain. There is no process control. set_config returns void."
+  traits={[
+    { label: 'Config read/write', kind: 'property' },
+  ]}
+/>
+
+## Core Concepts & Environment Model
+
+`robot.environments().ros2()` only reads and writes config. Process start and stop live on the [ROS 2 service](./ros2.md).
+
+```mermaid
+flowchart LR
+    Env["robot.environments().ros2()"] --> Cfg["communication"]
+    Cfg --> Units["Processes launched later"]
+```
+
+- **There is no `start()`, `stop()`, or `edit_config()`.** A change restarts every running unit whose environment chain includes `fabot_env_ros2`. Those processes read the new values the next time they start.
+- **Fields on this page follow the current C++ header.** `domain_id` defaults to `55`. `start_router` defaults to `true`. `router` and `node` are address lists, and the header has no `owned` / `attach` enum.
+- The current Python client defaults `CommunicationConfig.domain_id` to `0` and sets `router` to `owned` or `attach`. That shape is on the [Python environment page](../../../python/reference/services/ros2_environment.md).
+
+## Quick Start
+
+```cpp
+#include <fabot/robot.hpp>
+
+int main() {
+    auto conn = fabot::Robot::connect("127.0.0.1", 7557).get();
+    if (!conn) return 1;
+    auto robot = std::move(conn.value());
+
+    auto& env = robot.environments().ros2();
+    auto cfg = env.get_config();
+    cfg.communication.domain_id = 42;
+    cfg.communication.localhost_only = true;
+    env.set_config(cfg);
+    return 0;
+}
+```
+
+## API Quick Index
+
+| Entry | Kind | Default timeout | Resource | Description |
+|------|------|----------|--------|------|
+| [`get_config`](#get_config) | <ApiBadge kind="command" /> | — | — | Read `Ros2EnvironmentConfig` |
+| [`set_config`](#set_config) | <ApiBadge kind="command" /> | — | — | Write the whole document |
+
+Headers: `<fabot/environments.hpp>` and `<fabot/environments/ros2.hpp>`.
+
+## Methods
+
+### get_config
+
+<ApiMetaBar kind="command" />
+
+```cpp
+[[nodiscard]] fabot::environments::ros2::Ros2EnvironmentConfig get_config() const;
+```
+
+### set_config
+
+<ApiMetaBar kind="command" />
+
+```cpp
+void set_config(const fabot::environments::ros2::Ros2EnvironmentConfig& config) const;
+```
+
+Writes domain `communication` for environment id `fabot_env_ros2` and returns `void`. There is no `only_domains` argument.
+
+## Channels
+
+There is no data channel.
+
+## Events
+
+There is no event entry.
+
+## Types & Enums
+
+### Ros2EnvironmentConfig
+
+Domain `communication`. Type `fabot::environments::ros2::Ros2EnvironmentConfig`.
+
+### CommunicationConfig
+
+| Field | Type | Default | Description |
+|------|------|------|------|
+| `domain_id` | `int64_t` | `55` | Domain id |
+| `localhost_only` | `bool` | `false` | Keep traffic on this host |
+| `start_router` | `bool` | `true` | Start the router |
+| `router` | [`CommunicationRouterConfig`](#communicationrouterconfig) | see below | Router listen and connect |
+| `node` | [`CommunicationNodeConfig`](#communicationnodeconfig) | see below | Node listen and connect |
+
+### CommunicationRouterConfig
+
+| Field | Type | Default |
+|------|------|------|
+| `listen` | `vector<string>` | `tcp/localhost:7447` |
+| `connect` | `vector<string>` | `tcp/6.6.6.6:7447` |
+
+### CommunicationNodeConfig
+
+| Field | Type | Default |
+|------|------|------|
+| `connect` | `vector<string>` | `tcp/localhost:7447` |
+| `listen` | `vector<string>` | empty |
+
+## Status, Faults & Concurrency
+
+There is no process state, no resource lock, and no environment-specific fault catalog.
+
+## See Also
+
+- [Services overview](./index.md)
+- [ROS 2 service](./ros2.md)
+- [Service configuration](../../usage/configuration/services.md)
+- [Python ROS 2 environment](../../../python/reference/services/ros2_environment.md)

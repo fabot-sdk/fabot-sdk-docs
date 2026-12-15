@@ -1,0 +1,579 @@
+---
+title: Voice
+status: draft
+description: "Voice hardware reference: volume and mute, wake word, microphone capture, and speaker playback. Slot robot.voice. listen takes speaker and microphone; playback and wake-word configuration take speaker. The policy is reject. Transcription is not part of this module."
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# Voice
+
+<ApiHeader
+  id="voice"
+  slots={['robot.voice']}
+  domain="interaction"
+  version="1.1.0"
+  resource="speaker, microphone (reject)"
+  importPath="from fabot.capabilities.voice import CaptureChunk, CaptureEnd, CaptureSummary, PlaybackEvent, PlaybackState, VoiceActivity, VoiceStatus, VoiceStatusApplied, WakeEvent"
+  summary="Drive the voice hardware: volume, mute, wake word, one capture round, and either file playback or chunked streaming. Transcription, intent, and spoken replies are not in this module."
+  traits={[
+    { label: '8 Commands', kind: 'command' },
+    { label: '3 Operations', kind: 'operation' },
+    { label: '3 Channels', kind: 'channel' },
+    { label: 'status() available', kind: 'property' },
+  ]}
+/>
+
+## Core Concepts & Working Model
+
+This module covers the microphone, the speaker, and the wake hardware. Transcription and spoken replies live on the `robot.skills.voice_aiui` skill. See [Skills and Extensions](../usage/configuration/skills.md).
+
+```mermaid
+flowchart LR
+    Ctrl["Volume, mute, stop, status\nCommand · no lock"] --> Dev["Voice device"]
+    WakeCfg["configure_wakeword"] --> Spk["speaker · reject"]
+    Play["play_audio / begin_playback / write_audio"] --> Spk
+    Listen["listen"] --> Both["speaker + microphone · reject"]
+    Spk --> Dev
+    Both --> Dev
+    Dev --> Ch["wake / capture / playback channels"]
+```
+
+- **Volume and mute are separate.** [`set_volume`](#set_volume) is a linear gain in **[0.0, 1.0]**. Values outside that range are rejected. A volume of `0.0` is not mute. [`set_mute(False)`](#set_mute) restores the volume from before the mute.
+- **Wake word.** [`configure_wakeword`](#configure_wakeword) writes the phrase onto the wake board, and it survives power loss. `keyword` is lowercase tone-number pinyin separated by spaces, for example `ji4 ling2 xian1 sheng1`. An empty or malformed phrase is rejected. `threshold` is in **[0, 4095]**, default `1000`; a larger value is harder to trigger. This call does not change the switch from [`set_wakeword_enabled`](#set_wakeword_enabled).
+- **Capture.** When `wake_cue` is true, [`listen`](#listen) plays the wake prompt, then publishes PCM on the [`capture`](#capture) channel until voice-activity detection, the duration cap, [`stop`](#stop) / [`stop_capture`](#stop_capture), or [`cancel()`](#listen). The caller chooses `session_id`, and every chunk echoes it. Capture blocks are fixed at **16 kHz, mono, signed 16-bit little endian**.
+- **Two ways to play.** [`play_audio`](#play_audio) plays a URI the robot can read. For live audio, [`begin_playback`](#begin_playback) opens a session and [`write_audio`](#write_audio) pushes blocks. `final=True` closes the session after that block is queued. Watch the [`playback`](#playback) channel for progress. Operation feedback is empty.
+- **Reject, not queue.** `listen` holds `speaker` and `microphone` until it finishes. `play_audio` and `configure_wakeword` hold `speaker` until they finish. `begin_playback` and `write_audio` take `speaker` for that call. The policy is `reject`: a busy lock fails the new call immediately. Volume, mute, stop, status, and `stop_capture` take neither resource.
+- **Two clocks.** `timeout_ms` bounds one RPC. The server deadline `default_timeout_ms` is **60000 ms** for `listen` and **30000 ms** for `play_audio` and `configure_wakeword`. Feedback on all three Operations is an empty message. Terminal results are [`CaptureSummary`](#capturesummary), [`Outcome`](./types.md), and [`WakewordApplied`](#wakewordapplied). `wait()` / `get()` timeouts are separate.
+- **Two activity fields.** `activity` inside [`get_status()`](#get_status) is the integer [`VoiceActivity`](#voiceactivity). `activity` inside [`status()`](#status) is the string enum [`Activity`](#activity) (`idle` / `listening` / `speaking`).
+
+Documented field names are snake_case (`session_id`, `wake_cue`, `sample_rate`, `buffered_bytes`). The same objects also accept camelCase aliases (`sessionId`, `wakeCue`, `sampleRate`, `bufferedBytes`).
+
+## Quick Start
+
+```python
+from fabot import Robot
+
+with Robot.connect() as robot:
+    robot.wait_ready(["voice"])
+
+    applied = robot.voice.set_volume(0.4)
+    if applied.outcome and not applied.outcome.success:
+        raise RuntimeError(applied.outcome.status_message)
+
+    op = robot.voice.play_audio("file:///opt/fabot/assets/hello.wav")
+    result = op.wait(timeout=15.0)
+    if result is None or not result.success:
+        message = result.status_message if result else "playback failed"
+        raise RuntimeError(message)
+    print(robot.voice.status().activity)
+```
+
+The URI is read on the robot, not as a file object in this process.
+
+## API Quick Index
+
+### Volume, Mute, and Status
+
+| Entry | Kind | Default timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`set_volume`](#set_volume) | <ApiBadge kind="command" /> | `3000 ms` | — | Linear gain in [0.0, 1.0] |
+| [`set_mute`](#set_mute) | <ApiBadge kind="command" /> | `1000 ms` | — | Mute, or restore the pre-mute volume |
+| [`stop`](#stop) | <ApiBadge kind="command" /> | `1000 ms` | — | Stop the current playback or capture |
+| [`get_status`](#get_status) | <ApiBadge kind="command" /> | `1000 ms` | — | Full snapshot; alias `get_state` |
+
+### Wake Word and Capture
+
+| Entry | Kind | Timeout / deadline | Resource | Description |
+|-------|------|--------------------|----------|-------------|
+| [`set_wakeword_enabled`](#set_wakeword_enabled) | <ApiBadge kind="command" /> | `timeout_ms=1000` | — | Toggle only |
+| [`configure_wakeword`](#configure_wakeword) | <ApiBadge kind="operation" /> | `default_timeout_ms=30000` | `speaker` | Write phrase and threshold; result is [`WakewordApplied`](#wakewordapplied) |
+| [`listen`](#listen) | <ApiBadge kind="operation" /> | `default_timeout_ms=60000` | `speaker` + `microphone` | One capture round; result is [`CaptureSummary`](#capturesummary) |
+| [`stop_capture`](#stop_capture) | <ApiBadge kind="command" /> | `timeout_ms=3000` | — | End that `session_id` normally; an unknown session is an accepted no-op |
+
+### Playback, Channels, and Events
+
+| Entry | Kind | Timeout / deadline | Resource | Description |
+|-------|------|--------------------|----------|-------------|
+| [`play_audio`](#play_audio) | <ApiBadge kind="operation" /> | `default_timeout_ms=30000` | `speaker` | Play one URI |
+| [`begin_playback`](#begin_playback) | <ApiBadge kind="command" /> | `timeout_ms=3000` | `speaker` | Open a stream; default 16000 Hz, mono |
+| [`write_audio`](#write_audio) | <ApiBadge kind="command" /> | `timeout_ms=3000` | `speaker` | Push one PCM block; `final=True` closes the session |
+| [`wake`](#wake) / [`capture`](#capture) / [`playback`](#playback) | <ApiBadge kind="channel" /> | — | — | Wake hits, capture blocks, playback state |
+| [`audio_wake_word_detected`](#events) | <ApiBadge kind="event" /> | — | — | Wake-word hit; payload is [`WakeEvent`](#wakeevent) |
+| [`fault_changed`](#events) / [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | — | Fault set and lifecycle |
+
+## Methods & Operations
+
+> Parameters after `*` are keyword-only. `outcome` on a result may be empty; test it before reading `success`.
+
+### Volume, Mute, and Stop
+
+#### set_volume
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+Set the linear gain. This call does not take `speaker`.
+
+```python
+set_volume(volume: float, *, timeout_ms: int = 3000) -> VoiceStatusApplied
+```
+
+| Parameter | Type | Required / default | Description |
+|-----------|------|--------------------|-------------|
+| `volume` | `float` | <ApiBadge kind="required" /> | Must be in [0.0, 1.0]. `0.0` is not mute |
+| `timeout_ms` | `int` | `3000` | RPC timeout (milliseconds) |
+
+**Returns**: [`VoiceStatusApplied`](#voicestatusapplied)
+
+#### set_mute
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Mute or unmute. Unmute restores the pre-mute volume. It does not set the volume to 1.
+
+```python
+set_mute(muted: bool, *, timeout_ms: int = 1000) -> VoiceStatusApplied
+```
+
+| Parameter | Type | Required / default | Description |
+|-----------|------|--------------------|-------------|
+| `muted` | `bool` | <ApiBadge kind="required" /> | `True` mutes, `False` unmutes |
+| `timeout_ms` | `int` | `1000` | RPC timeout (milliseconds) |
+
+**Returns**: [`VoiceStatusApplied`](#voicestatusapplied)
+
+#### stop
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Stop the current playback or capture. It takes neither `speaker` nor `microphone`, so it can run while `listen` or `play_audio` holds a lock.
+
+```python
+stop(*, timeout_ms: int = 1000) -> VoiceStatusApplied
+```
+
+**Returns**: [`VoiceStatusApplied`](#voicestatusapplied)
+
+#### get_status
+
+<ApiMetaBar kind="command" timeout="1000 ms" alias="get_state" />
+
+Read the hardware snapshot. `get_state` is an alias. The call takes no resource. Compared with [`status()`](#status), the snapshot also carries volume, mute, and the wake-word switch.
+
+```python
+get_status(*, timeout_ms: int = 1000) -> VoiceStatusApplied
+```
+
+**Returns**: [`VoiceStatusApplied`](#voicestatusapplied)
+
+### Wake Word
+
+#### set_wakeword_enabled
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Toggle wake detection only. The stored phrase is left unchanged.
+
+```python
+set_wakeword_enabled(enabled: bool, *, timeout_ms: int = 1000) -> VoiceStatusApplied
+```
+
+| Parameter | Type | Required / default | Description |
+|-----------|------|--------------------|-------------|
+| `enabled` | `bool` | <ApiBadge kind="required" /> | Whether wake-word detection is on |
+| `timeout_ms` | `int` | `1000` | RPC timeout (milliseconds) |
+
+**Returns**: [`VoiceStatusApplied`](#voicestatusapplied)
+
+#### configure_wakeword
+
+<ApiMetaBar kind="operation" timeout="deadline 30000 ms" resource="speaker · reject" cancellable />
+
+Write the wake phrase and threshold to the board. The call returns a handle immediately, takes `speaker` with policy `reject`, and has a 30 s server deadline. Feedback is empty. The terminal result is [`WakewordApplied`](#wakewordapplied). `confirmed` is true only when the board acknowledges the phrase. A transport acknowledgement alone leaves `confirmed` false; verify by speaking the phrase.
+
+```python
+configure_wakeword(*, keyword: str, threshold: int = 1000) -> ConfigureWakewordOperation
+```
+
+| Parameter | Type | Required / default | Description |
+|-----------|------|--------------------|-------------|
+| `keyword` | `str` | <ApiBadge kind="required" /> | Lowercase tone-number pinyin, space-separated, such as `ji4 ling2 xian1 sheng1` |
+| `threshold` | `int` | `1000` | Sensitivity in [0, 4095]; larger is harder to trigger |
+
+The handle exposes `id` / `get()` / `wait()` / `cancel()` / `events()`. On a successful terminal state, `wait()` returns [`WakewordApplied`](#wakewordapplied).
+
+### Capture Session
+
+#### listen
+
+<ApiMetaBar kind="operation" timeout="deadline 60000 ms" resource="speaker + microphone · reject" cancellable />
+
+Run one capture round. It holds `speaker` and `microphone` with policy `reject`, and the server deadline is 60 s. Feedback is empty. Audio arrives on [`capture`](#capture). The terminal result is [`CaptureSummary`](#capturesummary). `outcome.success` is false only when the reason is `FAILED`. Ending on silence, the duration cap, or a stop can still be success.
+
+```python
+listen(*, session_id: str, wake_cue: bool = True, max_seconds: float = 0.0) -> ListenOperation
+```
+
+| Parameter | Type | Required / default | Description |
+|-----------|------|--------------------|-------------|
+| `session_id` | `str` | <ApiBadge kind="required" /> | Chosen by the caller and echoed on every chunk |
+| `wake_cue` | `bool` | `True` | Play the wake prompt first when true |
+| `max_seconds` | `float` | `0.0` | When greater than 0, a cap for this round in seconds. The default adds no extra cap |
+
+```python
+ch = robot.voice.capture(qos_profile="realtime")
+op = robot.voice.listen(session_id="demo-1", wake_cue=True, max_seconds=5.0)
+chunks = bytearray()
+for frame in ch.frames(poll_timeout_ms=100, timeout_ms=8000):
+    if frame.payload.data:
+        chunks.extend(frame.payload.data)
+summary = op.wait(timeout=10.0)
+if summary is None or (summary.outcome and not summary.outcome.success):
+    raise RuntimeError("capture failed")
+print(summary.voiced, summary.bytes, summary.reason)
+ch.close()
+```
+
+#### stop_capture
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+Ask the running capture round to end normally. An unknown or already finished `session_id` is accepted as a no-op. The call does not take `microphone`.
+
+```python
+stop_capture(*, session_id: str, timeout_ms: int = 3000) -> CaptureAccepted
+```
+
+| Parameter | Type | Required / default | Description |
+|-----------|------|--------------------|-------------|
+| `session_id` | `str` | <ApiBadge kind="required" /> | Capture session to end |
+| `timeout_ms` | `int` | `3000` | RPC timeout (milliseconds) |
+
+**Returns**: [`CaptureAccepted`](#captureaccepted)
+
+### Audio Playback
+
+#### play_audio
+
+<ApiMetaBar kind="operation" timeout="deadline 30000 ms" resource="speaker · reject" cancellable />
+
+Play a URI the robot can read. It holds `speaker` with policy `reject` and has a 30 s server deadline. Feedback is empty. The terminal result is an [`Outcome`](./types.md). Follow progress on [`playback`](#playback).
+
+```python
+play_audio(uri: str) -> PlayAudioOperation
+```
+
+| Parameter | Type | Required / default | Description |
+|-----------|------|--------------------|-------------|
+| `uri` | `str` | <ApiBadge kind="required" /> | `file://` or another URI the device can resolve |
+
+#### begin_playback
+
+<ApiMetaBar kind="command" timeout="3000 ms" resource="speaker · reject" />
+
+Open one streamed playback. This call takes `speaker`. Push blocks with the same `session_id` through [`write_audio`](#write_audio).
+
+```python
+begin_playback(
+    *,
+    session_id: str,
+    sample_rate: int = 16000,
+    channels: int = 1,
+    timeout_ms: int = 3000,
+) -> PlaybackAccepted
+```
+
+| Parameter | Type | Required / default | Description |
+|-----------|------|--------------------|-------------|
+| `session_id` | `str` | <ApiBadge kind="required" /> | Caller-chosen session id |
+| `sample_rate` | `int` | `16000` | Sample rate in hertz |
+| `channels` | `int` | `1` | Channel count |
+| `timeout_ms` | `int` | `3000` | RPC timeout (milliseconds) |
+
+**Returns**: [`PlaybackAccepted`](#playbackaccepted)
+
+#### write_audio
+
+<ApiMetaBar kind="command" timeout="3000 ms" resource="speaker · reject" />
+
+Write one PCM block. Every parameter is keyword-only. `final=True` closes the session after this block is queued. `data` is a list of byte values.
+
+```python
+write_audio(
+    *,
+    session_id: str,
+    sequence: int,
+    final: bool,
+    data: list[int],
+    timeout_ms: int = 3000,
+) -> PlaybackAccepted
+```
+
+| Parameter | Type | Required / default | Description |
+|-----------|------|--------------------|-------------|
+| `session_id` | `str` | <ApiBadge kind="required" /> | Must match `begin_playback` |
+| `sequence` | `int` | <ApiBadge kind="required" /> | Block index, starting at 0 |
+| `final` | `bool` | <ApiBadge kind="required" /> | Close the session after this block is queued |
+| `data` | `list[int]` | <ApiBadge kind="required" /> | PCM bytes |
+| `timeout_ms` | `int` | `3000` | RPC timeout (milliseconds) |
+
+**Returns**: [`PlaybackAccepted`](#playbackaccepted)
+
+## Channels
+
+Opening a channel takes a lease. The default `qos_profile` is `"latest"`. Capture usually wants `"realtime"`. `"reliable"` is also accepted. See [Events and Channels](../usage/data/events-channels.md).
+
+| Method | Channel | Frame payload | Description |
+|--------|---------|---------------|-------------|
+| [`wake`](#wake) | `WakeChannel` | [`WakeEvent`](#wakeevent) | Wake hit |
+| [`capture`](#capture) | `CaptureChannel` | [`CaptureChunk`](#capturechunk) | Capture PCM block |
+| [`playback`](#playback) | `PlaybackChannel` | [`PlaybackEvent`](#playbackevent) | Playback state |
+
+#### wake
+
+<ApiMetaBar kind="channel" />
+
+```python
+wake(qos_profile: str = "latest") -> WakeChannel
+```
+
+#### capture
+
+<ApiMetaBar kind="channel" />
+
+```python
+capture(qos_profile: str = "latest") -> CaptureChannel
+```
+
+#### playback
+
+<ApiMetaBar kind="channel" />
+
+```python
+playback(qos_profile: str = "latest") -> PlaybackChannel
+```
+
+## Events
+
+Subscribe to the module event `audio_wake_word_detected` first, then the shared `fault_changed` and `lifecycle_changed` events. The [`wake`](#wake) channel is a frame stream, not this event.
+
+:::warning Callback thread
+Callbacks run on the SDK I/O thread. Keep them short, and do not call blocking APIs (including `robot.voice.set_volume()`).
+:::
+
+| Entry | Event type | Payload | Description |
+|-------|------------|---------|-------------|
+| `robot.voice.events.audio_wake_word_detected` | `AudioWakeWordDetectedEvent` | `event.audio_wake_word_detected`: [`WakeEvent`](#wakeevent) | Wake word detected |
+| `robot.voice.events.fault_changed` | `FaultChangedEvent` | `event.faults`: `Faults` | Fault set changed |
+| `robot.voice.events.lifecycle_changed` | `LifecycleChangedEvent` | `event.lifecycle`: `CapabilityLifecycleSnapshot` | Lifecycle or health changed |
+| `robot.voice.events.subscribe(cb)` | Wildcard | Raw `Event` | Every event on this slot |
+
+## Types & Enums
+
+`Outcome` and `Empty` are in [Common Types and Enums](./types.md). Feedback on all three Operations is an empty message.
+
+### VoiceStatusApplied
+
+Returned by `set_volume`, `set_mute`, `set_wakeword_enabled`, `stop`, and `get_status`.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `outcome` | `Outcome \| None` | `None` | Result of this call |
+| `status` | [`VoiceStatus`](#voicestatus) `\| None` | `None` | Hardware snapshot after the call |
+
+### VoiceStatus
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `activity` | [`VoiceActivity`](#voiceactivity) (`int`) | `0` (`UNKNOWN`) | Activity on the hardware plane |
+| `volume` | `float` | `0.0` | Current linear gain |
+| `muted` | `bool` | `False` | Muted |
+| `wakeword_enabled` | `bool` | `True` | Wake-word switch |
+
+### VoiceActivity
+
+Integer constants, not an `Enum` subclass. This is the snapshot `activity`, not the string enum from [`status()`](#status).
+
+| Constant | Value | Description |
+|----------|-------|-------------|
+| `UNKNOWN` | `0` | Not observed yet |
+| `IDLE` | `1` | Idle |
+| `LISTENING` | `2` | Capturing |
+| `SPEAKING` | `3` | Playing |
+
+### Status
+
+Lightweight bag from `robot.voice.status()`, also aggregated at `robot.status().voice`. It has only the activity.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `activity` | [`Activity`](#activity) | `Activity.Idle` | `"idle"` / `"listening"` / `"speaking"` |
+
+### Activity
+
+A `StrEnum`. It is not the same set of values as [`VoiceActivity`](#voiceactivity).
+
+| Member | Value | Description |
+|--------|-------|-------------|
+| `Idle` | `"idle"` | Idle |
+| `Listening` | `"listening"` | Capturing |
+| `Speaking` | `"speaking"` | Playing |
+
+### CaptureSummary
+
+Terminal result of `listen`.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `outcome` | `Outcome \| None` | `None` | `success` is false only when `reason` is `FAILED` |
+| `session_id` | `str` | `""` | Session id |
+| `voiced` | `bool` | `False` | Speech was detected |
+| `bytes` | `int` | `0` | Captured byte count |
+| `duration_ms` | `int` | `0` | Capture length (milliseconds) |
+| `reason` | [`CaptureEnd`](#captureend) (`int`) | `0` | Why the round ended |
+
+### CaptureChunk
+
+Payload of the `capture` channel.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `session_id` | `str` | `""` | Session id |
+| `sequence` | `int` | `0` | Increases from 0 |
+| `sample_rate` | `int` | `16000` | Fixed at 16000 Hz |
+| `channels` | `int` | `1` | Fixed mono |
+| `timestamp_us` | `int` | `0` | Sample time (microseconds) |
+| `data` | `list[int] \| None` | `None` | PCM bytes; 16 kHz, mono, s16le |
+
+### CaptureAccepted
+
+Returned by `stop_capture`.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `outcome` | `Outcome \| None` | `None` | Call result |
+| `session_id` | `str` | `""` | Echoed session id |
+| `accepted` | `bool` | `False` | Accepted. Unknown or finished sessions are accepted too |
+
+### PlaybackAccepted
+
+Returned by `begin_playback` and `write_audio`.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `outcome` | `Outcome \| None` | `None` | Call result |
+| `session_id` | `str` | `""` | Session id |
+| `accepted` | `bool` | `False` | Accepted |
+| `buffered_bytes` | `int` | `0` | Bytes currently buffered |
+
+### PlaybackEvent
+
+Payload of the `playback` channel.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `session_id` | `str` | `""` | Session id |
+| `state` | [`PlaybackState`](#playbackstate) (`int`) | `0` | Playback phase |
+| `timestamp_us` | `int` | `0` | Timestamp (microseconds) |
+
+### WakeEvent
+
+Frame on the wake channel, and the payload of `audio_wake_word_detected`.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `keyword` | `str` | `""` | Matched wake word |
+| `timestamp_us` | `int` | `0` | Timestamp (microseconds) |
+
+### WakewordApplied
+
+Terminal result of `configure_wakeword`.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `outcome` | `Outcome \| None` | `None` | `success` is true when the serial write finished |
+| `keyword` | `str` | `""` | Phrase that was written |
+| `threshold` | `int` | `1000` | Applied threshold |
+| `confirmed` | `bool` | `False` | True only when the board acknowledges the phrase |
+
+### CaptureEnd
+
+Integer constants.
+
+| Constant | Value | Description |
+|----------|-------|-------------|
+| `UNKNOWN` | `0` | Unknown |
+| `SILENCE` | `1` | Ended on silence |
+| `MAX_DURATION` | `2` | Hit the duration cap |
+| `NO_SPEECH` | `3` | No speech detected |
+| `STOPPED` | `4` | Stopped by the caller |
+| `FAILED` | `5` | Failed. This is the only reason that sets `outcome.success` false |
+
+### PlaybackState
+
+Integer constants.
+
+| Constant | Value | Description |
+|----------|-------|-------------|
+| `UNKNOWN` | `0` | Unknown |
+| `STARTED` | `1` | Playback started |
+| `FINISHED` | `2` | Playback finished |
+| `INTERRUPTED` | `3` | Interrupted |
+| `FAILED` | `4` | Failed |
+
+<ApiDetails summary="Command and Operation request objects">
+
+The methods fill these from their parameters. Defaults:
+
+- `Volume`: `volume: float = 0.0`
+- `Mute`: `muted: bool = False`
+- `Wakeword`: `enabled: bool = True`
+- `WakewordConfiguration`: `keyword: str = ""`, `threshold: int = 1000`
+- `CaptureOptions`: `session_id: str = ""`, `wake_cue: bool = True`, `max_seconds: float = 0.0`
+- `CaptureControl`: `session_id: str = ""`
+- `AudioPlayback`: `uri: str = ""`
+- `PlaybackOptions`: `session_id: str = ""`, `sample_rate: int = 16000`, `channels: int = 1`
+- `PlaybackChunk`: `session_id: str = ""`, `sequence: int = 0`, `final: bool = False`, `data: list[int] | None = None`
+
+</ApiDetails>
+
+## Status, Faults & Concurrency
+
+### Status Bag
+
+`status()` carries only [`Activity`](#activity). Volume, mute, the wake-word switch, and the integer activity are on [`VoiceStatus`](#voicestatus) from [`get_status()`](#get_status).
+
+### Resource Locking
+
+| Resource | Policy | Holders | Lock-free |
+|----------|--------|---------|-----------|
+| `speaker` | `reject` | `listen`, `play_audio`, `configure_wakeword`, `begin_playback`, `write_audio` | `set_volume`, `set_mute`, `stop`, `get_status`, `set_wakeword_enabled`, `stop_capture` |
+| `microphone` | `reject` | `listen` | Every other member in the table |
+
+`listen` holds both locks until capture ends. If a lock is busy, another call that needs it is rejected immediately and is not queued. `stop()` and `stop_capture()` stay outside the locks so they can end the current session.
+
+### Errors and Recovery
+
+- **Illegal volume or wake phrase**: volume outside [0.0, 1.0], an empty or non-pinyin phrase, or a threshold outside [0, 4095] is rejected.
+- **Resource conflict**: `play_audio` during capture, or `listen` during playback, fails because the policy is `reject`.
+- **`confirmed == False`**: the write finished, but the board did not acknowledge the phrase. Speak it once to verify.
+- **Fault bag**: `robot.voice.faults()` returns `Faults`. Format text with `Catalogs.format_fault(record)`. See [Catalogs](./catalogs.md) and [Error Codes](./error-codes.md).
+
+<ApiDetails summary="Shared Proxy Members (common to all capability slots)">
+
+`robot.voice` also exposes the standard capability Proxy skeleton. See [Reference Overview · Common Proxy Surface](./index.md#common-proxy-surface):
+
+- **Health and lifecycle**: `health() -> SlotHealth`, `lifecycle() -> CapabilityLifecycleSnapshot`, `faults() -> Faults`, `self_check(...)`, `ping(...)`
+- **Identity and configuration**: `slot_id`, `handle`, `has_adapter`, `as_adapter(type)`, `get_config()`, `set_config(cfg)`, `edit_config()`
+
+</ApiDetails>
+
+## See Also
+
+- [Voice Example](../examples/voice.md)
+- [Skills and Extensions](../usage/configuration/skills.md)
+- [Commands and Operations](../usage/basics/commands-operations.md)
+- [Events and Channels](../usage/data/events-channels.md)
+- [C++ Voice Reference](../../cpp/reference/voice.md)

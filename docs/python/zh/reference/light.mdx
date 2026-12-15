@@ -1,0 +1,309 @@
+---
+title: 灯效 Light
+status: draft
+description: 灯效能力参考：模式、颜色、亮度与动画周期，后一次写入生效。槽位 robot.light。五条 Command 都返回 LightStatusApplied。OFF 与 RAINBOW 忽略颜色；UNKNOWN 不是合法命令值。本模块没有资源锁，也没有状态袋。
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# 灯效 Light
+
+<ApiHeader
+  id="light"
+  slots={['robot.light']}
+  domain="light"
+  version="1.1.0"
+  resource="无"
+  importPath="from fabot.capabilities.light import LightMode, LightStatus, LightStatusApplied"
+  summary="控制灯带外观：模式、颜色、亮度与动画周期彼此独立，后一次写入覆盖对应字段。没有长时操作，也没有数据通道。"
+  traits={[
+    { label: '5 Commands', kind: 'command' },
+    { label: '无 Operation', kind: 'neutral' },
+    { label: '无 Channel', kind: 'neutral' },
+    { label: '无 status()', kind: 'neutral' },
+  ]}
+/>
+
+## 核心概念与工作模型
+
+灯带外观由四个独立字段组成。改其中一个，不会顺带改掉其余字段：
+
+```mermaid
+flowchart LR
+    subgraph Strip [灯带外观]
+        Mode["模式 LightMode"]
+        Color["颜色 Rgb8"]
+        Bright["亮度 0 到 255"]
+        Period["周期 period_ms"]
+    end
+    SetMode["set_mode"] --> Mode
+    SetMode --> Color
+    SetMode --> Period
+    SetColor["set_color"] --> Color
+    SetBright["set_brightness"] --> Bright
+    SetPeriod["set_period"] --> Period
+    Mode --> Snap["LightStatus 快照"]
+    Color --> Snap
+    Bright --> Snap
+    Period --> Snap
+```
+
+- **后一次写入生效**。[`set_mode`](#set_mode) 同时写模式、颜色和周期，**不改亮度**。[`set_color`](#set_color)、[`set_brightness`](#set_brightness)、[`set_period`](#set_period) 只改自己那一项。
+- **颜色会被忽略的模式**：`LightMode.OFF` 与 `LightMode.RAINBOW` 不使用颜色。`set_mode` 仍然要求传入 `color`，这两种模式会丢掉它。
+- **`UNKNOWN` 不是合法命令值**。`LightMode.UNKNOWN`（数值 `0`）只表示尚未观测到模式。把它或机型未实现的模式交给 [`set_mode`](#set_mode)，会被拒绝。
+- **周期对常亮和关灯没有可见效果**。[`set_period`](#set_period) 在 `OFF` / `SOLID` 下仍会被接受，灯带外观不变。
+- **没有资源锁**。五条命令的资源列表都是空的，彼此不排队、也不互斥。
+- **统一响应**：写命令和 [`get_status`](#get_status) 都返回 [`LightStatusApplied`](#lightstatusapplied)（`outcome` + 最新 [`LightStatus`](#lightstatus)）。传输或超时抛出 `FabotError`；非法模式以 `InvalidArgument` 拒绝。
+
+颜色类型 [`Rgb8`](./types.md) 的分量为 `r` / `g` / `b`，各 `0`–`255`，从 `fabot.types` 导入。
+
+## 快速上手
+
+```python
+from fabot import Robot
+from fabot.capabilities.light import LightMode
+from fabot.types import Rgb8
+
+with Robot.connect() as robot:
+    robot.wait_ready(["light"])
+
+    applied = robot.light.set_mode(
+        LightMode.BREATHE,
+        color=Rgb8(r=255, g=0, b=0),
+        period_ms=2000,
+    )
+    if applied.outcome and not applied.outcome.success:
+        raise RuntimeError(applied.outcome.status_message)
+    if applied.status is None:
+        raise RuntimeError("灯效快照缺失")
+
+    print(applied.status.mode, applied.status.period_ms, applied.status.brightness)
+    robot.light.set_brightness(128)
+```
+
+## API 速查索引
+
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`set_mode`](#set_mode) | <ApiBadge kind="command" /> | `1000 ms` | — | 切换模式，并设置颜色与周期；不改亮度 |
+| [`set_color`](#set_color) | <ApiBadge kind="command" /> | `1000 ms` | — | 只改颜色 |
+| [`set_brightness`](#set_brightness) | <ApiBadge kind="command" /> | `1000 ms` | — | 只改亮度（`0`–`255`） |
+| [`set_period`](#set_period) | <ApiBadge kind="command" /> | `1000 ms` | — | 只改动画周期；`OFF` / `SOLID` 无可见效果 |
+| [`get_status`](#get_status) | <ApiBadge kind="command" /> | `1000 ms` | — | 读取灯带快照（别名 `get_state`） |
+| [`fault_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 故障集合变化，payload 为 `Faults` |
+| [`lifecycle_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 生命周期变化，payload 为 `CapabilityLifecycleSnapshot` |
+
+Command 同步返回响应。每次调用都可以用关键字参数 `timeout_ms` 覆盖默认超时，见 [命令与长时操作](../usage/basics/commands-operations.md)。
+
+## 方法
+
+> 参数名与默认值以签名块为准；`*` 之后的参数必须以关键字传入。结构字段采用下划线命名（如 `period_ms`），同时兼容驼峰别名（`periodMs`）。
+
+### set_mode
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+切换灯效模式，同时写入颜色与动画周期，不改变当前亮度。
+
+```python
+set_mode(mode: LightMode, *, color: Rgb8, period_ms: int = 0, target_light: int = 0, timeout_ms: int = 1000) -> LightStatusApplied
+```
+
+**参数**
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `mode` | [`LightMode`](#lightmode) | <ApiBadge kind="required" /> | 目标模式。`UNKNOWN`（`0`）会被拒绝 |
+| `color` | `Rgb8` | <ApiBadge kind="required" /> | 颜色。`OFF` 与 `RAINBOW` 会忽略它 |
+| `period_ms` | `int` | `0` | 动画周期，单位毫秒 |
+| `target_light` | `int` | `0` | 目标灯带编号；`0` 表示缺省灯带 |
+| `timeout_ms` | `int` | `1000` | 单次调用超时（毫秒） |
+
+**返回**：[`LightStatusApplied`](#lightstatusapplied)
+
+### set_color
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+只改颜色，不改模式、亮度与周期。`r` / `g` / `b` 都是关键字参数。
+
+```python
+set_color(*, r: int, g: int, b: int, timeout_ms: int = 1000) -> LightStatusApplied
+```
+
+**参数**
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `r` | `int` | <ApiBadge kind="required" /> | 红色分量，`0`–`255` |
+| `g` | `int` | <ApiBadge kind="required" /> | 绿色分量，`0`–`255` |
+| `b` | `int` | <ApiBadge kind="required" /> | 蓝色分量，`0`–`255` |
+| `timeout_ms` | `int` | `1000` | 单次调用超时（毫秒） |
+
+**返回**：[`LightStatusApplied`](#lightstatusapplied)
+
+### set_brightness
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+只改亮度，不改模式。
+
+```python
+set_brightness(brightness: int, *, timeout_ms: int = 1000) -> LightStatusApplied
+```
+
+**参数**
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `brightness` | `int` | <ApiBadge kind="required" /> | 亮度，`0`–`255` |
+| `timeout_ms` | `int` | `1000` | 单次调用超时（毫秒） |
+
+**返回**：[`LightStatusApplied`](#lightstatusapplied)
+
+### set_period
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+只改动画周期，不改模式。`OFF` 与 `SOLID` 下调用会被接受，但没有可见变化。
+
+```python
+set_period(period_ms: int, *, timeout_ms: int = 1000) -> LightStatusApplied
+```
+
+**参数**
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `period_ms` | `int` | <ApiBadge kind="required" /> | 动画周期，单位毫秒 |
+| `timeout_ms` | `int` | `1000` | 单次调用超时（毫秒） |
+
+**返回**：[`LightStatusApplied`](#lightstatusapplied)
+
+### get_status
+
+<ApiMetaBar kind="command" timeout="1000 ms" alias="get_state" />
+
+读取当前灯带快照。`get_state` 是同一方法的别名，签名相同。
+
+```python
+get_status(*, timeout_ms: int = 1000) -> LightStatusApplied
+```
+
+**参数**
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `timeout_ms` | `int` | `1000` | 单次调用超时（毫秒） |
+
+**返回**：[`LightStatusApplied`](#lightstatusapplied)
+
+:::tip 没有 status() 状态袋
+`get_status()` 是一次 RPC，返回完整的 [`LightStatus`](#lightstatus)。`robot.light` 上没有状态袋读取方法。
+:::
+
+## 数据通道
+
+本模块**没有数据通道**。通道通用机制见 [事件与数据通道](../usage/data/events-channels.md)。
+
+## 事件
+
+本模块没有专属业务事件，只暴露所有槽位共有的两个平台事件，经 `robot.light.events` 订阅。
+
+:::warning 回调线程约束
+事件回调在 SDK I/O 线程执行，必须保持轻量，**禁止调用任何阻塞 API**（包括 `robot.light.set_mode()` 等同步命令）。
+:::
+
+| 入口 | 事件类型 | payload | 说明 |
+|------|----------|---------|------|
+| `robot.light.events.fault_changed` | `FaultChangedEvent` | `event.faults`：`Faults` | 灯效故障集合变化 |
+| `robot.light.events.lifecycle_changed` | `LifecycleChangedEvent` | `event.lifecycle`：`CapabilityLifecycleSnapshot` | 能力生命周期或健康度变化 |
+| `robot.light.events.subscribe(cb)` | 通配订阅 | 原始 `Event` | 订阅该槽位全部事件 |
+
+## 数据类型与枚举
+
+本页命令引用的数据结构与枚举在此集中定义。公共类型 `Outcome`（`success` / `status_message`）与 `Rgb8`（`r` / `g` / `b`）见 [通用类型与枚举](./types.md)。
+
+### LightStatusApplied
+
+写命令与 `get_status` 的统一返回体。
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `outcome` | `Outcome \| None` | 本次调用的执行结果 |
+| `status` | [`LightStatus`](#lightstatus) `\| None` | 操作完成后的灯带快照 |
+
+### LightStatus
+
+灯带只读快照。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `mode` | [`LightMode`](#lightmode) | `0`（`UNKNOWN`） | 当前模式 |
+| `color` | `Rgb8 \| None` | `None` | 当前颜色 |
+| `brightness` | `int` | `0` | 当前亮度，`0`–`255` |
+| `period_ms` | `int` | `0` | 当前动画周期，单位毫秒 |
+| `led_count` | `int` | `0` | 灯珠数量 |
+
+### LightMode
+
+互斥灯效模式，取值是整型常量（`fabot.capabilities.light.LightMode`）。
+
+| 枚举项 | 值 | 说明 |
+|--------|----|------|
+| `UNKNOWN` | `0` | 尚未观测到模式；不能作为命令值 |
+| `OFF` | `1` | 关灯，忽略颜色 |
+| `SOLID` | `2` | 常亮；周期没有可见效果 |
+| `BLINK` | `3` | 闪烁 |
+| `BREATHE` | `4` | 呼吸 |
+| `RAINBOW` | `5` | 彩虹，忽略颜色 |
+| `CHASE` | `6` | 追逐 |
+
+<ApiDetails summary="请求体结构体一览（LightModeChange / Brightness / Period）">
+
+代理方法已把字段拆成签名参数。需要自行组包时，对应结构体（均在 `fabot.capabilities.light`）为：
+
+- `LightModeChange`：`mode`（默认 `0` / `UNKNOWN`）、`color`、`period_ms`（默认 `0`）、`target_light`（默认 `0`）
+- `Brightness`：`brightness`（默认 `0`）
+- `Period`：`period_ms`（默认 `0`）
+
+`set_color` 的请求体是公共类型 `Rgb8`，见 [通用类型与枚举](./types.md)。
+
+</ApiDetails>
+
+## 状态、故障与资源并发
+
+### 资源锁与并发
+
+| 资源 | 策略 | 占用命令 | 不占资源 |
+|------|------|----------|----------|
+| （无已声明资源） | — | — | `set_mode`、`set_color`、`set_brightness`、`set_period`、`get_status` / `get_state` |
+
+五条命令都不占独占资源，调用之间没有排队或互斥。
+
+### 错误与故障排查
+
+- **非法模式**：`LightMode.UNKNOWN` 或机型未实现的模式以 `InvalidArgument` 拒绝，灯带保持原样。
+- **业务结果**：响应正常返回时检查 `applied.outcome.success` 与 `applied.outcome.status_message`。
+- **调用异常**：超时抛出 `Timeout`，槽位不可用或连接断开抛出对应 `FabotError` 子类，见 [错误处理](../usage/diagnostics/errors.md)。
+- **槽位故障**：`robot.light.faults()` 返回 `Faults`（`revision` + `records`）。给人看的文本用 `Catalogs.format_fault(record)`，见 [文本目录 Catalogs](./catalogs.md) 与 [诊断码参考](./error-codes.md)。
+
+本模块没有 `status()` 状态袋。外观以 [`get_status`](#get_status) 的快照为准；整机聚合见 `robot.status()`。
+
+<ApiDetails summary="公共 Proxy 成员（所有能力槽位通用）">
+
+`robot.light` 同时具备标准能力 Proxy 的公共成员，详见 [参考总览 · 统一的 Proxy 骨架](./index.md#统一的-proxy-骨架)：
+
+- **健康与生命周期**：`health() -> SlotHealth`、`lifecycle() -> CapabilityLifecycleSnapshot`、`faults() -> Faults`、`self_check(...)`、`ping(...)`
+- **标识与配置**：`slot_id`、`handle`、`has_adapter`、`as_adapter(type)`、`get_config()`、`set_config(cfg)`、`edit_config()`
+
+</ApiDetails>
+
+## 相关
+
+- [灯效使用示例](../examples/light.md)
+- [命令与长时操作](../usage/basics/commands-operations.md)
+- [状态、故障与生命周期](../usage/data/status-faults.md)
+- [C++ 灯效参考](../../cpp/reference/light.md)

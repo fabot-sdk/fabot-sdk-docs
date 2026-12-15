@@ -1,0 +1,394 @@
+---
+title: Voice Semantics VoiceAiui
+status: draft
+description: "VoiceAiui skill reference: transcript, intent, and spoken replies. speak holds speaker with policy reject, a 30000 ms deadline, and cancellation."
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# Voice Semantics VoiceAiui
+
+<ApiHeader
+  id="fabot_voice_aiui"
+  slots={['robot.skills.voice_aiui']}
+  domain="interaction"
+  version="1.0.0"
+  resource="speaker (reject)"
+  importPath="from fabot.skills.voice_aiui import SpeakerList, StatusApplied, SettingsApplied"
+  summary="Adds transcript, intent, and spoken replies on top of the voice hardware. Capture and playback of the microphone and speaker stay on the voice capability; this skill owns the semantics."
+  traits={[
+    { label: '8 Commands', kind: 'command' },
+    { label: '1 Operation', kind: 'operation' },
+    { label: '2 Channels', kind: 'channel' },
+    { label: 'Has status()', kind: 'property' },
+  ]}
+/>
+
+## Core Concepts & Speech Model
+
+The skill sits on the `voice` slot. Recognition leaves through two channels. Sending text to be synthesized and played is a cancellable operation that exclusively holds `speaker`.
+
+```mermaid
+flowchart LR
+    Mic["Voice capture"] --> Asr["transcript"]
+    Mic --> Nlu["intent"]
+    Text["speak text"] --> Op["SpeakOperation\nspeaker · reject"]
+    Op --> Spk["Speaker"]
+```
+
+- **`speak` deadline is 30000 milliseconds.** The call has no `timeout_ms`. The declared operation deadline is `30000` ms. It locks resource `speaker` with policy `reject`: a new `speak` is rejected while one is active, not queued. The operation can be cancelled.
+- **`stop` interrupts playback only.** It does not close microphone capture.
+- **Two status shapes.** `status()` is the light bag; `activity` is the string enum [`Activity`](#activity). `get_status()` returns the wire snapshot: `activity` is the integer [`VoiceActivity`](#voiceactivity), plus `last_error`. `get_state` is an alias of `get_status`.
+- **Field names** on this page are snake_case (`speaker_id`). Generated objects also accept the camelCase alias (`speakerId`).
+
+## Quick Start
+
+```python
+from fabot import Robot
+
+with Robot.connect() as robot:
+    aiui = robot.skills.voice_aiui
+    listed = aiui.list_speakers()
+    if listed.outcome and not listed.outcome.success:
+        raise RuntimeError(listed.outcome.status_message)
+
+    op = aiui.speak("Heading to the charger.")
+    outcome = op.wait(timeout=30.0)
+    if outcome is None or not outcome.success:
+        raise RuntimeError(getattr(outcome, "status_message", "speak failed"))
+```
+
+## API Quick Index
+
+| Entry | Kind | Default timeout | Resource | Description |
+|------|------|----------|--------|------|
+| [`speak`](#speak) | <ApiBadge kind="operation" /> | `30000 ms` | `speaker` | Spoken reply; cancellable; policy `reject` |
+| [`stop`](#stop) | <ApiBadge kind="command" /> | `1000 ms` | — | Interrupt the current utterance |
+| [`set_speaker`](#set_speaker) | <ApiBadge kind="command" /> | `1000 ms` | — | Select a speaker |
+| [`list_speakers`](#list_speakers) | <ApiBadge kind="command" /> | `3000 ms` | — | List speakers |
+| [`set_speaking_rate`](#set_speaking_rate) | <ApiBadge kind="command" /> | `1000 ms` | — | Set the rate multiplier |
+| [`set_auto_answer`](#set_auto_answer) | <ApiBadge kind="command" /> | `1000 ms` | — | Auto-answer switch |
+| [`set_play_intent_audio`](#set_play_intent_audio) | <ApiBadge kind="command" /> | `1000 ms` | — | Intent-audio switch |
+| [`get_settings`](#get_settings) | <ApiBadge kind="command" /> | `1000 ms` | — | Read the two switches |
+| [`get_status`](#get_status) | <ApiBadge kind="command" /> | `1000 ms` | — | Wire snapshot; alias `get_state` |
+| [`transcript`](#transcript) | <ApiBadge kind="channel" /> | — | — | Transcript stream |
+| [`intent`](#intent) | <ApiBadge kind="channel" /> | — | — | Intent stream |
+| [`fault_changed`](#events) | <ApiBadge kind="event" /> | — | — | Fault set changed |
+| [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | — | Lifecycle changed |
+
+## Methods
+
+> Parameters after `*` are keyword-only. A domain rejection is `outcome.success == False`. Transport and timeout errors raise `FabotError`.
+
+### speak
+
+<ApiMetaBar kind="operation" timeout="30000 ms" resource="speaker · reject" cancellable />
+
+Synthesizes `text` and plays it. The returned `SpeakOperation` can be polled, waited on, and cancelled.
+
+```python
+speak(text: str, *, speaker_id: str = "") -> SpeakOperation
+```
+
+**Parameters**
+
+| Parameter | Type | Required / default | Description |
+|------|------|-------------|------|
+| `text` | `str` | <ApiBadge kind="required" /> | Text to speak |
+| `speaker_id` | `str` | `""` | Speaker id; empty uses the current speaker |
+
+`SpeakOperation` exposes `id`; `get(timeout=..., timeout_ms=...) -> SpeakOperationSnapshot`; `wait(...) -> Outcome | None` (failure, cancel, or timeout raises); `cancel() -> SpeakOperationSnapshot`; `events(...)` and iteration yield snapshots until `terminal` is `True`.
+
+Snapshot fields: `operation_id`, `state` (`OperationState`), `terminal`, `updated_at_us`, `sequence`, `feedback` (`Empty | None`), `result` (`Outcome | None`), `error` (`FabotError | None`).
+
+### stop
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Interrupts the utterance in progress.
+
+```python
+stop(*, timeout_ms: int = 1000) -> StatusApplied
+```
+
+**Returns** [`StatusApplied`](#statusapplied)
+
+### set_speaker
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+```python
+set_speaker(speaker_id: str, *, timeout_ms: int = 1000) -> StatusApplied
+```
+
+| Parameter | Type | Required / default | Description |
+|------|------|-------------|------|
+| `speaker_id` | `str` | <ApiBadge kind="required" /> | Id from [`list_speakers`](#list_speakers) |
+| `timeout_ms` | `int` | `1000` | Call timeout in milliseconds |
+
+**Returns** [`StatusApplied`](#statusapplied)
+
+### list_speakers
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+```python
+list_speakers(*, timeout_ms: int = 3000) -> SpeakerList
+```
+
+**Returns** [`SpeakerList`](#speakerlist). `speaker_id` is the id accepted by `set_speaker` and `speak`.
+
+### set_speaking_rate
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+```python
+set_speaking_rate(speaking_rate: float, *, timeout_ms: int = 1000) -> StatusApplied
+```
+
+| Parameter | Type | Required / default | Description |
+|------|------|-------------|------|
+| `speaking_rate` | `float` | <ApiBadge kind="required" /> | Rate multiplier; `1.0` is normal |
+| `timeout_ms` | `int` | `1000` | Call timeout in milliseconds |
+
+**Returns** [`StatusApplied`](#statusapplied)
+
+### set_auto_answer
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+```python
+set_auto_answer(enabled: bool, *, timeout_ms: int = 1000) -> SettingsApplied
+```
+
+**Returns** [`SettingsApplied`](#settingsapplied)
+
+### set_play_intent_audio
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+```python
+set_play_intent_audio(enabled: bool, *, timeout_ms: int = 1000) -> SettingsApplied
+```
+
+`enabled` toggles intent audio. **Returns** [`SettingsApplied`](#settingsapplied)
+
+### get_settings
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+```python
+get_settings(*, timeout_ms: int = 1000) -> SettingsApplied
+```
+
+**Returns** [`SettingsApplied`](#settingsapplied)
+
+### get_status
+
+<ApiMetaBar kind="command" timeout="1000 ms" alias="get_state" />
+
+Reads the wire snapshot and does not lock `speaker`. `get_state` is the same method.
+
+```python
+get_status(*, timeout_ms: int = 1000) -> StatusApplied
+```
+
+:::tip `get_status()` and `status()`
+`get_status()` is one RPC and returns [`StatusApplied`](#statusapplied) (`last_error` included, `activity` an integer). `status()` reads the light bag [`Status`](#status), where `activity` is an `Activity` string and `last_error` is absent.
+:::
+
+```python
+bag = robot.skills.voice_aiui.status()
+snap = robot.skills.voice_aiui.get_state()
+```
+
+## Channels
+
+`qos_profile` defaults to `"latest"`. `frames()` uses `poll_timeout_ms` default `1000`. `next()` waits `5.0` seconds when both timeouts are omitted and returns the payload itself.
+
+| Channel | Method | Payload |
+|------|------|------|
+| `fabot_voice_aiui.transcript` | [`transcript`](#transcript) | [`TranscriptEvent`](#transcriptevent) |
+| `fabot_voice_aiui.intent` | [`intent`](#intent) | [`IntentEvent`](#intentevent) |
+
+### transcript
+
+<ApiMetaBar kind="channel" />
+
+```python
+transcript(qos_profile: str = "latest") -> TranscriptChannel
+```
+
+```python
+with robot.skills.voice_aiui.transcript() as channel:
+    event = channel.next(timeout=3.0)
+    print(event.text, event.is_final)
+```
+
+### intent
+
+<ApiMetaBar kind="channel" />
+
+```python
+intent(qos_profile: str = "latest") -> IntentChannel
+```
+
+```python
+event = robot.skills.voice_aiui.intent().next(timeout=3.0)
+print(event.intent_id, event.confidence)
+```
+
+## Events
+
+There are no skill-specific events. Subscribe through `robot.skills.voice_aiui.events`.
+
+:::warning Callback thread
+Callbacks run on the SDK I/O thread. Do not call blocking APIs such as `speak()` or `stop()`.
+:::
+
+| Entry | Payload | Description |
+|------|---------|------|
+| `events.fault_changed` | `event.faults`: `Faults` | Fault set changed |
+| `events.lifecycle_changed` | `event.lifecycle`: `CapabilityLifecycleSnapshot` | Lifecycle or health changed |
+| `events.subscribe(cb)` | raw `Event` | Every event |
+
+## Types & Enums
+
+`Outcome` is documented in [Types & Enums](../types.md).
+
+### StatusApplied
+
+Returned by `stop`, `set_speaker`, `set_speaking_rate`, and `get_status`.
+
+| Field | Type | Default | Description |
+|------|------|------|------|
+| `outcome` | `Outcome \| None` | `None` | Result of this call |
+| `status` | wire snapshot \| `None` | `None` | See the next table |
+
+Wire snapshot (not the `status()` bag):
+
+| Field | Type | Default | Description |
+|------|------|------|------|
+| `activity` | `int` | `0` (`UNKNOWN`) | [`VoiceActivity`](#voiceactivity) |
+| `speaker_id` | `str \| None` | `None` | Current speaker |
+| `speaking_rate` | `float` | `1.0` | Rate multiplier |
+| `auto_answer` | `bool` | `False` | Auto-answer |
+| `play_intent_audio` | `bool` | `False` | Intent audio |
+| `cloud_connected` | `bool` | `False` | Cloud link is up |
+| `last_error` | `str \| None` | `None` | Latest error text |
+
+### SettingsApplied
+
+Returned by `set_auto_answer`, `set_play_intent_audio`, and `get_settings`.
+
+| Field | Type | Default | Description |
+|------|------|------|------|
+| `outcome` | `Outcome \| None` | `None` | Result of this call |
+| `settings` | [`Settings`](#settings) \| `None` | `None` | Switch snapshot |
+
+### Settings
+
+| Field | Type | Default | Description |
+|------|------|------|------|
+| `auto_answer` | `bool` | `False` | Auto-answer |
+| `play_intent_audio` | `bool` | `False` | Play intent audio |
+
+### SpeakerList
+
+| Field | Type | Default | Description |
+|------|------|------|------|
+| `speakers` | `list[`[`SpeakerInfo`](#speakerinfo)`] \| None` | `None` | Available speakers |
+| `outcome` | `Outcome \| None` | `None` | Call result |
+
+### SpeakerInfo
+
+| Field | Type | Default | Description |
+|------|------|------|------|
+| `speaker_id` | `str \| None` | `None` | Id passed to `set_speaker` / `speak` |
+| `locale` | `str \| None` | `None` | Locale, such as `zh-CN` |
+| `gender` | `str \| None` | `None` | Gender marker |
+
+### TranscriptEvent
+
+| Field | Type | Default | Description |
+|------|------|------|------|
+| `text` | `str \| None` | `None` | Transcript text |
+| `is_final` | `bool` | `False` | Final result |
+| `confidence` | `float` | `0.0` | Confidence |
+| `timestamp_us` | `int` | `0` | Timestamp in microseconds |
+
+### IntentEvent
+
+| Field | Type | Default | Description |
+|------|------|------|------|
+| `intent_id` | `str \| None` | `None` | Intent id |
+| `transcript` | `str \| None` | `None` | Matching transcript |
+| `confidence` | `float` | `0.0` | Confidence |
+| `timestamp_us` | `int` | `0` | Timestamp in microseconds |
+
+### Status
+
+Light bag from `status()`. `Activity` is a `StrEnum`.
+
+| Field | Type | Default | Description |
+|------|------|------|------|
+| `activity` | [`Activity`](#activity) | `Activity.Idle` | `idle` / `listening` / `speaking` |
+| `speaker_id` | `str` | `""` | At most 128 bytes |
+| `speaking_rate` | `float` | `1.0` | Rate multiplier |
+| `auto_answer` | `bool` | `False` | Auto-answer |
+| `play_intent_audio` | `bool` | `False` | Intent audio |
+| `cloud_connected` | `bool` | `False` | Cloud link |
+
+### Activity
+
+| Enumerator | Value | Description |
+|--------|----|------|
+| `Idle` | `"idle"` | Idle |
+| `Listening` | `"listening"` | Listening |
+| `Speaking` | `"speaking"` | Speaking |
+
+### VoiceActivity
+
+Integer `activity` on the wire snapshot.
+
+| Enumerator | Value | Description |
+|--------|----|------|
+| `UNKNOWN` | `0` | Unknown; default on the wire snapshot |
+| `IDLE` | `1` | Idle |
+| `LISTENING` | `2` | Listening |
+| `SPEAKING` | `3` | Speaking |
+
+<ApiDetails summary="Config type VoiceAiuiConfig">
+
+The only config domain is `aiui`. `get_config()` returns `VoiceAiuiConfig`. Common fields: `auto_answer` defaults to `True`, `play_intent_audio` to `False`, `wakeup_interrupt` to `True`, `scene` to `"main"`, `hardware.slot` to `"voice"`, and `tts.speed` to `50`. Speakers live on `aiui.speakers` (`name` / `vcn` / `locale` / `gender`). `aiui.logging.level` is `debug`, `info`, `warn`, or `error`, default `info`. Key fields default to empty strings. Read allowed values from `VoiceAiuiConfig.field_options()`.
+
+</ApiDetails>
+
+## Status, Faults & Concurrency
+
+There is no skill-specific fault catalog. `faults()` returns `Faults`. Format records with [Catalogs](../catalogs.md).
+
+### Resource Locking
+
+| Resource | Policy | Held by | Lock-free |
+|------|------|----------|----------|
+| `speaker` | `reject` | `speak` | Every other Command, `transcript`, `intent`, `status()` |
+
+While `speaker` is held, another `speak` is rejected instead of queued. `op.cancel()` requests cancellation. `wait(timeout=...)` is the client wait and is separate from the 30000 ms operation deadline.
+
+<ApiDetails summary="Shared proxy members (health, lifecycle, and config)">
+
+- **Health and lifecycle**: `health()`, `lifecycle()`, `faults()`, `self_check(...)`, `ping(...)`, `status()`, `is_available`
+- **Identity**: `SKILL_ID` (`fabot_voice_aiui`), `slot_id`, `handle`, `events`
+- **Configuration**: `get_config() -> VoiceAiuiConfig`, `set_config(config) -> VoiceAiuiConfig`, `edit_config()`. `set_config()` has no `only_domains`. A conflict raises `ConfigurationConflict`
+
+</ApiDetails>
+
+## See Also
+
+- [Skills overview](./index.md)
+- [Voice](../voice.md)
+- [Commands & Operations](../../usage/basics/commands-operations.md)
+- [C++ VoiceAiui](../../../cpp/reference/skills/voice_aiui.md)

@@ -1,0 +1,309 @@
+---
+title: Light
+status: draft
+description: "Light-strip reference: mode, color, brightness, and animation period. The latest write wins. Slot robot.light. All five Commands return LightStatusApplied. OFF and RAINBOW ignore color; UNKNOWN is not a legal command value. This module has no resource lock and no status bag."
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# Light
+
+<ApiHeader
+  id="light"
+  slots={['robot.light']}
+  domain="light"
+  version="1.1.0"
+  resource="none"
+  importPath="from fabot.capabilities.light import LightMode, LightStatus, LightStatusApplied"
+  summary="Controls strip appearance. Mode, color, brightness, and animation period are independent, and the latest write replaces only the fields it owns. There is no long-running operation and no data channel."
+  traits={[
+    { label: '5 Commands', kind: 'command' },
+    { label: 'No Operations', kind: 'neutral' },
+    { label: 'No Channels', kind: 'neutral' },
+    { label: 'No status()', kind: 'neutral' },
+  ]}
+/>
+
+## Core Concepts & Working Model
+
+Strip appearance is four independent fields. Writing one of them leaves the others unchanged:
+
+```mermaid
+flowchart LR
+    subgraph Strip [Strip appearance]
+        Mode["mode LightMode"]
+        Color["color Rgb8"]
+        Bright["brightness 0 to 255"]
+        Period["period_ms"]
+    end
+    SetMode["set_mode"] --> Mode
+    SetMode --> Color
+    SetMode --> Period
+    SetColor["set_color"] --> Color
+    SetBright["set_brightness"] --> Bright
+    SetPeriod["set_period"] --> Period
+    Mode --> Snap["LightStatus snapshot"]
+    Color --> Snap
+    Bright --> Snap
+    Period --> Snap
+```
+
+- **The latest write wins.** [`set_mode`](#set_mode) writes mode, color, and period together and **does not change brightness**. [`set_color`](#set_color), [`set_brightness`](#set_brightness), and [`set_period`](#set_period) each change only their own field.
+- **Some modes ignore color.** `LightMode.OFF` and `LightMode.RAINBOW` do not use the color. [`set_mode`](#set_mode) still requires `color`; those two modes discard it.
+- **`UNKNOWN` is not a legal command value.** `LightMode.UNKNOWN` (integer `0`) means the mode has not been observed yet. Passing it, or a mode this robot does not implement, to [`set_mode`](#set_mode) is rejected.
+- **Period is invisible for solid and off.** [`set_period`](#set_period) is accepted under `OFF` / `SOLID`, and the strip does not change.
+- **No resource lock.** Every command lists an empty resource set, so calls neither queue nor exclude one another.
+- **One response shape.** Writes and [`get_status`](#get_status) all return [`LightStatusApplied`](#lightstatusapplied) (`outcome` plus the latest [`LightStatus`](#lightstatus)). Transport and timeout failures raise `FabotError`. An illegal mode is rejected with `InvalidArgument`.
+
+Color is [`Rgb8`](./types.md) (`r` / `g` / `b`, each `0`–`255`), imported from `fabot.types`.
+
+## Quick Start
+
+```python
+from fabot import Robot
+from fabot.capabilities.light import LightMode
+from fabot.types import Rgb8
+
+with Robot.connect() as robot:
+    robot.wait_ready(["light"])
+
+    applied = robot.light.set_mode(
+        LightMode.BREATHE,
+        color=Rgb8(r=255, g=0, b=0),
+        period_ms=2000,
+    )
+    if applied.outcome and not applied.outcome.success:
+        raise RuntimeError(applied.outcome.status_message)
+    if applied.status is None:
+        raise RuntimeError("light snapshot missing")
+
+    print(applied.status.mode, applied.status.period_ms, applied.status.brightness)
+    robot.light.set_brightness(128)
+```
+
+## API Quick Index
+
+| Entry | Kind | Default timeout | Resource | Summary |
+|-------|------|-----------------|----------|---------|
+| [`set_mode`](#set_mode) | <ApiBadge kind="command" /> | `1000 ms` | — | Switch mode and set color plus period; brightness stays |
+| [`set_color`](#set_color) | <ApiBadge kind="command" /> | `1000 ms` | — | Change color only |
+| [`set_brightness`](#set_brightness) | <ApiBadge kind="command" /> | `1000 ms` | — | Change brightness only (`0`–`255`) |
+| [`set_period`](#set_period) | <ApiBadge kind="command" /> | `1000 ms` | — | Change the animation period; no visible effect for `OFF` / `SOLID` |
+| [`get_status`](#get_status) | <ApiBadge kind="command" /> | `1000 ms` | — | Read the strip snapshot (alias `get_state`) |
+| [`fault_changed`](#events) | <ApiBadge kind="event" /> | — | — | Fault set changed; payload is `Faults` |
+| [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | — | Lifecycle changed; payload is `CapabilityLifecycleSnapshot` |
+
+Commands return synchronously. Pass keyword `timeout_ms` to override the default for one call. See [Commands and Operations](../usage/basics/commands-operations.md).
+
+## Methods
+
+> Signatures below are authoritative for parameter names and defaults. Parameters after `*` are keyword-only. Struct fields use snake_case (`period_ms`) and also accept the camelCase alias (`periodMs`).
+
+### set_mode
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Switch the lighting mode and write color and period in the same call. Brightness is left unchanged.
+
+```python
+set_mode(mode: LightMode, *, color: Rgb8, period_ms: int = 0, target_light: int = 0, timeout_ms: int = 1000) -> LightStatusApplied
+```
+
+**Parameters**
+
+| Name | Type | Required / Default | Description |
+|------|------|--------------------|-------------|
+| `mode` | [`LightMode`](#lightmode) | <ApiBadge kind="required" /> | Target mode. `UNKNOWN` (`0`) is rejected |
+| `color` | `Rgb8` | <ApiBadge kind="required" /> | Color. Ignored by `OFF` and `RAINBOW` |
+| `period_ms` | `int` | `0` | Animation period in milliseconds |
+| `target_light` | `int` | `0` | Strip index; `0` selects the default strip |
+| `timeout_ms` | `int` | `1000` | Per-call timeout in milliseconds |
+
+**Returns**: [`LightStatusApplied`](#lightstatusapplied)
+
+### set_color
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Change color only. Mode, brightness, and period stay as they are. `r`, `g`, and `b` are keyword-only.
+
+```python
+set_color(*, r: int, g: int, b: int, timeout_ms: int = 1000) -> LightStatusApplied
+```
+
+**Parameters**
+
+| Name | Type | Required / Default | Description |
+|------|------|--------------------|-------------|
+| `r` | `int` | <ApiBadge kind="required" /> | Red component, `0`–`255` |
+| `g` | `int` | <ApiBadge kind="required" /> | Green component, `0`–`255` |
+| `b` | `int` | <ApiBadge kind="required" /> | Blue component, `0`–`255` |
+| `timeout_ms` | `int` | `1000` | Per-call timeout in milliseconds |
+
+**Returns**: [`LightStatusApplied`](#lightstatusapplied)
+
+### set_brightness
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Change brightness only. Mode is unchanged.
+
+```python
+set_brightness(brightness: int, *, timeout_ms: int = 1000) -> LightStatusApplied
+```
+
+**Parameters**
+
+| Name | Type | Required / Default | Description |
+|------|------|--------------------|-------------|
+| `brightness` | `int` | <ApiBadge kind="required" /> | Brightness, `0`–`255` |
+| `timeout_ms` | `int` | `1000` | Per-call timeout in milliseconds |
+
+**Returns**: [`LightStatusApplied`](#lightstatusapplied)
+
+### set_period
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Change the animation period only. Mode is unchanged. Accepted for `OFF` and `SOLID`, with no visible effect.
+
+```python
+set_period(period_ms: int, *, timeout_ms: int = 1000) -> LightStatusApplied
+```
+
+**Parameters**
+
+| Name | Type | Required / Default | Description |
+|------|------|--------------------|-------------|
+| `period_ms` | `int` | <ApiBadge kind="required" /> | Animation period in milliseconds |
+| `timeout_ms` | `int` | `1000` | Per-call timeout in milliseconds |
+
+**Returns**: [`LightStatusApplied`](#lightstatusapplied)
+
+### get_status
+
+<ApiMetaBar kind="command" timeout="1000 ms" alias="get_state" />
+
+Read the current strip snapshot. `get_state` is an alias of the same method and has the same signature.
+
+```python
+get_status(*, timeout_ms: int = 1000) -> LightStatusApplied
+```
+
+**Parameters**
+
+| Name | Type | Required / Default | Description |
+|------|------|--------------------|-------------|
+| `timeout_ms` | `int` | `1000` | Per-call timeout in milliseconds |
+
+**Returns**: [`LightStatusApplied`](#lightstatusapplied)
+
+:::tip No status() bag
+`get_status()` is one RPC and returns a full [`LightStatus`](#lightstatus). `robot.light` has no status-bag reader.
+:::
+
+## Channels
+
+This module **has no data channels**. See [Events and Channels](../usage/data/events-channels.md).
+
+## Events
+
+There are no module-specific events. Subscribe to the two platform events shared by every slot through `robot.light.events`.
+
+:::warning Callback thread
+Event callbacks run on the SDK I/O thread. Keep them short and **do not call blocking APIs** (including synchronous commands such as `robot.light.set_mode()`).
+:::
+
+| Entry | Event type | Payload | Summary |
+|-------|------------|---------|---------|
+| `robot.light.events.fault_changed` | `FaultChangedEvent` | `event.faults`: `Faults` | Light fault set changed |
+| `robot.light.events.lifecycle_changed` | `LifecycleChangedEvent` | `event.lifecycle`: `CapabilityLifecycleSnapshot` | Lifecycle or health changed |
+| `robot.light.events.subscribe(cb)` | Wildcard | Raw `Event` | Every event on this slot |
+
+## Types & Enums
+
+Structs and enums used by the commands on this page are defined here once. Shared `Outcome` (`success` / `status_message`) and `Rgb8` (`r` / `g` / `b`) are in [Types and Enums](./types.md).
+
+### LightStatusApplied
+
+Uniform return value of every write and of `get_status`.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `outcome` | `Outcome \| None` | Result of this call |
+| `status` | [`LightStatus`](#lightstatus) `\| None` | Strip snapshot after the call |
+
+### LightStatus
+
+Read-only strip snapshot.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `mode` | [`LightMode`](#lightmode) | `0` (`UNKNOWN`) | Current mode |
+| `color` | `Rgb8 \| None` | `None` | Current color |
+| `brightness` | `int` | `0` | Current brightness, `0`–`255` |
+| `period_ms` | `int` | `0` | Current animation period in milliseconds |
+| `led_count` | `int` | `0` | Number of LEDs |
+
+### LightMode
+
+Mutually exclusive lighting mode. Values are integer constants on `fabot.capabilities.light.LightMode`.
+
+| Name | Value | Description |
+|------|-------|-------------|
+| `UNKNOWN` | `0` | Mode not yet observed; not a legal command value |
+| `OFF` | `1` | Strip off; color is ignored |
+| `SOLID` | `2` | Steady on; period has no visible effect |
+| `BLINK` | `3` | Blink |
+| `BREATHE` | `4` | Breathe |
+| `RAINBOW` | `5` | Rainbow; color is ignored |
+| `CHASE` | `6` | Chase |
+
+<ApiDetails summary="Request structs (LightModeChange / Brightness / Period)">
+
+Proxy methods already unpack these fields into the signatures above. The matching structs in `fabot.capabilities.light` are:
+
+- `LightModeChange`: `mode` (default `0` / `UNKNOWN`), `color`, `period_ms` (default `0`), `target_light` (default `0`)
+- `Brightness`: `brightness` (default `0`)
+- `Period`: `period_ms` (default `0`)
+
+The `set_color` request body is the shared type `Rgb8`. See [Types and Enums](./types.md).
+
+</ApiDetails>
+
+## Status, Faults & Concurrency
+
+### Resource Locking
+
+| Resource | Policy | Commands acquiring it | Lock-free |
+|----------|--------|-----------------------|-----------|
+| (none declared) | — | — | `set_mode`, `set_color`, `set_brightness`, `set_period`, `get_status` / `get_state` |
+
+None of the five commands takes an exclusive resource. Calls do not queue or exclude one another.
+
+### Errors & Faults
+
+- **Illegal mode**: `LightMode.UNKNOWN`, or a mode this robot does not implement, is rejected with `InvalidArgument` and the strip is left unchanged.
+- **Domain result**: when a response is returned, check `applied.outcome.success` and `applied.outcome.status_message`.
+- **Transport / timeout**: timeouts raise `Timeout`; a missing slot or a dropped connection raises another `FabotError` subclass. See [Error Handling](../usage/diagnostics/errors.md).
+- **Slot faults**: `robot.light.faults()` returns `Faults` (`revision` plus `records`). Format a record with `Catalogs.format_fault(record)`. See [Catalogs](./catalogs.md) and [Error Codes](./error-codes.md).
+
+This module has no `status()` bag. Appearance comes from [`get_status`](#get_status). The robot-wide aggregate is `robot.status()`.
+
+<ApiDetails summary="Shared Proxy members (common to every capability slot)">
+
+`robot.light` also exposes the standard capability Proxy skeleton. See [Reference Overview · Common Proxy Surface](./index.md#common-proxy-surface):
+
+- **Health and lifecycle**: `health() -> SlotHealth`, `lifecycle() -> CapabilityLifecycleSnapshot`, `faults() -> Faults`, `self_check(...)`, `ping(...)`
+- **Identity and configuration**: `slot_id`, `handle`, `has_adapter`, `as_adapter(type)`, `get_config()`, `set_config(cfg)`, `edit_config()`
+
+</ApiDetails>
+
+## See Also
+
+- [Light Example](../examples/light.md)
+- [Commands and Operations](../usage/basics/commands-operations.md)
+- [Status, Faults, and Lifecycle](../usage/data/status-faults.md)
+- [C++ Light Reference](../../cpp/reference/light.md)

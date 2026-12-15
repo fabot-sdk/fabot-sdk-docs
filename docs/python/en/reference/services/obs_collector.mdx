@@ -1,0 +1,195 @@
+---
+title: Observability Collector ObsCollector
+status: draft
+description: "Observability collector reference. Quota, rotation, and retention for logs, metrics, events, and freeze snapshots. Entry point robot.services.obs_collector. The process reads config only at start, so stop() and start() after saving."
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
+
+# Observability Collector ObsCollector
+
+<ApiHeader
+  id="fabot_obs_collector"
+  slots={['robot.services.obs_collector']}
+  domain="—"
+  version="0.1.0"
+  importPath="from fabot.services.obs_collector import ObsCollectorConfig"
+  summary="Managed process that writes logs, metrics, events, and freeze snapshots to disk. The service identity has an id and a version and no capability domain. There are no business commands, channels, or resource locks."
+  traits={[
+    { label: 'Process control', kind: 'command' },
+    { label: 'Config read/write', kind: 'property' },
+  ]}
+/>
+
+## Core Concepts & Storage Model
+
+`robot.services.obs_collector` is an `ObsCollectorServiceHandle`. It does not expose graph or ingest commands. The handle starts and stops the process and reads or writes `ObsCollectorConfig`.
+
+```mermaid
+flowchart LR
+    Cfg["set_config"] --> Disk["Config saved"]
+    Disk --> Stop["stop"]
+    Stop --> Start["start reads config"]
+    Start --> Files["logs / metrics / events / freeze"]
+```
+
+- **The process reads config only at start.** A successful `set_config()` means the saved config changed. Call `stop()` and then `start()` before the new process uses the new quota.
+- **The control timeout is fixed at 25000 ms** (`CONTROL_TIMEOUT_MS`). `start`, `stop`, and `restart` take no timeout argument.
+- **The data root is not a config field.** Query usage and freeze files with `robot.obs.store()`. See [Logs, Metrics & Observability](../../usage/diagnostics/observability.md).
+- When the queue is full, records are dropped in this order: DEBUG/INFO logs, then metrics, then WARN/ERROR logs. A `queue_capacity` of `0` falls back to `8192` at start.
+
+## Quick Start
+
+```python
+from fabot import Robot
+
+with Robot.connect() as robot:
+    obs = robot.services.obs_collector
+    cfg = obs.get_config()
+    cfg.obs.retention_days.log = 14
+    obs.set_config(cfg)
+    obs.stop()
+    obs.start()
+```
+
+## API Quick Index
+
+| Entry | Kind | Default timeout | Resource | Description |
+|------|------|----------|--------|------|
+| [`start`](#start) | <ApiBadge kind="command" /> | `25000 ms` | — | Start the process and read config |
+| [`stop`](#stop) | <ApiBadge kind="command" /> | `25000 ms` | — | Stop the process |
+| [`restart`](#restart) | <ApiBadge kind="command" /> | `25000 ms` | — | Restart the process |
+| [`state`](#state) | <ApiBadge kind="command" /> | — | — | `ServiceState` |
+| [`is_running`](#is_running) | <ApiBadge kind="command" /> | — | — | Whether it is running |
+| [`get_config`](#get_config) | <ApiBadge kind="command" /> | — | — | Read config |
+| [`set_config`](#set_config) | <ApiBadge kind="command" /> | — | — | CAS commit |
+| [`edit_config`](#edit_config) | <ApiBadge kind="command" /> | — | — | Read, edit, write |
+
+## Methods
+
+### start
+
+<ApiMetaBar kind="command" timeout="25000 ms" />
+
+```python
+start() -> None
+```
+
+### stop
+
+<ApiMetaBar kind="command" timeout="25000 ms" />
+
+```python
+stop() -> None
+```
+
+Observability data stops landing on disk while the process is stopped.
+
+### restart
+
+<ApiMetaBar kind="command" timeout="25000 ms" />
+
+```python
+restart() -> None
+```
+
+### state
+
+<ApiMetaBar kind="command" />
+
+```python
+state() -> ServiceState
+```
+
+When the platform has no row, the snapshot has `service_id` filled and the other fields at their defaults. Fields are listed in the [services overview](./index.md).
+
+### is_running
+
+<ApiMetaBar kind="command" />
+
+```python
+is_running() -> bool
+```
+
+Equal to `state().is_running`.
+
+### get_config
+
+<ApiMetaBar kind="command" />
+
+```python
+get_config() -> ObsCollectorConfig
+```
+
+### set_config
+
+<ApiMetaBar kind="command" />
+
+```python
+set_config(config: ObsCollectorConfig, *, only_domains=None) -> ObsCollectorConfig
+```
+
+`only_domains=None` commits the domains on the object (only `obs`). A conflict raises `ConfigurationConflict`. Success returns the config read back. The process reads that config on the next `start()`.
+
+### edit_config
+
+<ApiMetaBar kind="command" />
+
+```python
+edit_config()
+```
+
+Context manager. On exit it commits the domains that changed.
+
+```python
+with robot.services.obs_collector.edit_config() as cfg:
+    cfg.obs.quota_percent = 15
+```
+
+## Channels
+
+There is no data channel.
+
+## Events
+
+The handle has no `events`. Process-state changes use `robot.events.service_state_changed`. See the [services overview](./index.md).
+
+## Types & Enums
+
+### ObsCollectorConfig
+
+Config domain `obs`. `SERVICE_ID` is `fabot_obs_collector`.
+
+### ObsConfig
+
+| Field | Type | Default | Description |
+|------|------|------|------|
+| `quota_percent` | `int` | `20` | Maximum percent of the data-root partition. Must be greater than 0 |
+| `max_size_mb` | `ObsMaxSizeMbConfig` | see below | Per-kind rotation threshold, in MiB |
+| `retention_days` | `ObsRetentionDaysConfig` | see below | Retention in days |
+| `freeze_pre_sec` | `int` | `10` | Flight-recorder seconds kept before a fault. `0` keeps no pre-fault history |
+| `freeze_post_sec` | `int` | `2` | Seconds kept after the fault |
+| `freeze_cooldown_sec` | `int` | `60` | Minimum seconds between two freeze snapshots for the same fault source |
+| `maintenance_interval_sec` | `int` | `600` | Retention and quota sweep period, in seconds. Must be greater than 0 |
+| `queue_capacity` | `int` | `8192` | Ingest queue length. Must be greater than 0. `0` falls back to `8192` at start |
+| `flight_recorder_mb` | `int` | `16` | Flight-recorder ring budget, in MiB |
+| `max_frame_kb` | `int` | `64` | Maximum frame size, in KiB. Larger frames are dropped |
+
+`ObsMaxSizeMbConfig`: `log=50`, `metric=50`, `event=20`.
+
+`ObsRetentionDaysConfig`: `log=7`, `metric=14`, `freeze=14`, `event=30`.
+
+`field_options()`, `field_help()`, and `field_labels()` supply allowed values and descriptions. Some limits can be overridden by environment variables named in `field_help()`.
+
+## Status, Faults & Concurrency
+
+There is no business resource lock and no service-specific fault catalog. `stop()` and `restart()` pause writes to disk.
+
+## See Also
+
+- [Services overview](./index.md)
+- [Service configuration](../../usage/configuration/services.md)
+- [Logs, Metrics & Observability](../../usage/diagnostics/observability.md)
+- [C++ observability collector](../../../cpp/reference/services/obs_collector.md)

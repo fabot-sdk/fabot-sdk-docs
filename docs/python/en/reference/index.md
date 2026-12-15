@@ -126,18 +126,22 @@ The rules are in [Configuration](../examples/configuration.md). Some proxies als
 
 ## How to read a module page
 
-Every module page follows the same eight sections: module overview → API overview → methods → channels → events → exceptions → status → resources.
+Capability, skill, and platform-service reference pages now follow one skeleton:
 
-- **Module overview** gives the capability id, slots and domain, plus a one-line positioning statement and the key units.
-- **API overview** is the index: every Command / Operation / channel / event with its default timeout, so you can locate a name first.
-- **Methods** give a signature block, a parameter table and a return-field table per method. Signatures and defaults come straight from the SDK type declarations and are the **authoritative** source — trust the signature block for defaults and keyword-only rules.
-- **Channels** give open parameters and frame payload fields per channel.
-- **Events** list the capability's own events plus the two common ones.
-- **Exceptions** cover the shared `Faults` / `FaultState` structure; some modules add common fault codes.
-- **Status** says whether the module has a `status()` bag and documents its fields, plus the common `health()` / `lifecycle()`.
-- **Resources** state which resources the module's Operations occupy and whether they queue (`queue`) or reject (`reject`).
+1. **Header card**: capability id, slots, domain, version, resource lock, import path, and Command / Operation / Channel / status-bag counts.
+2. **Core concepts and working model**: layers, units, preconditions, and boundary behavior, with one flowchart.
+3. **Quick start**: a minimal example that calls real methods and checks the result.
+4. **API quick index**: anchor links, kind badges, default timeouts, resource locks, and a one-line summary.
+5. **Proxy properties** (optional): read-only identity or frame attributes. The section is omitted when there are none.
+6. **Methods**: flat `###` headings when there are 10 or fewer; grouped sections with `####` method headings when there are more. The signature block is authoritative.
+7. **Channels**.
+8. **Events**: module-specific events, plus shared `fault_changed`, `lifecycle_changed`, and wildcard `subscribe`.
+9. **Types and enums**: each module type is defined once; method sections link back instead of repeating field tables.
+10. **Status, faults, and resources**, then **See also**. This part states whether a `status()` bag exists, names each resource and its policy (`queue` / `reject`), and lists typical faults.
 
-Field names are always snake_case (`frame_id`, `group_id`); the generated types also accept the original camelCase alias (`frameId`), and the two are equivalent.
+Shared Proxy members are folded into a disclosure, not repeated under every method.
+
+Field names are snake_case (`frame_id`, `group_id`). Generated types also accept the camelCase alias (`frameId`); the two are equivalent.
 
 ## Documented SDK baseline
 

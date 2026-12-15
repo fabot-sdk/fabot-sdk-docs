@@ -1,0 +1,556 @@
+---
+title: Motion
+status: draft
+description: "C++ whole-body motion reference: 14 Commands with convenience and request overloads, 5 request-only motion Operations, and 3 Channels. Resource motion_controller uses queue with a 60-second default limit. set_mode(COMPLIANCE) is rejected."
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# Motion
+
+<ApiHeader
+  id="motion"
+  slots={['robot.motion()']}
+  domain="motion"
+  version="1.1.0"
+  resource="motion_controller (queue)"
+  importPath="#include <fabot/capabilities/motion/motion_proxy.hpp>"
+  summary="fabot::motion::MotionProxy controls whole-body motion. Commands have convenience and request overloads. The five motion Operations accept only a request struct. Channels push frames through on_frame."
+  traits={[
+    { label: '14 Commands · dual overloads', kind: 'command' },
+    { label: '5 Operations · request only', kind: 'operation' },
+    { label: '3 Channels', kind: 'channel' },
+  ]}
+/>
+
+## Core Concepts & Working Model
+
+`MotionMode` is the whole-body control regime. It is not the run state from `robot.state()`. State reads and limit changes are synchronous Commands and do not take the lock. The five `move_*` calls are long-running Operations. They share `motion_controller` with policy `queue` and a default limit of **60 seconds** (60000 ms).
+
+```mermaid
+flowchart LR
+    Read["Joint and regime reads\nCommand dual overloads · no lock"] --> Ctrl["Whole-body controller"]
+    Servo["Pose servo\nservo_pose\nCommand · no lock"] --> Ctrl
+    Motion["Trajectory motion\nmove_home / move_joint / move_pose\nOperation · request"] --> Queue["Resource lock motion_controller · queue"]
+    Queue --> Ctrl
+    Ctrl --> Streams["Channels\njoint / wbc_state / center_of_mass"]
+```
+
+- **Regime**: `HOLD` keeps the current configuration, `OCS2` is whole-body control, and `MOVEJ` is joint servo. `MotionMode::COMPLIANCE` is in the enum, but the current stack has no reachable compliance state, so `set_mode` rejects it. `set_mode` returns the applied regime. Its default timeout is 7000 ms.
+- **Timing**: `TimingMode::DEFAULT` uses the slot limits and the default duration. `DURATION` requires `duration > 0`. `VELOCITY` requires `velocity > 0` (rad/s for joints, linear m/s for poses). `wait_timeout` is extra arrival wait after the trajectory, in seconds; `0` keeps the default.
+- **Units and pointers**: joint angles are radians and positions are meters. Command timeouts are `std::chrono::milliseconds`. A null part pointer keeps that part's current joint angles. Test pointers before use.
+- **Overloads**: every Command has a convenience overload and a request overload. The five Operations **accept only a request**. Handles expose `id()` / `get()` / `cancel()` / `on_event()` and no blocking wait. This proxy has no `get_joints`.
+- **Observation**: `WbcState::head_mode` stays `DISABLE` when head mode is not observed. Center-of-mass coordinates are in `base_footprint`, in meters.
+
+## Quick Start
+
+```cpp
+#include <chrono>
+#include <iostream>
+#include <thread>
+#include <fabot/robot.hpp>
+
+using namespace std::chrono_literals;
+
+int main() {
+    auto conn = fabot::Robot::connect("127.0.0.1", 7557).get();
+    if (!conn) return 1;
+    auto robot = std::move(conn.value());
+    robot.wait_ready({"motion"});
+
+    const auto& motion = robot.motion();
+    const auto applied = motion.set_mode(fabot::motion::MotionMode::OCS2);
+    const auto state = motion.get_wbc_state();
+    std::cout << static_cast<int>(applied) << " body=" << static_cast<int>(state.body_mode) << '\n';
+
+    fabot::motion::Home req;
+    req.target = fabot::motion::HomePose::PRIMARY;
+    req.mode = fabot::types::TimingMode::DURATION;
+    req.duration = 5.0;
+    auto op = motion.move_home(req);
+    for (auto snap = op.get(); !snap.is_terminal(); snap = op.get()) {
+        std::this_thread::sleep_for(200ms);
+    }
+    const auto done = op.get();
+    if (!done.result || !done.result->success) return 1;
+    std::cout << done.result->status_message << '\n';
+    return 0;
+}
+```
+
+## API Quick Index
+
+### State & Mode
+
+| Entry | Kind | Default timeout | Summary |
+|-------|------|-----------------|---------|
+| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | Whole-body joints; no `get_joints` alias |
+| [`get_wbc_state`](#get_wbc_state) | <ApiBadge kind="command" /> | `1000 ms` | Per-part modes, arm enables, and chassis lock |
+| [`get_center_of_mass`](#get_center_of_mass) | <ApiBadge kind="command" /> | `1000 ms` | Center-of-mass projection and support margin |
+| [`get_mode`](#get_mode) / [`set_mode`](#set_mode) | <ApiBadge kind="command" /> | `1000 / 7000 ms` | `MotionMode` |
+
+### Joint Limits & Duration
+
+| Entry | Kind | Default timeout | Summary |
+|-------|------|-----------------|---------|
+| [Joint limits & default duration (8 accessors)](#joint-limits--default-duration) | <ApiBadge kind="command" /> | `1000 ms` | Joint velocity, acceleration, jerk, and default duration |
+
+### Servo & Motion
+
+| Entry | Kind | Default timeout / limit | Resource | Summary |
+|-------|------|-------------------------|----------|---------|
+| [`servo_pose`](#servo_pose) | <ApiBadge kind="command" /> | `1000 ms` | — | One pose servo for left arm, right arm, and body |
+| [`move_home`](#move_home) | <ApiBadge kind="operation" /> | `60 s` | `motion_controller` | Request type `Home` |
+| [`move_preset`](#move_preset) | <ApiBadge kind="operation" /> | `60 s` | `motion_controller` | Request type `Preset` |
+| [`move_joint`](#move_joint) | <ApiBadge kind="operation" /> | `60 s` | `motion_controller` | Request type `JointMove` |
+| [`move_joint_path`](#move_joint_path) | <ApiBadge kind="operation" /> | `60 s` | `motion_controller` | Request type `JointPath`, at least 2 waypoints |
+| [`move_pose`](#move_pose) | <ApiBadge kind="operation" /> | `60 s` | `motion_controller` | Request type `PoseMove` |
+| [`joint`](#joint) / [`wbc_state`](#wbc_state) / [`center_of_mass`](#center_of_mass) | <ApiBadge kind="channel" /> | — | — | Joint, control-state, and center-of-mass streams |
+| [`fault_changed`](#events) / [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | — | Fault set and lifecycle |
+
+## Methods & Operations
+
+> Namespace `fabot::motion`, proxy `MotionProxy`. Each Command lists the convenience overload and the request overload. Operations list only the request overload. Nested objects are `std::unique_ptr`; test them before dereference.
+
+### State & Regime
+
+#### get_joint
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+Read joint samples for the body, left arm, right arm, and head. Both overloads return [`WholeBodyJointState`](#wholebodyjointstate). There is no `get_joints`.
+
+```cpp
+[[nodiscard]] ::fabot::motion::WholeBodyJointState get_joint(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+[[nodiscard]] ::fabot::motion::WholeBodyJointState get_joint(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### get_wbc_state
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+Both overloads return [`WbcState`](#wbcstate).
+
+```cpp
+[[nodiscard]] ::fabot::motion::WbcState get_wbc_state(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+[[nodiscard]] ::fabot::motion::WbcState get_wbc_state(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### get_center_of_mass
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+Both overloads return [`CenterOfMass`](#centerofmass).
+
+```cpp
+[[nodiscard]] ::fabot::motion::CenterOfMass get_center_of_mass(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+[[nodiscard]] ::fabot::motion::CenterOfMass get_center_of_mass(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### get_mode
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+The convenience overload returns `MotionMode`. The request overload returns the `Mode` wrapper.
+
+```cpp
+[[nodiscard]] ::fabot::motion::MotionMode get_mode(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+[[nodiscard]] ::fabot::motion::Mode get_mode(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### set_mode
+
+<ApiMetaBar kind="command" timeout="7000 ms" overloads="2 overloads" />
+
+Switch the regime and return the applied value. `COMPLIANCE` is rejected.
+
+```cpp
+[[nodiscard]] ::fabot::motion::MotionMode set_mode(
+    ::fabot::motion::MotionMode mode,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{7000}) const;
+[[nodiscard]] ::fabot::motion::Mode set_mode(
+    const ::fabot::motion::Mode& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{7000}) const;
+```
+
+### Joint Limits & Default Duration
+
+Eight scalar accessors share one dual-overload pattern. The default timeout is **`1000 ms`**. Convenience overloads pass `double` and return the applied value. Request overloads take `Empty` or `Float64` and return `Float64`.
+
+```cpp
+[[nodiscard]] double get_<param>(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+[[nodiscard]] ::fabot::types::Float64 get_<param>(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+[[nodiscard]] double set_<param>(
+    double value,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+[[nodiscard]] ::fabot::types::Float64 set_<param>(
+    const ::fabot::types::Float64& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+| Read | Write | Unit | Summary |
+|------|-------|------|---------|
+| `get_joint_velocity_limit` | `set_joint_velocity_limit` | `rad/s` | Joint velocity cap |
+| `get_joint_acceleration_limit` | `set_joint_acceleration_limit` | `rad/s²` | Joint acceleration cap |
+| `get_joint_jerk_limit` | `set_joint_jerk_limit` | `rad/s³` | Joint jerk cap |
+| `get_default_duration` | `set_default_duration` | `s` | Default duration for `TimingMode::DEFAULT` |
+
+### Pose Servo
+
+#### servo_pose
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+One whole-body pose servo. All three `Pose3d` arguments are required. The call does not create an Operation and does not take `motion_controller`. Both overloads return [`WholeBodyPoseTarget`](#wholebodyposetarget).
+
+```cpp
+[[nodiscard]] ::fabot::motion::WholeBodyPoseTarget servo_pose(
+    const ::fabot::types::Pose3d& left_arm,
+    const ::fabot::types::Pose3d& right_arm,
+    const ::fabot::types::Pose3d& body,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+[[nodiscard]] ::fabot::motion::WholeBodyPoseTarget servo_pose(
+    const ::fabot::motion::WholeBodyPoseTarget& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+### Whole-Body Motion
+
+Each Operation accepts only its request struct, returns a handle immediately, takes `motion_controller` (`queue`), and has a default limit of 60 seconds. Handle methods:
+
+```cpp
+const std::string& id() const noexcept;
+<Op>Snapshot get() const;     // state / feedback / result / error / is_terminal()
+<Op>Snapshot cancel() const;
+std::unique_ptr<OperationSubscription> on_event(std::function<void(<Op>Event)> cb) const;
+```
+
+`feedback` is `std::optional<Progress>` and `result` is `std::optional<Outcome>`. Test them before use. There is no blocking wait.
+
+All five request structs share timing fields: `mode` (`fabot::types::TimingMode`, default `DEFAULT`) and `duration` / `velocity` / `acceleration` / `jerk` / `wait_timeout` (`double`, default `0.0`). `DURATION` requires `duration > 0`. `VELOCITY` requires `velocity > 0`.
+
+#### move_home
+
+<ApiMetaBar kind="operation" timeout="60 s" resource="motion_controller · queue" cancellable />
+
+Move to a preset home. The request is [`Home`](#home). `target` defaults to `HomePose::PRIMARY`.
+
+```cpp
+[[nodiscard]] MoveHomeOperation move_home(const ::fabot::motion::Home& request) const;
+```
+
+#### move_preset
+
+<ApiMetaBar kind="operation" timeout="60 s" resource="motion_controller · queue" cancellable />
+
+Move to a named preset. The request is [`Preset`](#preset). The name comes from the robot configuration.
+
+```cpp
+[[nodiscard]] MovePresetOperation move_preset(const ::fabot::motion::Preset& request) const;
+```
+
+#### move_joint
+
+<ApiMetaBar kind="operation" timeout="60 s" resource="motion_controller · queue" cancellable />
+
+Whole-body joint-space motion. The request is [`JointMove`](#jointmove). A null part pointer keeps that part's current joint angles.
+
+```cpp
+[[nodiscard]] MoveJointOperation move_joint(const ::fabot::motion::JointMove& request) const;
+```
+
+#### move_joint_path
+
+<ApiMetaBar kind="operation" timeout="60 s" resource="motion_controller · queue" cancellable />
+
+Joint waypoint sequence. The request is [`JointPath`](#jointpath). Provide at least two waypoints. The path starts from the current joints.
+
+```cpp
+[[nodiscard]] MoveJointPathOperation move_joint_path(
+    const ::fabot::motion::JointPath& request) const;
+```
+
+#### move_pose
+
+<ApiMetaBar kind="operation" timeout="60 s" resource="motion_controller · queue" cancellable />
+
+Whole-body end-effector motion. The request is [`PoseMove`](#posemove). An empty `end_frame` selects the current TCP, or the flange when no tool is mounted.
+
+```cpp
+[[nodiscard]] MovePoseOperation move_pose(const ::fabot::motion::PoseMove& request) const;
+```
+
+## Channels
+
+Opening a channel returns a typed handle: `id()`, `descriptor()`, `on_frame(cb)`, `renew()`, `close()`. The default is `qos = fabot::client::QosProfile::Latest`. The callback argument is `std::variant<Frame, OperationError>`. Frame fields are defined once under Types & Enums.
+
+| Method | Channel class | Frame and payload | Summary |
+|--------|---------------|-------------------|---------|
+| [`joint`](#joint) | `JointChannel` | `JointChannelFrame` (`WholeBodyJointState`) | Whole-body joints |
+| [`wbc_state`](#wbc_state) | `WbcStateChannel` | `WbcStateChannelFrame` (`WbcState`) | Whole-body control state |
+| [`center_of_mass`](#center_of_mass) | `CenterOfMassChannel` | `CenterOfMassChannelFrame` (`CenterOfMass`) | Center of mass and margin |
+
+#### joint
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] JointChannel joint(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+#### wbc_state
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] WbcStateChannel wbc_state(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+#### center_of_mass
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] CenterOfMassChannel center_of_mass(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+```cpp
+auto ch = robot.motion().joint();
+auto sub = ch.on_frame([](fabot::motion::JointChannelEvent ev) {
+    if (const auto* frame = std::get_if<fabot::motion::JointChannelFrame>(&ev)) {
+        if (frame->payload.left_arm) {
+            std::cout << frame->sequence << '\n';
+        }
+    }
+});
+sub.reset();
+ch.close();
+```
+
+## Events
+
+`robot.motion().events()` returns `fabot::motion::MotionEvents`. This module adds no extra events.
+
+:::warning Callback thread
+Callbacks run on the SDK I/O thread. Keep them short and do not call blocking proxy methods. Check `Result<T>` before reading the payload.
+:::
+
+| Entry | Callback argument | Summary |
+|-------|-------------------|---------|
+| `events().fault_changed().subscribe(cb)` | `Result<fabot::motion::FaultChangedEvent>` | Fault set changed |
+| `events().lifecycle_changed().subscribe(cb)` | `Result<fabot::client::LifecycleChangedEvent>` | Lifecycle or health changed |
+| `events().subscribe(cb)` | `Result<fabot::client::Event>` | Wildcard subscription |
+
+## Types & Enums
+
+Structs live in `fabot::motion` (`<fabot/generated/motion_generated.h>`). Fields use snake_case.
+
+### MotionMode
+
+| Member | Value | Summary |
+|--------|-------|---------|
+| `HOLD` | `0` | Hold the current configuration |
+| `OCS2` | `1` | Whole-body control |
+| `MOVEJ` | `2` | Joint servo |
+| `COMPLIANCE` | `3` | Compliance; `set_mode` rejects it |
+
+### HomePose
+
+| Member | Value | Summary |
+|--------|-------|---------|
+| `PRIMARY` | `0` | Primary home; default of `Home::target` |
+| `SECONDARY` | `1` | Secondary home |
+| `TERTIARY` | `2` | Tertiary home |
+
+### BodyMode
+
+| Member | Value | Summary |
+|--------|-------|---------|
+| `FREE` | `0` | Torso moves with the arms |
+| `RELATIVE` | `1` | Keep the torso upright or under a relative orientation |
+| `TRACKING` | `2` | Track a torso pose |
+| `LOCK` | `3` | Lock the current torso |
+| `HEAD_COUPLED` | `4` | Move together with the head |
+| `CUSTOM_LOCK` | `5` | Lock degrees of freedom with a custom axis mask |
+
+### HeadMode
+
+| Member | Value | Summary |
+|--------|-------|---------|
+| `DISABLE` | `0` | Head task off; kept when head mode is not observed |
+| `FORWARD` | `1` | Face forward |
+| `TRACKING` | `2` | Track a head pose |
+| `GAZE` | `3` | Gaze-point tracking |
+
+### ArmsMode
+
+| Member | Value | Summary |
+|--------|-------|---------|
+| `INDEPENDENT` | `0` | Arms move independently |
+| `COUPLED` | `1` | Keep the relative end-effector pose from when coupling was enabled |
+
+### SupportStatus
+
+Classifies the projected center of mass against the support rectangle. Numeric boundaries are not part of the enum.
+
+| Member | Value | Summary |
+|--------|-------|---------|
+| `SAFE` | `0` | Margin is on the safe side |
+| `WARNING` | `1` | Margin is low |
+| `VIOLATION` | `2` | Projection is outside the support rectangle |
+
+### WholeBodyJointState
+
+| Field | Type | Default | Summary |
+|-------|------|---------|---------|
+| `body` / `left_arm` / `right_arm` / `head` | `std::unique_ptr<fabot::types::JointState>` | `nullptr` | Joint sample for that part |
+
+### WholeBodyJointTarget
+
+A null pointer keeps that part's current joint angles during the motion.
+
+| Field | Type | Default | Summary |
+|-------|------|---------|---------|
+| `body` / `left_arm` / `right_arm` / `head` | `std::unique_ptr<fabot::types::JointPositions>` | `nullptr` | Joint-angle goal, radians |
+
+### WholeBodyPoseTarget
+
+| Field | Type | Default | Summary |
+|-------|------|---------|---------|
+| `left_arm` / `right_arm` / `body` | `std::unique_ptr<fabot::types::Pose3d>` | `nullptr` | Part pose; the `servo_pose` convenience overload requires all three |
+
+### WbcState
+
+| Field | Type | Default | Summary |
+|-------|------|---------|---------|
+| `body_mode` | `BodyMode` | `FREE` | Torso constraint |
+| `head_mode` | `HeadMode` | `DISABLE` | Stays `DISABLE` when unobserved |
+| `arms_mode` | `ArmsMode` | `INDEPENDENT` | Arm coupling |
+| `left_arm_enabled` / `right_arm_enabled` | `bool` | `true` | Whether that arm is enabled |
+| `chassis_locked` | `bool` | `false` | Whether the chassis is locked |
+| `stamp_ns` | `uint64_t` | `0` | Timestamp in nanoseconds |
+
+### CenterOfMass
+
+| Field | Type | Default | Summary |
+|-------|------|---------|---------|
+| `position` | `std::unique_ptr<fabot::types::Vector3d>` | `nullptr` | Center of mass in `base_footprint`, meters |
+| `status` | `SupportStatus` | `SAFE` | Support status |
+| `min_safe_margin` | `double` | `0.0` | Minimum margin to the support rectangle, meters |
+| `stamp_ns` | `uint64_t` | `0` | Timestamp in nanoseconds |
+
+### Home
+
+Request for `move_home`. Timing fields are defined under [Whole-Body Motion](#whole-body-motion).
+
+| Field | Type | Default | Summary |
+|-------|------|---------|---------|
+| `target` | `HomePose` | `PRIMARY` | Home pose |
+| `tolerance` | `double` | `0.0` | Arrival tolerance; `0` keeps the default |
+| `mode` / `duration` / `velocity` / `acceleration` / `jerk` / `wait_timeout` | `TimingMode` / `double` | `DEFAULT` / `0.0` | Shared timing parameters |
+
+### Preset
+
+Request for `move_preset`.
+
+| Field | Type | Default | Summary |
+|-------|------|---------|---------|
+| `target` | `std::string` | `""` | Preset name |
+| `tolerance` | `double` | `0.0` | Arrival tolerance |
+| `mode` / `duration` / `velocity` / `acceleration` / `jerk` / `wait_timeout` | `TimingMode` / `double` | `DEFAULT` / `0.0` | Shared timing parameters |
+
+### JointMove
+
+Request for `move_joint`.
+
+| Field | Type | Default | Summary |
+|-------|------|---------|---------|
+| `target` | `std::unique_ptr<WholeBodyJointTarget>` | `nullptr` | Joint goal; construct it before use |
+| `tolerance` | `double` | `0.0` | Joint arrival tolerance, radians |
+| `mode` / `duration` / `velocity` / `acceleration` / `jerk` / `wait_timeout` | `TimingMode` / `double` | `DEFAULT` / `0.0` | Shared timing parameters |
+
+### JointPath
+
+Request for `move_joint_path`.
+
+| Field | Type | Default | Summary |
+|-------|------|---------|---------|
+| `waypoints` | `std::vector<std::unique_ptr<WholeBodyJointTarget>>` | empty | At least 2 waypoints |
+| `tolerance` | `double` | `0.0` | Final arrival tolerance, radians |
+| `mode` / `duration` / `velocity` / `acceleration` / `jerk` / `wait_timeout` | `TimingMode` / `double` | `DEFAULT` / `0.0` | Shared timing parameters |
+
+### PoseMove
+
+Request for `move_pose`. This `PoseMove` belongs to `fabot::motion` and carries a whole-body pose, which is separate from the planar chassis `PoseMove`.
+
+| Field | Type | Default | Summary |
+|-------|------|---------|---------|
+| `target` | `std::unique_ptr<WholeBodyPoseTarget>` | `nullptr` | Whole-body pose goal |
+| `end_frame` | `std::string` | `""` | Empty selects the current TCP or the flange |
+| `position_tolerance` / `orientation_tolerance` | `double` | `0.0` | Position (meters) and orientation arrival tolerances; `0` keeps the default |
+| `mode` / `duration` / `velocity` / `acceleration` / `jerk` / `wait_timeout` | `TimingMode` / `double` | `DEFAULT` / `0.0` | Shared timing parameters |
+
+### Command Wrapper Types
+
+The `get_mode` / `set_mode` request overloads use `Mode`. Convenience overloads pass `MotionMode` directly.
+
+| Type | Field | Default |
+|------|-------|---------|
+| `Mode` | `mode: MotionMode` | `HOLD` |
+
+## Status, Faults & Concurrency
+
+### Status Notes
+
+This module has no status bag. Read joints and regime with `get_joint()` / `get_mode()` / Channels, and health or faults with `health()` / `get_lifecycle()` / `get_faults()`.
+
+### Resource Locking
+
+| Resource | Policy | Holders | Not locked |
+|----------|--------|---------|------------|
+| `motion_controller` | `queue` | The five `move_*` Operations | Every Command and all three Channels |
+
+A member takes the lock only when its resource list is non-empty. Motions queue in submission order and support `op.cancel()`. `servo_pose`, queries, limits, and `set_mode` do not take the lock.
+
+### Common Errors & Faults
+
+- **Compliance rejected**: `set_mode(MotionMode::COMPLIANCE)` fails. Use `HOLD`, `OCS2`, or `MOVEJ`, and trust the returned value.
+- **Invalid timing**: `duration <= 0` under `DURATION`, or `velocity <= 0` under `VELOCITY`.
+- **Too few waypoints or a null pointer**: `JointPath::waypoints` fails with fewer than 2 entries. Test `JointMove::target` and part pointers before use.
+- **Fault bag**: `get_faults()` returns `Faults`. See [Error Codes](./error-codes.md).
+
+<ApiDetails summary="Shared Proxy Members (common to all capability slots)">
+
+`MotionProxy` exposes the standard capability Proxy skeleton documented in [C++ API Reference Overview · The Shared Proxy Skeleton](./index.md#the-shared-proxy-skeleton):
+
+- **Health & lifecycle**: `health()`, `get_lifecycle()`, `get_slot_status()`, `get_faults()`, `self_check()`, `ping()`
+- **Handle & configuration**: `handle()`, `events()`, `get_config()`, `set_config()`
+
+</ApiDetails>
+
+## See Also
+
+- [C++ Motion Example](../examples/motion.md)
+- [C++ API Reference Overview](./index.md) · [Core Types & Enums](./types.md)
+- [Differences from Python](../usage/testing/migration.md)
+- [Python Motion Reference](../../python/reference/motion.md)

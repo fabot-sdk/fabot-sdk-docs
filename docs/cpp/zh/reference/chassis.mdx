@@ -1,0 +1,659 @@
+---
+title: 底盘 Chassis
+status: draft
+description: "C++ 底盘能力参考：ChassisProxy 的 24 个 Command（便捷 / request 双重载）、3 个导航 Operation（便捷参数与 request 都有）、3 路通道，以及 MANUAL / AUTONOMOUS 与 chassis 资源队列（默认时限 180 秒）。"
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# 底盘 Chassis
+
+<ApiHeader
+  id="chassis"
+  slots={['robot.chassis()']}
+  domain="motion"
+  version="1.1.0"
+  resource="chassis (queue)"
+  importPath="#include <fabot/capabilities/chassis/chassis_proxy.hpp>"
+  summary="fabot::chassis::ChassisProxy 提供平面底盘控制：Command 均为便捷参数与 request 双重载；三个导航 Operation 同时提供便捷参数重载与 request 重载；三路 Channel 用 on_frame 推送帧。"
+  traits={[
+    { label: '24 Commands · 双重载', kind: 'command' },
+    { label: '3 Operations · 便捷 + Request', kind: 'operation' },
+    { label: '3 Channels', kind: 'channel' },
+  ]}
+/>
+
+## 核心概念与工作模型
+
+`robot.chassis()` 的调用分三层。读状态、改模式和速度伺服是同步 Command，不占用 `chassis`。三段导航是长时 Operation，共用 `chassis` 锁，策略 `queue`，默认时限 **180 秒**（180000 ms）。
+
+```mermaid
+flowchart LR
+    Read["位姿与状态读取\nCommand 双重载 · 无锁"] --> Ctrl["底盘控制器"]
+    Servo["速度伺服与刹停\nservo_twist / stop\nCommand · 无锁"] --> Ctrl
+    Nav["导航\nmove_pose / move_pose_relative / move_station\nOperation"] --> Queue["资源锁 chassis · queue"]
+    Queue --> Ctrl
+    Ctrl --> Streams["数据通道\npose / twist / stage"]
+```
+
+- **模式与导航方式**：
+  - `ChassisMode::MANUAL` 允许 `servo_twist` 与车体相对移动（`move_pose_relative`）。`servo_twist` 只在 `MANUAL` 下允许。
+  - `ChassisMode::AUTONOMOUS` 允许地图导航（`move_pose`、`move_station`）。
+  - `NavigationMode` 只选择规划方式，不改变 `ChassisMode`。
+- **坐标系与单位**：位置为米，航向为弧度，线速度 m/s，角速度 rad/s，线加速度 m/s²，角加速度 rad/s²。`frame_id` 空串表示槽位缺省基准。本代理没有 `base_frame` / `map_frame` / `odom_frame` 属性，坐标系名写在 `Pose2d` / `Twist2d` 上。
+- **超时**：Command 超时是 `std::chrono::milliseconds`。Operation 默认时限是 180 秒。`wait_timeout` 是导航等待预算，单位秒，`0` 沿用缺省。
+- **阶段与刹停**：`ChassisStage` 只读，没有 setter。`set_pause(true)` 不销毁句柄。`stop()` 是平台刹停，不取消在途 Operation。
+- **重载**：每个 Command 都有便捷重载（返回 `double` / `bool` / 枚举 / `std::vector`）和 request 重载（返回 `Float64`、`Mode`、`Parking` 等包装体）。三个导航 Operation **除 request 外还有便捷参数重载**。句柄只有 `id()` / `get()` / `cancel()` / `on_event()`，没有阻塞等待方法。指针字段用 `std::unique_ptr`，使用前判空。
+
+## 快速上手
+
+```cpp
+#include <chrono>
+#include <iostream>
+#include <memory>
+#include <thread>
+#include <fabot/robot.hpp>
+
+using namespace std::chrono_literals;
+
+int main() {
+    auto conn = fabot::Robot::connect("127.0.0.1", 7557).get();
+    if (!conn) return 1;
+    auto robot = std::move(conn.value());
+    robot.wait_ready({"chassis"});
+
+    const auto& chassis = robot.chassis();
+    chassis.set_mode(fabot::chassis::ChassisMode::AUTONOMOUS);
+    const auto pose = chassis.get_pose();
+    std::cout << "x=" << pose.x << " y=" << pose.y << "\n";
+
+    fabot::chassis::PoseMove req;
+    req.target = std::make_unique<fabot::types::Pose2d>();
+    req.target->x = pose.x + 1.0;
+    req.target->y = pose.y;
+    req.target->theta = pose.theta;
+    req.mode = fabot::chassis::NavigationMode::POINT_TO_POINT;
+    req.position_tolerance = 0.05;
+    req.orientation_tolerance = 0.1;
+
+    auto op = chassis.move_pose(req);
+    for (auto snap = op.get(); !snap.is_terminal(); snap = op.get()) {
+        std::this_thread::sleep_for(200ms);
+    }
+    const auto done = op.get();
+    if (!done.result || !done.result->success) return 1;
+    std::cout << done.result->status_message << '\n';
+    return 0;
+}
+```
+
+## API 速查索引
+
+### 位姿与里程
+
+| 入口 | 类型 | 默认超时 | 说明 |
+|------|------|----------|------|
+| [`get_pose`](#get_pose) | <ApiBadge kind="command" /> | `3000 ms` | 地图系位姿 `Pose2d` |
+| [`set_pose`](#set_pose) | <ApiBadge kind="command" /> | `5000 ms` | 重设地图系位姿 |
+| [`get_twist`](#get_twist) | <ApiBadge kind="command" /> | `3000 ms` | 平面速度 `Twist2d` |
+| [`get_odometer`](#get_odometer) | <ApiBadge kind="command" /> | `3000 ms` | 累计里程 `Odometer` |
+| [`get_stage`](#get_stage) | <ApiBadge kind="command" /> | `3000 ms` | 只读阶段；便捷重载返回 `ChassisStage` |
+| [`get_station`](#get_station) | <ApiBadge kind="command" /> | `5000 ms` | 站点列表；无 `get_stations` 别名 |
+
+### 模式、驻停、锁止与暂停
+
+| 入口 | 类型 | 默认超时 | 说明 |
+|------|------|----------|------|
+| [`get_mode`](#get_mode) / [`set_mode`](#set_mode) | <ApiBadge kind="command" /> | `3000 ms` | `ChassisMode` |
+| [`get_parking`](#get_parking) / [`set_parking`](#set_parking) | <ApiBadge kind="command" /> | `3000 ms` | 驻停锁死 |
+| [`get_lock`](#get_lock) / [`set_lock`](#set_lock) | <ApiBadge kind="command" /> | `3000 ms` | 自由度锁止 |
+| [`get_pause`](#get_pause) / [`set_pause`](#set_pause) | <ApiBadge kind="command" /> | `3000 ms` | 暂停或恢复在途导航 |
+
+### 速度与加速度限值
+
+| 入口 | 类型 | 默认超时 | 说明 |
+|------|------|----------|------|
+| [速度与加速度限值（8 个读写命令）](#速度与加速度限值) | <ApiBadge kind="command" /> | `3000 ms` | 线 / 角速度与加速度上限 |
+
+### 导航与伺服
+
+| 入口 | 类型 | 默认超时 / 时限 | 资源锁 | 说明 |
+|------|------|-----------------|--------|------|
+| [`servo_twist`](#servo_twist) | <ApiBadge kind="command" /> | `2000 ms` | — | 速度伺服，仅 `MANUAL` |
+| [`stop`](#stop) | <ApiBadge kind="command" /> | `5000 ms` | — | 平台刹停，不取消句柄 |
+| [`move_pose`](#move_pose) | <ApiBadge kind="operation" /> | `180 s` | `chassis` | 地图系绝对位姿 |
+| [`move_pose_relative`](#move_pose_relative) | <ApiBadge kind="operation" /> | `180 s` | `chassis` | 车体系相对位移 |
+| [`move_station`](#move_station) | <ApiBadge kind="operation" /> | `180 s` | `chassis` | 站点导航，`station_id` 为 `int32_t` |
+| [`pose`](#pose) / [`twist`](#twist) / [`stage`](#stage) | <ApiBadge kind="channel" /> | — | — | 位姿、速度、阶段流 |
+| [`fault_changed`](#事件) / [`lifecycle_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 故障集合与生命周期 |
+
+## 方法与操作
+
+> 命名空间 `fabot::chassis`，代理类 `ChassisProxy`。Command 下列出便捷重载与 request 重载。嵌套对象以 `std::unique_ptr` 持有，解引用前判空。
+
+### 位姿、速度与里程
+
+#### get_pose
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="双重载" />
+
+读取地图系位姿。便捷重载返回 `Pose2d`；`Empty` 请求体重载同样返回 `Pose2d`。
+
+```cpp
+[[nodiscard]] ::fabot::types::Pose2d get_pose(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+[[nodiscard]] ::fabot::types::Pose2d get_pose(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+#### set_pose
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="双重载" />
+
+重设地图系位姿（重定位），返回生效位姿。
+
+```cpp
+[[nodiscard]] ::fabot::types::Pose2d set_pose(
+    double x, double y, double theta = 0.0, const std::string& frame_id = "",
+    std::uint64_t stamp_ns = 0,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+[[nodiscard]] ::fabot::types::Pose2d set_pose(
+    const ::fabot::types::Pose2d& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+#### get_twist
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="双重载" />
+
+读取当前平面速度。两重载都返回 `Twist2d`。
+
+```cpp
+[[nodiscard]] ::fabot::types::Twist2d get_twist(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+[[nodiscard]] ::fabot::types::Twist2d get_twist(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+#### get_odometer
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="双重载" />
+
+读取累计里程。`available == false` 时其余字段无意义。两重载都返回 [`Odometer`](#odometer)。
+
+```cpp
+[[nodiscard]] ::fabot::chassis::Odometer get_odometer(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+[[nodiscard]] ::fabot::chassis::Odometer get_odometer(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+#### get_stage
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="双重载" />
+
+读取运动阶段。便捷重载返回 [`ChassisStage`](#chassisstage)；request 重载返回包装体 [`Stage`](#stage)。没有 setter。
+
+```cpp
+[[nodiscard]] ::fabot::chassis::ChassisStage get_stage(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+[[nodiscard]] ::fabot::chassis::Stage get_stage(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+#### get_station
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="双重载" />
+
+读取地图站点。便捷重载返回 `std::vector<std::unique_ptr<StationInfo>>`；request 重载返回 [`Stations`](#命令包装类型)。本代理没有 `get_stations`。使用元素前判空。
+
+```cpp
+[[nodiscard]] std::vector<std::unique_ptr<::fabot::chassis::StationInfo>> get_station(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+[[nodiscard]] ::fabot::chassis::Stations get_station(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+### 模式与运动开关
+
+三个布尔开关的便捷重载返回 `bool`，request 重载返回对应包装体。`set_*` 返回生效值。
+
+#### get_mode
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::chassis::ChassisMode get_mode(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+[[nodiscard]] ::fabot::chassis::Mode get_mode(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+#### set_mode
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="双重载" />
+
+切换 `MANUAL` / `AUTONOMOUS`，返回生效模式。
+
+```cpp
+[[nodiscard]] ::fabot::chassis::ChassisMode set_mode(
+    ::fabot::chassis::ChassisMode mode,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+[[nodiscard]] ::fabot::chassis::Mode set_mode(
+    const ::fabot::chassis::Mode& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+#### get_parking
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="双重载" />
+
+查询是否驻停锁死。
+
+```cpp
+[[nodiscard]] bool get_parking(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+[[nodiscard]] ::fabot::chassis::Parking get_parking(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+#### set_parking
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="双重载" />
+
+`parked == true` 驻停锁死。
+
+```cpp
+[[nodiscard]] bool set_parking(
+    bool parked,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+[[nodiscard]] ::fabot::chassis::Parking set_parking(
+    const ::fabot::chassis::Parking& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+#### get_lock
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="双重载" />
+
+查询底盘自由度是否锁止。
+
+```cpp
+[[nodiscard]] bool get_lock(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+[[nodiscard]] ::fabot::chassis::Lock get_lock(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+#### set_lock
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="双重载" />
+
+`locked == true` 锁止该自由度。
+
+```cpp
+[[nodiscard]] bool set_lock(
+    bool locked,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+[[nodiscard]] ::fabot::chassis::Lock set_lock(
+    const ::fabot::chassis::Lock& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+#### get_pause
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="双重载" />
+
+查询在途导航是否暂停。
+
+```cpp
+[[nodiscard]] bool get_pause(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+[[nodiscard]] ::fabot::chassis::Pause get_pause(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+#### set_pause
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="双重载" />
+
+暂停或恢复在途导航。`paused == true` 只暂停，不销毁 `move_*` 句柄。
+
+```cpp
+[[nodiscard]] bool set_pause(
+    bool paused,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+[[nodiscard]] ::fabot::chassis::Pause set_pause(
+    const ::fabot::chassis::Pause& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+### 速度与加速度限值
+
+8 个标量读写命令共享双重载，默认超时 **`3000 ms`**。便捷重载收发 `double` 并返回生效值；request 重载收 `Empty` 或 `Float64`，返回 `Float64`。
+
+```cpp
+[[nodiscard]] double get_<limit>(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+[[nodiscard]] ::fabot::types::Float64 get_<limit>(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+[[nodiscard]] double set_<limit>(
+    double value,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+[[nodiscard]] ::fabot::types::Float64 set_<limit>(
+    const ::fabot::types::Float64& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+| 读命令 | 写命令 | 单位 | 说明 |
+|--------|--------|------|------|
+| `get_linear_velocity_limit` | `set_linear_velocity_limit` | `m/s` | 线速度上限 |
+| `get_angular_velocity_limit` | `set_angular_velocity_limit` | `rad/s` | 角速度上限 |
+| `get_linear_acceleration_limit` | `set_linear_acceleration_limit` | `m/s²` | 线加速度上限 |
+| `get_angular_acceleration_limit` | `set_angular_acceleration_limit` | `rad/s²` | 角加速度上限 |
+
+### 伺服与刹停
+
+:::warning 伺服与刹停
+`servo_twist` 只下发一次速度目标，不创建 Operation。停车应发零速度或调用 `stop()`。`stop()` 不依赖上一次速度目标，也不取消在途导航句柄。
+:::
+
+#### servo_twist
+
+<ApiMetaBar kind="command" timeout="2000 ms" overloads="双重载" />
+
+仅 `ChassisMode::MANUAL` 允许。
+
+```cpp
+[[nodiscard]] ::fabot::types::Twist2d servo_twist(
+    double vx, double vy, double vtheta = 0.0, const std::string& frame_id = "",
+    std::uint64_t stamp_ns = 0,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{2000}) const;
+[[nodiscard]] ::fabot::types::Twist2d servo_twist(
+    const ::fabot::types::Twist2d& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{2000}) const;
+```
+
+#### stop
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="双重载" />
+
+平台侧刹停，返回 `Outcome`。
+
+```cpp
+[[nodiscard]] ::fabot::types::Outcome stop(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+[[nodiscard]] ::fabot::types::Outcome stop(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+### 导航操作
+
+三个 Operation 都立即返回句柄，占用 `chassis`（`queue`），默认时限 180 秒。句柄方法：
+
+```cpp
+const std::string& id() const noexcept;
+<Op>Snapshot get() const;     // state / feedback / result / error / is_terminal()
+<Op>Snapshot cancel() const;
+std::unique_ptr<OperationSubscription> on_event(std::function<void(<Op>Event)> cb) const;
+```
+
+`feedback` 为 `std::optional<Progress>`，`result` 为 `std::optional<Outcome>`。使用前判空。本页没有阻塞等待方法。
+
+每个导航方法都有便捷参数重载和 request 重载。`wait_timeout` 单位秒，`0` 沿用缺省等待策略。
+
+#### move_pose
+
+<ApiMetaBar kind="operation" timeout="180 s" resource="chassis · queue" cancellable overloads="双重载" />
+
+地图系绝对位姿导航。`AUTONOMOUS` 允许。请求体为 [`PoseMove`](#posemove)。
+
+```cpp
+[[nodiscard]] MovePoseOperation move_pose(
+    const ::fabot::types::Pose2d& target,
+    ::fabot::chassis::NavigationMode mode = ::fabot::chassis::NavigationMode::AUTONOMOUS,
+    double position_tolerance = 0.0,
+    double orientation_tolerance = 0.0,
+    double wait_timeout = 0.0) const;
+[[nodiscard]] MovePoseOperation move_pose(
+    const ::fabot::chassis::PoseMove& request) const;
+```
+
+#### move_pose_relative
+
+<ApiMetaBar kind="operation" timeout="180 s" resource="chassis · queue" cancellable overloads="双重载" />
+
+车体系相对位移。`target.x` / `y` / `theta` 即 `dx` / `dy` / `dyaw`。没有 `mode` 参数。`MANUAL` 允许。请求体为 [`RelativePoseMove`](#relativeposemove)。
+
+```cpp
+[[nodiscard]] MovePoseRelativeOperation move_pose_relative(
+    const ::fabot::types::Pose2d& target,
+    double position_tolerance = 0.0,
+    double orientation_tolerance = 0.0,
+    double wait_timeout = 0.0) const;
+[[nodiscard]] MovePoseRelativeOperation move_pose_relative(
+    const ::fabot::chassis::RelativePoseMove& request) const;
+```
+
+#### move_station
+
+<ApiMetaBar kind="operation" timeout="180 s" resource="chassis · queue" cancellable overloads="双重载" />
+
+导航到站点。`station_id` 是 `std::int32_t`，取自 `get_station()` 的 `StationInfo::id`。请求体为 [`StationMove`](#stationmove)。
+
+```cpp
+[[nodiscard]] MoveStationOperation move_station(
+    std::int32_t station_id,
+    ::fabot::chassis::NavigationMode mode = ::fabot::chassis::NavigationMode::AUTONOMOUS,
+    double wait_timeout = 0.0) const;
+[[nodiscard]] MoveStationOperation move_station(
+    const ::fabot::chassis::StationMove& request) const;
+```
+
+## 数据通道
+
+打开通道返回类型化句柄：`id()`、`descriptor()`、`on_frame(cb)`、`renew()`、`close()`。默认 `qos = fabot::client::QosProfile::Latest`。回调参数是 `std::variant<Frame, OperationError>`，读取 payload 前先判断活动类型。
+
+| 方法 | 通道类 | 帧与 payload | 说明 |
+|------|--------|--------------|------|
+| [`pose`](#pose) | `PoseChannel` | `PoseChannelFrame`（`Pose2d`） | 地图系位姿 |
+| [`twist`](#twist) | `TwistChannel` | `TwistChannelFrame`（`Twist2d`） | 平面速度 |
+| [`stage`](#stage) | `StageChannel` | `StageChannelFrame`（[`Stage`](#stage)） | 运动阶段 |
+
+#### pose
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] PoseChannel pose(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+#### twist
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] TwistChannel twist(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+#### stage
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] StageChannel stage(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+```cpp
+auto ch = robot.chassis().pose();
+auto sub = ch.on_frame([](fabot::chassis::PoseChannelEvent ev) {
+    if (const auto* frame = std::get_if<fabot::chassis::PoseChannelFrame>(&ev)) {
+        std::cout << frame->sequence << " x=" << frame->payload.x << '\n';
+    }
+});
+sub.reset();
+ch.close();
+```
+
+## 事件
+
+`robot.chassis().events()` 返回 `fabot::chassis::ChassisEvents`，订阅得到 `fabot::client::SubscriptionToken`。本模块没有额外专属事件。
+
+:::warning 回调线程约束
+回调运行在 SDK I/O 线程，须保持轻量，禁止调用阻塞代理方法。读取 payload 前先检查 `Result<T>`。
+:::
+
+| 入口 | 回调参数 | 说明 |
+|------|----------|------|
+| `events().fault_changed().subscribe(cb)` | `Result<fabot::chassis::FaultChangedEvent>` | 故障集合变化 |
+| `events().lifecycle_changed().subscribe(cb)` | `Result<fabot::client::LifecycleChangedEvent>` | 生命周期或健康度变化 |
+| `events().subscribe(cb)` | `Result<fabot::client::Event>` | 通配订阅 |
+
+## 数据类型与枚举
+
+结构体位于 `fabot::chassis`（`<fabot/generated/chassis_generated.h>`）。字段为下划线写法。
+
+### ChassisMode
+
+| 取值 | 值 | 说明 |
+|------|----|------|
+| `MANUAL` | `0` | 手动：允许 `servo_twist` 与车体相对移动 |
+| `AUTONOMOUS` | `1` | 自主：允许地图导航 |
+
+### NavigationMode
+
+| 取值 | 值 | 说明 |
+|------|----|------|
+| `AUTONOMOUS` | `0` | 自主规划，便捷重载的默认值 |
+| `LINE_FOLLOW` | `1` | 循线 |
+| `POINT_TO_POINT` | `2` | 点到点 |
+
+### ChassisStage
+
+| 取值 | 值 | 说明 |
+|------|----|------|
+| `IDLE` | `0` | 空闲 |
+| `MOVING` | `1` | 运动中 |
+| `PAUSED` | `2` | 已暂停 |
+| `FAULTED` | `3` | 故障 |
+
+### Odometer
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `x` / `y` | `double` | `0.0` | 累计前进 / 横向距离，米 |
+| `w` | `double` | `0.0` | 累计转向角，弧度 |
+| `available` | `bool` | `false` | 为 `false` 时其余字段无意义 |
+
+### StationInfo
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `id` | `int32_t` | `0` | 站点 id |
+| `name` | `std::string` | `""` | 站点名称 |
+| `pose` | `std::unique_ptr<fabot::types::Pose2d>` | `nullptr` | 站点位姿；空指针表示未提供 |
+
+### Stage
+
+通道 `stage` 的 payload，也是 `get_stage` request 重载的返回体。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `stage` | `ChassisStage` | `IDLE` | 运动阶段 |
+
+### PoseMove
+
+`move_pose` 的 request。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `target` | `std::unique_ptr<fabot::types::Pose2d>` | `nullptr` | 地图系目标；使用前构造并判空 |
+| `mode` | `NavigationMode` | `AUTONOMOUS` | 规划方式 |
+| `position_tolerance` | `double` | `0.0` | 位置容差，米；`0` 沿用缺省 |
+| `orientation_tolerance` | `double` | `0.0` | 航向容差；`0` 沿用缺省 |
+| `wait_timeout` | `double` | `0.0` | 本次导航等待预算，秒 |
+
+### RelativePoseMove
+
+`move_pose_relative` 的 request。没有 `mode`。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `target` | `std::unique_ptr<fabot::types::Pose2d>` | `nullptr` | 相对位移 |
+| `position_tolerance` / `orientation_tolerance` | `double` | `0.0` | 同 [`PoseMove`](#posemove) |
+| `wait_timeout` | `double` | `0.0` | 等待预算，秒 |
+
+### StationMove
+
+`move_station` 的 request。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `station_id` | `int32_t` | `0` | 站点 id |
+| `mode` | `NavigationMode` | `AUTONOMOUS` | 规划方式 |
+| `wait_timeout` | `double` | `0.0` | 等待预算，秒 |
+
+### 命令包装类型
+
+便捷重载已经解包。request 重载返回下列包装体。
+
+| 类型 | 字段 | 默认 | 便捷重载返回 |
+|------|------|------|----------------|
+| `Mode` | `mode: ChassisMode` | `MANUAL` | `ChassisMode` |
+| `Parking` | `parked: bool` | `false` | `bool` |
+| `Lock` | `locked: bool` | `false` | `bool` |
+| `Pause` | `paused: bool` | `false` | `bool` |
+| `Stations` | `stations: vector<unique_ptr<StationInfo>>` | 空 | 同一 `vector` |
+
+## 状态、故障与资源并发
+
+### 状态说明
+
+本模块没有状态袋。运动学用 `get_pose()` / `get_twist()` / 通道读取；健康与故障用 `health()` / `get_lifecycle()` / `get_faults()`。
+
+### 资源锁与并发
+
+| 资源 | 策略 | 占用成员 | 不占资源 |
+|------|------|----------|----------|
+| `chassis` | `queue` | 三个 `move_*` Operation | 全部 Command 与 3 路 Channel |
+
+资源列表非空才占锁。导航按提交顺序排队，均可 `op.cancel()`。Command 资源列表为空，不占用 `chassis`。
+
+### 常见错误与故障处理
+
+- **模式不匹配**：`servo_twist` 只在 `MANUAL` 下允许。地图导航对应 `AUTONOMOUS`，车体相对移动对应 `MANUAL`。
+- **刹停与取消**：`stop()` 不结束句柄。结束导航用 `op.cancel()`。`set_pause(true)` 只暂停。
+- **空指针与里程**：`StationInfo::pose`、`PoseMove::target` 为空时不可解引用。`Odometer::available == false` 时不要用 `x` / `y` / `w` 做闭环。
+- **故障袋**：`get_faults()` 返回 `Faults`。可读文本见 [诊断码参考](./error-codes.md)。
+
+<ApiDetails summary="公共 Proxy 成员（所有能力槽位通用）">
+
+`ChassisProxy` 具备所有能力 Proxy 共有的骨架成员，详见 [C++ API 参考总览 · 统一的 Proxy 骨架](./index.md#统一的-proxy-骨架)：
+
+- **健康与生命周期**：`health()`、`get_lifecycle()`、`get_slot_status()`、`get_faults()`、`self_check()`、`ping()`
+- **句柄与配置**：`handle()`、`events()`、`get_config()`、`set_config()`
+
+</ApiDetails>
+
+## 相关
+
+- [C++ 底盘示例](../examples/chassis.md)
+- [C++ API 参考总览](./index.md) · [核心类型与枚举](./types.md)
+- [与 Python 的差异](../usage/testing/migration.md)
+- [Python 底盘参考](../../python/reference/chassis.md)

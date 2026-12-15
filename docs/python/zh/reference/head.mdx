@@ -1,0 +1,540 @@
+---
+title: 头部 Head
+status: draft
+description: 头部能力参考：关节顺序固定为 [yaw, pitch]（弧度）、全身控制约束模式、位姿伺服，以及关节 / 位姿长时运动。15 个 Command、3 个 Operation、2 路通道与 2 个坐标系属性；运动 Operation 占用资源 head（queue）。
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# 头部 Head
+
+<ApiHeader
+  id="head"
+  slots={['robot.head']}
+  domain="motion"
+  version="1.1.0"
+  resource="head (queue)"
+  importPath="from fabot.capabilities.head import ArrivalThresholds, ArrivalThresholdsApplied, HeadMode"
+  summary="头部俯仰 / 偏航：关节与位姿读取、全身控制约束模式、关节限值与到位阈值、位姿伺服，以及 3 个轨迹运动 Operation 和 2 路状态通道。槽位 robot.head。"
+  traits={[
+    { label: '15 Commands', kind: 'command' },
+    { label: '3 Operations', kind: 'operation' },
+    { label: '2 Channels', kind: 'channel' },
+    { label: '2 坐标系属性', kind: 'property' },
+  ]}
+/>
+
+## 核心概念与工作模型
+
+头部接口按执行特性分为三类控制面。唯一槽位 `robot.head` 上的长时运动共用资源 `head`，策略 `queue`，按提交顺序排队；查询、限值与伺服 Command 不占该资源：
+
+```mermaid
+flowchart LR
+    Read["状态与模式读写\nCommand · 无锁"] --> Ctrl["头部控制器"]
+    Servo["位姿伺服\nservo_pose\nCommand · 无锁"] --> Ctrl
+    Motion["关节 / 位姿运动\nmove_joint / move_pose\nOperation"] --> Queue["资源锁 head（queue）"]
+    Queue --> Ctrl
+    Ctrl --> Streams["数据通道\njoint / pose"]
+```
+
+- **关节与坐标系**：
+  - 关节顺序固定为 `[yaw, pitch]`，单位**弧度（rad）**。速度为 rad/s，加速度为 rad/s²，jerk 为 rad/s³，位置为**米（m）**，时长为**秒（s）**。`timeout_ms` 单位是毫秒。
+  - `frame_id` 空串使用槽位基准，即 `base_frame`（`base_link`）。`end_frame` 空串使用槽位末端，即 `eef_frame`（`head_link2`）。
+- **约束模式**：`HeadMode` 描述全身控制下的头部任务。`GAZE` 时位姿的位置分量是空间注视点。`move_pose` 要求当前模式为 `TRACKING`，详见 [HeadMode](#headmode)。
+- **控制器状态机**：
+  - `move_joint` / `move_joint_path` 需要 `MOVEJ`；分体头部也接受 `OCS2`。适配器会在需要时经 `HOLD` 切换，不必先调用 `motion.set_mode`。
+  - `set_mode` 需要全身部署，且控制器处于 `OCS2`（适配器经 `HOLD` 切入）。分体头部返回 `NotSupported`。
+  - `move_pose` 需要全身部署、控制器 `OCS2` 且模式为 `TRACKING`。适配器会自行切入 `OCS2`；分体头部返回 `NotSupported`。该调用不写位姿时长。
+- **到位容差**：`move_pose` 的 `orientation_tolerance` 是旋转角，单位弧度，按 `2 * acos(|dot(q, q_target)|)` 计算。这与机械臂上同名字段（`1 - |dot(q, q_target)|`，不是弧度）不同。
+- **时序求解（仅关节运动）**：`TimingMode.DEFAULT`（整数值 `0`）沿用槽位限值与 `get_default_duration()`；`DURATION` 按 `duration`（须 `> 0`）执行；`VELOCITY` 按 `velocity`（须 `> 0`）求解时间最优下界。`move_pose` 没有这些字段。
+
+## 快速上手
+
+```python
+from fabot import Robot
+from fabot.types import JointPositions, TimingMode
+
+with Robot.connect() as robot:
+    robot.wait_ready(["head"])
+    head = robot.head
+
+    joints = head.get_joint()
+    pose = head.get_pose(frame_id=head.base_frame, end_frame=head.eef_frame)
+    if len(joints.positions) < 2:
+        raise RuntimeError("关节采样短于 [yaw, pitch]")
+    print(f"base={head.base_frame}, eef={head.eef_frame}, z={pose.z:.3f} m")
+
+    target = list(joints.positions)
+    target[0] += 0.1  # 偏航，弧度
+    op = head.move_joint(
+        JointPositions(positions=target),
+        mode=TimingMode.DURATION,
+        duration=1.5,
+    )
+    result = op.wait(timeout=10.0)
+    if result is None or not result.success:
+        message = result.status_message if result is not None else "move_joint 超时"
+        raise RuntimeError(message)
+    print("move_joint", result.success, result.status_message)
+```
+
+## API 速查索引
+
+### 状态与传感
+
+| 入口 | 类型 | 默认超时 | 说明 |
+|------|------|----------|------|
+| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | 读取 `[yaw, pitch]` 关节采样（别名 `get_joints`） |
+| [`get_pose`](#get_pose) | <ApiBadge kind="command" /> | `1000 ms` | 读取头部位姿 `Pose3d` |
+| [`get_mode`](#get_mode) / [`set_mode`](#set_mode) | <ApiBadge kind="command" /> | `1000 ms` | 读取或切换全身控制下的头部约束模式 |
+
+### 限值、阈值与伺服
+
+| 入口 | 类型 | 默认超时 | 说明 |
+|------|------|----------|------|
+| [运动限值与默认时长（8 个读写命令）](#运动限值与默认时长) | <ApiBadge kind="command" /> | `1000 ms` | 关节速度、加速度、jerk 上限与缺省运动时长 |
+| [`get_arrival_thresholds`](#get_arrival_thresholds) / [`set_arrival_thresholds`](#set_arrival_thresholds) | <ApiBadge kind="command" /> | `1000 ms` | 读写到位容差与追加等待上限 |
+| [`servo_pose`](#servo_pose) | <ApiBadge kind="command" /> | `1000 ms` | 下发一次位姿伺服目标，返回生效位姿 |
+
+### 长时运动、通道与事件
+
+这三个 Operation 的 `deadline_ms` 为空，没有默认截止时间。
+
+| 入口 | 类型 | 资源锁 | 说明 |
+|------|------|--------|------|
+| [`move_joint`](#move_joint) | <ApiBadge kind="operation" /> | `head` | 单点关节空间运动 |
+| [`move_joint_path`](#move_joint_path) | <ApiBadge kind="operation" /> | `head` | 关节路点序列（至少 2 个路点） |
+| [`move_pose`](#move_pose) | <ApiBadge kind="operation" /> | `head` | 末端位姿绝对运动（要求 `TRACKING`） |
+| [`joint`](#joint) / [`pose`](#pose) | <ApiBadge kind="channel" /> | — | 关节状态流与位姿流 |
+| [`fault_changed`](#事件) / [`lifecycle_changed`](#事件) | <ApiBadge kind="event" /> | — | 故障集合与生命周期变化 |
+
+## 代理属性
+
+`HeadProxy` 暴露 2 个只读坐标系名，可直接传给 `get_pose()` 或 `Pose3d.frame_id`：
+
+| 属性 | 类型 | 取值 | 说明 |
+|------|------|------|------|
+| `base_frame` | `str` | `base_link` | 槽位基准坐标系 |
+| `eef_frame` | `str` | `head_link2` | 槽位末端坐标系 |
+
+## 方法与操作
+
+> 参数名与默认值以签名块为准。未标 `*` 的参数可按位置或关键字传入，`*` 之后的只能按关键字传入。字段名用下划线写法（如 `joint_tolerance`、`frame_id`）；生成对象同时接受同义的驼峰别名（如 `jointTolerance`），后文只写下划线名。
+
+### 状态与传感读取
+
+#### get_joint
+
+<ApiMetaBar kind="command" timeout="1000 ms" alias="get_joints" />
+
+读取头部关节采样。`positions` 顺序为 `[yaw, pitch]`，单位弧度。`get_joints` 是同一方法的别名。
+
+```python
+get_joint(*, timeout_ms: int = 1000) -> JointState
+```
+
+**返回**：[`JointState`](./types.md)（`positions` / `velocities` / `efforts` / `stamp_ns`）
+
+#### get_pose
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+读取头部在指定参考系下的位姿。
+
+```python
+get_pose(*, frame_id: str = "", end_frame: str = "", timeout_ms: int = 1000) -> Pose3d
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `frame_id` | `str` | `""` | 参考坐标系；空串为 `base_frame`（`base_link`） |
+| `end_frame` | `str` | `""` | 末端坐标系；空串为 `eef_frame`（`head_link2`） |
+| `timeout_ms` | `int` | `1000` | 单次调用超时（毫秒） |
+
+**返回**：[`Pose3d`](./types.md)
+
+### 约束模式
+
+#### get_mode
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+读取当前头部约束模式。代理把线类型 `Mode` 解包为 `HeadMode`。
+
+```python
+get_mode(*, timeout_ms: int = 1000) -> HeadMode
+```
+
+**返回**：[`HeadMode`](#headmode)
+
+#### set_mode
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+切换全身控制下的头部约束模式，返回生效模式。`GAZE` 时位姿位置即空间注视点。需要全身部署；分体头部返回 `NotSupported`。
+
+```python
+set_mode(mode: HeadMode, *, timeout_ms: int = 1000) -> HeadMode
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `mode` | [`HeadMode`](#headmode) | <ApiBadge kind="required" /> | 目标模式 |
+| `timeout_ms` | `int` | `1000` | 单次调用超时（毫秒） |
+
+**返回**：[`HeadMode`](#headmode)
+
+### 运动限值与默认时长
+
+这一组 8 个标量读写命令共享同一套签名：`get_*` 无位置参数，`set_*` 接收一个 `value: float` 并返回写入后的**实际生效值**（代理将 `Float64` 解包为 `float`）。默认超时均为 **`1000 ms`**，不占资源 `head`。
+
+```python
+get_<param>(*, timeout_ms: int = 1000) -> float
+set_<param>(value: float, *, timeout_ms: int = 1000) -> float
+```
+
+| 读命令 | 写命令 | 单位 | 说明 |
+|--------|--------|------|------|
+| `get_joint_velocity_limit` | `set_joint_velocity_limit` | `rad/s` | 关节角速度上限 |
+| `get_joint_acceleration_limit` | `set_joint_acceleration_limit` | `rad/s²` | 关节角加速度上限 |
+| `get_joint_jerk_limit` | `set_joint_jerk_limit` | `rad/s³` | 关节加加速度上限 |
+| `get_default_duration` | `set_default_duration` | `s` | `TimingMode.DEFAULT` 下的缺省运动时长 |
+
+```python
+applied = robot.head.set_joint_velocity_limit(1.0)
+duration = robot.head.get_default_duration()
+```
+
+### 到位判定阈值
+
+#### get_arrival_thresholds
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+读取该槽位当前的到位判定阈值。
+
+```python
+get_arrival_thresholds(*, timeout_ms: int = 1000) -> ArrivalThresholds
+```
+
+**返回**：[`ArrivalThresholds`](#arrivalthresholds)
+
+#### set_arrival_thresholds
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+整体替换到位判定阈值，返回结果与实际生效值。只改内存，不持久化，后续运动使用新值。
+
+```python
+set_arrival_thresholds(
+    *,
+    joint_tolerance: float = 0.02,
+    wait_timeout: float = 5.0,
+    timeout_ms: int = 1000,
+) -> ArrivalThresholdsApplied
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `joint_tolerance` | `float` | `0.02` | 关节到位容差（弧度）；须为有限正数 |
+| `wait_timeout` | `float` | `5.0` | 在运动时长之上追加的到位等待上限（秒） |
+| `timeout_ms` | `int` | `1000` | 单次调用超时（毫秒） |
+
+**返回**：[`ArrivalThresholdsApplied`](#arrivalthresholdsapplied)
+
+### 实时伺服
+
+短周期命令，不进入 `head` 队列，也不建立持久任务句柄。
+
+:::warning 伺服安全约定
+`servo_pose` 只下发单次目标。停止跟随时要显式再发一个保持位姿或切换模式，不要依赖客户端断连，见 [并发与安全](../usage/basics/concurrency-and-safety.md)。
+:::
+
+#### servo_pose
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+下发一次位姿伺服目标，返回实际生效位姿。可传完整 `Pose3d`，也可按分量传入。
+
+```python
+servo_pose(
+    target: Pose3d | None = None,
+    *,
+    x: float = 0.0,
+    y: float = 0.0,
+    z: float = 0.0,
+    qx: float = 0.0,
+    qy: float = 0.0,
+    qz: float = 0.0,
+    qw: float = 1.0,
+    frame_id: str = "",
+    stamp_ns: int = 0,
+    timeout_ms: int = 1000,
+) -> Pose3d
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `target` | `Pose3d \| None` | `None` | 完整目标位姿；传入时优先于下方分量 |
+| `x` / `y` / `z` | `float` | `0.0` | 目标位置（米） |
+| `qx` / `qy` / `qz` / `qw` | `float` | `0.0` / `0.0` / `0.0` / `1.0` | 目标姿态四元数 |
+| `frame_id` | `str` | `""` | 参考坐标系；空串为 `base_link` |
+| `stamp_ns` | `int` | `0` | 目标时刻（纳秒）；`0` 表示最新 |
+| `timeout_ms` | `int` | `1000` | 单次调用超时（毫秒） |
+
+**返回**：[`Pose3d`](./types.md)
+
+### 长时运动操作
+
+3 个 `move_*` 都是长时 **Operation**：调用立即返回句柄，占用资源 `head` 并按 `queue` 排队。句柄支持 `id` / `get()` / `wait()` / `cancel()` / `events()`，也可作迭代器与 `with` 上下文管理器。反馈为 [`Progress`](./types.md)，终态结果为 [`Outcome`](./types.md)。见 [命令与长时操作](../usage/basics/commands-operations.md)。
+
+:::note 关节运动的时序参数
+`move_joint` 与 `move_joint_path` 共享下列关键字。`move_pose` **没有** `mode` / `duration` / `velocity` / `acceleration` / `jerk`。
+
+| 参数 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `mode` | `TimingMode` | `TimingMode.DEFAULT`（`0`） | `DEFAULT` 沿用槽位缺省；`DURATION` 使用 `duration`；`VELOCITY` 按速度约束求解时间最优下界 |
+| `duration` | `float` | `0.0` | 总时长（秒）；仅 `DURATION` 且须 `> 0` |
+| `velocity` | `float` | `0.0` | 关节速度约束（rad/s）；`VELOCITY` 时须 `> 0` |
+| `acceleration` | `float` | `0.0` | 加速度约束（`VELOCITY` 可选） |
+| `jerk` | `float` | `0.0` | 加加速度约束（`VELOCITY` 可选） |
+| `wait_timeout` | `float` | `0.0` | 轨迹结束后的额外到位等待（秒）；`0` 沿用槽位缺省 |
+:::
+
+#### move_joint
+
+<ApiMetaBar kind="operation" resource="head · queue" cancellable />
+
+单点关节空间运动。`target.positions` 顺序为 `[yaw, pitch]`，单位弧度。也可直接传入 `list[float]`，代理会包装为 `JointPositions`。
+
+```python
+move_joint(
+    target: JointPositions,
+    *,
+    tolerance: float = 0.0,
+    duration: float = 0.0,
+    wait_timeout: float = 0.0,
+    mode: TimingMode = TimingMode.DEFAULT,
+    velocity: float = 0.0,
+    acceleration: float = 0.0,
+    jerk: float = 0.0,
+) -> MoveJointOperation
+```
+
+| 特有参数 | 类型 | 必填 / 默认 | 说明 |
+|----------|------|-------------|------|
+| `target` | [`JointPositions`](./types.md) | <ApiBadge kind="required" /> | 目标关节角（弧度），顺序 `[yaw, pitch]` |
+| `tolerance` | `float` | `0.0` | 关节到位容差（弧度）；`0` 沿用槽位缺省 |
+
+**返回**：`MoveJointOperation`
+
+#### move_joint_path
+
+<ApiMetaBar kind="operation" resource="head · queue" cancellable />
+
+沿关节路点序列运动。至少 2 个路点，从当前关节衔接到第一个路点。
+
+```python
+move_joint_path(
+    waypoints: list[JointPositions],
+    *,
+    tolerance: float = 0.0,
+    duration: float = 0.0,
+    wait_timeout: float = 0.0,
+    mode: TimingMode = TimingMode.DEFAULT,
+    velocity: float = 0.0,
+    acceleration: float = 0.0,
+    jerk: float = 0.0,
+) -> MoveJointPathOperation
+```
+
+| 特有参数 | 类型 | 必填 / 默认 | 说明 |
+|----------|------|-------------|------|
+| `waypoints` | `list[JointPositions]` | <ApiBadge kind="required" /> | 路点列表，至少 2 个，单位弧度 |
+| `tolerance` | `float` | `0.0` | 终点到位容差（弧度）；`0` 沿用槽位缺省 |
+
+**返回**：`MoveJointPathOperation`
+
+#### move_pose
+
+<ApiMetaBar kind="operation" resource="head · queue" cancellable />
+
+末端位姿绝对运动。参考系取 `target.frame_id`（空串为 `base_link`）。要求模式为 `TRACKING`。`orientation_tolerance` 是弧度制旋转角 `2 * acos(|dot|)`。`wait_timeout` 是本次到位的**总预算**（秒），`0` 使用槽位 [`ArrivalThresholds.wait_timeout`](#arrivalthresholds)。本调用不写位姿时长。
+
+```python
+move_pose(
+    target: Pose3d,
+    *,
+    end_frame: str = "",
+    position_tolerance: float = 0.0,
+    orientation_tolerance: float = 0.0,
+    wait_timeout: float = 0.0,
+) -> MovePoseOperation
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `target` | [`Pose3d`](./types.md) | <ApiBadge kind="required" /> | 绝对目标位姿（含 `frame_id`） |
+| `end_frame` | `str` | `""` | 末端坐标系；空串为 `head_link2` |
+| `position_tolerance` | `float` | `0.0` | 位置到位容差（米）；`0` 沿用缺省 |
+| `orientation_tolerance` | `float` | `0.0` | 姿态到位容差（弧度，`2 * acos(\|dot\|)`）；`0` 沿用缺省 |
+| `wait_timeout` | `float` | `0.0` | 本次到位总预算（秒）；`0` 沿用槽位阈值 |
+
+**返回**：`MovePoseOperation`
+
+## 数据通道
+
+打开通道即建立租约并返回类型化 Channel（`frames()` 迭代、`next()` 取单帧、`renew()` 续租、`close()` 或 `with` 释放）。默认 `qos_profile="latest"`。见 [事件与数据通道](../usage/data/events-channels.md)。
+
+| 方法 | 通道类 | 帧 payload | 说明 |
+|------|--------|------------|------|
+| [`joint`](#joint) | `JointChannel` | [`JointState`](./types.md) | `[yaw, pitch]` 关节流 |
+| [`pose`](#pose) | `PoseChannel` | [`Pose3d`](./types.md) | 头部位姿流 |
+
+#### joint
+
+<ApiMetaBar kind="channel" />
+
+```python
+joint(qos_profile: str = "latest") -> JointChannel
+```
+
+#### pose
+
+<ApiMetaBar kind="channel" />
+
+```python
+pose(qos_profile: str = "latest") -> PoseChannel
+```
+
+```python
+with robot.head.joint(qos_profile="latest") as ch:
+    for frame in ch.frames(poll_timeout_ms=100, timeout_ms=2000):
+        print(frame.sequence, frame.payload.positions)
+```
+
+## 事件
+
+经 `robot.head.events` 订阅。本模块没有额外专属事件。
+
+:::warning 回调线程约束
+事件回调在 SDK I/O 线程执行，必须保持轻量，**禁止调用任何阻塞 API**。
+:::
+
+| 入口 | 事件类型 | payload | 说明 |
+|------|----------|---------|------|
+| `events.fault_changed` | `FaultChangedEvent` | `event.faults`：`Faults` | 头部故障集合变化 |
+| `events.lifecycle_changed` | `LifecycleChangedEvent` | `event.lifecycle`：`CapabilityLifecycleSnapshot` | 生命周期或健康度变化 |
+| `events.subscribe(cb)` | 通配订阅 | 原始 `Event` | 订阅该槽位全部事件 |
+
+## 数据类型与枚举
+
+### HeadMode
+
+全身控制下的头部约束模式。取值为整数常量：`DISABLE = 0`、`FORWARD = 1`、`TRACKING = 2`、`GAZE = 3`。代理层的 `get_mode` / `set_mode` 使用本类型；线包装 `Mode.mode` 存放同一个整数。
+
+| 取值 | 说明 |
+|------|------|
+| `DISABLE` | 关闭全身控制下的头部任务，头部保持独立或静止 |
+| `FORWARD` | 头部锁定朝向正前方 |
+| `TRACKING` | 跟踪头部 6D 目标位姿；`move_pose` 要求此模式 |
+| `GAZE` | 注视点跟踪：位姿的位置分量即空间注视点 |
+
+### ArrivalThresholds
+
+头部到位判定阈值。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `joint_tolerance` | `float` | `0.02` | 关节到位容差（弧度）；须为有限正数 |
+| `wait_timeout` | `float` | `5.0` | 在运动时长之上追加的到位等待上限（秒） |
+
+### ArrivalThresholdsApplied
+
+`set_arrival_thresholds()` 的返回体。
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `outcome` | [`Outcome`](./types.md) `\| None` | 本次设置的结果 |
+| `applied` | [`ArrivalThresholds`](#arrivalthresholds) `\| None` | 实际生效的阈值 |
+
+### JointMove
+
+`move_joint` 的请求体。Python 调用方通常直接传方法参数，由代理组装本结构。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `target` | [`JointPositions`](./types.md) `\| None` | `None` | 目标关节角，顺序 `[yaw, pitch]` |
+| `tolerance` | `float` | `0.0` | 关节到位容差（弧度）；`0` 沿用缺省 |
+| `duration` / `wait_timeout` / `mode` / `velocity` / `acceleration` / `jerk` | `float` / `TimingMode` | `0.0` / `DEFAULT` | 见 [关节运动的时序参数](#长时运动操作) |
+
+### JointPath
+
+`move_joint_path` 的请求体。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `waypoints` | `list[JointPositions]` | `[]` | 关节路点，至少 2 个 |
+| `tolerance` | `float` | `0.0` | 终点到位容差（弧度） |
+| `duration` / `wait_timeout` / `mode` / `velocity` / `acceleration` / `jerk` | `float` / `TimingMode` | `0.0` / `DEFAULT` | 见 [关节运动的时序参数](#长时运动操作) |
+
+### PoseMove
+
+`move_pose` 的请求体。没有时长求解字段。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `target` | [`Pose3d`](./types.md) `\| None` | `None` | 绝对目标位姿 |
+| `end_frame` | `str` | `""` | 末端坐标系；空串为 `head_link2` |
+| `position_tolerance` | `float` | `0.0` | 位置容差（米）；`0` 沿用缺省 |
+| `orientation_tolerance` | `float` | `0.0` | 姿态容差，弧度，`2 * acos(\|dot\|)` |
+| `wait_timeout` | `float` | `0.0` | 本次到位总预算（秒）；`0` 沿用槽位阈值 |
+
+<ApiDetails summary="本模块引用的公共类型（详见「通用类型与枚举」）">
+
+- 运动与传感：`JointState`、`JointPositions`、`Pose3d`
+- 时序与任务：`TimingMode`（`DEFAULT` / `DURATION` / `VELOCITY`）、`Progress`、`Outcome`
+
+字段定义见 [通用类型与枚举](./types.md)。
+
+</ApiDetails>
+
+## 状态、故障与资源并发
+
+### 状态说明
+
+本模块**没有 `status()` 状态袋**。关节与位姿用 `get_joint()` / `get_pose()` 或数据通道；槽位可用性用 `health()` / `lifecycle()`。
+
+### 资源锁与并发
+
+| 资源 | 策略 | 占用成员 | 不占资源 |
+|------|------|----------|----------|
+| `head` | `queue` | `move_joint`、`move_joint_path`、`move_pose` | 查询、模式、限值、到位阈值、`servo_pose` |
+
+同一头部上的多个运动 Operation 按提交顺序排队，均可 `cancel()`。Command 的 `timeout_ms` 是单次调用超时；Operation 没有默认 `deadline_ms`。
+
+### 常见错误与故障处理
+
+- **`NotSupported`**：在分体头部上调用 `set_mode` 或 `move_pose`。
+- **模式或状态机不符**：`move_pose` 时模式不是 `TRACKING`，或控制器不在该调用接受的状态（关节运动为 `MOVEJ`，分体头部的关节运动也可为 `OCS2`）。适配器会尝试经 `HOLD` 切换，但不会把 `move_pose` 自动设成 `TRACKING`。
+- **参数无效**：`mode=DURATION` 时 `duration <= 0`，`mode=VELOCITY` 时 `velocity <= 0`，或 `move_joint_path` 路点少于 2 个。
+- **故障袋**：`robot.head.faults()` 返回 `Faults`（`revision` + `records`）。可读文本用 `Catalogs.format_fault(record)`，见 [文本目录 Catalogs](./catalogs.md) 与 [诊断码参考](./error-codes.md)。
+
+<ApiDetails summary="公共 Proxy 成员（所有能力槽位通用）">
+
+`HeadProxy` 同时暴露标准能力 Proxy 骨架，详见 [参考总览 · 统一的 Proxy 骨架](./index.md#统一的-proxy-骨架)：
+
+- **健康与生命周期**：`health() -> SlotHealth`、`lifecycle() -> CapabilityLifecycleSnapshot`、`faults() -> Faults`、`self_check(...)`、`ping(...)`
+- **标识与配置**：`slot_id`、`handle`、`has_adapter`、`as_adapter(type)`、`get_config()`、`set_config(cfg)`、`edit_config()`
+
+</ApiDetails>
+
+## 相关
+
+- [头部使用示例](../examples/head.md)
+- [运动 Motion](./motion.md)
+- [坐标系 API](./frames.md) · [通用类型与枚举](./types.md)
+- [命令与长时操作](../usage/basics/commands-operations.md) · [状态、故障与生命周期](../usage/data/status-faults.md)
+- [C++ 头部参考](../../cpp/reference/head.md)

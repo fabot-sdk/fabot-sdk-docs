@@ -1,0 +1,524 @@
+---
+title: ROS 2 Service Ros2
+status: draft
+description: "ROS 2 service reference: graph queries, topics, service calls, parameters, and send_goal. send_goal holds goal with policy queue, a 30000 ms deadline, and cancellation. Entry point robot.services.ros2."
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# ROS 2 Service Ros2
+
+<ApiHeader
+  id="fabot_ros2"
+  slots={['robot.services.ros2']}
+  domain="service"
+  version="0.1.0"
+  resource="goal (queue)"
+  importPath="from fabot.services.ros2 import Ros2Config"
+  summary="Graph access for the managed fabot_ros2 process: nodes, topics, services, actions, and parameters, plus publish, subscribe, service calls, and a cancellable send_goal. Process control and the node-name config live on the same handle."
+  traits={[
+    { label: '14 Commands', kind: 'command' },
+    { label: '1 Operation', kind: 'operation' },
+    { label: '1 Channel', kind: 'channel' },
+    { label: 'Process control', kind: 'property' },
+  ]}
+/>
+
+## Core Concepts & Graph Model
+
+`robot.services.ros2` is a `Ros2ServiceHandle`. Graph queries and topic I/O are short commands. `send_goal` is a long-running operation. Process start and stop are platform control with a fixed 25000 ms timeout and do not hold `goal`.
+
+```mermaid
+flowchart LR
+    Handle["robot.services.ros2"] --> Graph["Graph and parameters"]
+    Handle --> Topics["Publish / subscribe"]
+    Handle --> Goal["send_goal\ngoal · queue"]
+    Topics --> Chan["messages"]
+```
+
+- **Graph queries require `include_hidden` and `wait_ms`.** Neither argument has a default. On `GraphQuery`, `NameQuery`, and `NodeRef` the field defaults are `include_hidden=false` and `wait_ms=200`; the convenience methods do not fill them in. `timeout_ms` defaults to `3000`.
+- **`call_service` requires `timeout_ms`.** The value is stored on the request and is also the client timeout for that command. The declared server timeout is `10000` ms.
+- **`send_goal` requires `timeout_ms`, stored on the goal.** The operation deadline is `30000` ms, resource `goal`, policy `queue`, cancellable. There is no separate operation-timeout argument.
+- **`subscribe` requires `reliability` and `depth`.** The request defaults are `reliability=0` and `depth=10`, and the convenience method still requires both. `listen` is the call that defaults them.
+- **Field names** on this page are snake_case (`message_type`, `timeout_ms`). Generated objects also accept the camelCase alias.
+- Node config is read only when the process starts. Call `restart()` after `set_config()` before the new process sees it.
+
+## Quick Start
+
+```python
+from fabot import Robot
+
+with Robot.connect() as robot:
+    ros = robot.services.ros2
+    if not ros.is_running():
+        ros.start()
+    for node in ros.list_nodes(include_hidden=False, wait_ms=200):
+        print(node.name, node.namespace)
+```
+
+## API Quick Index
+
+| Entry | Kind | Default timeout | Resource | Description |
+|------|------|----------|--------|------|
+| [`list_nodes`](#list_nodes) | <ApiBadge kind="command" /> | `3000 ms` | — | List nodes |
+| [`node_info`](#node_info) | <ApiBadge kind="command" /> | `3000 ms` | — | Node endpoints |
+| [`list_topics`](#list_topics) | <ApiBadge kind="command" /> | `3000 ms` | — | List topics |
+| [`topic_info`](#topic_info) | <ApiBadge kind="command" /> | `3000 ms` | — | Topic endpoints |
+| [`list_services`](#list_services) | <ApiBadge kind="command" /> | `3000 ms` | — | List services |
+| [`service_type`](#service_type) | <ApiBadge kind="command" /> | `3000 ms` | — | Service type name |
+| [`list_actions`](#list_actions) | <ApiBadge kind="command" /> | `3000 ms` | — | List actions |
+| [`call_service`](#call_service) | <ApiBadge kind="command" /> | required | — | Call a service |
+| [`publish`](#publish) | <ApiBadge kind="command" /> | `3000 ms` | — | Publish one message |
+| [`subscribe`](#subscribe) | <ApiBadge kind="command" /> | `3000 ms` | — | Subscribe; returns a lease id |
+| [`unsubscribe`](#unsubscribe) | <ApiBadge kind="command" /> | `3000 ms` | — | Release a lease |
+| [`listen`](#listen) | <ApiBadge kind="command" /> | `3000 ms` | — | Subscribe and iterate payloads |
+| [`list_parameters`](#list_parameters) | <ApiBadge kind="command" /> | `3000 ms` | — | List parameter names |
+| [`get_parameter`](#get_parameter) | <ApiBadge kind="command" /> | `3000 ms` | — | Read a parameter |
+| [`set_parameter`](#set_parameter) | <ApiBadge kind="command" /> | `10000 ms` | — | Write a parameter |
+| [`send_goal`](#send_goal) | <ApiBadge kind="operation" /> | `30000 ms` | `goal` | Send an action goal; cancellable |
+| [`messages`](#messages) | <ApiBadge kind="channel" /> | — | — | Stream of subscribed messages |
+| [`start`](#start) | <ApiBadge kind="command" /> | `25000 ms` | — | Start the process |
+| [`stop`](#stop) | <ApiBadge kind="command" /> | `25000 ms` | — | Stop the process |
+| [`restart`](#restart) | <ApiBadge kind="command" /> | `25000 ms` | — | Restart the process |
+| [`state`](#state) | <ApiBadge kind="command" /> | — | — | `ServiceState` |
+| [`is_running`](#is_running) | <ApiBadge kind="command" /> | — | — | Whether the process is running |
+| [`get_config`](#get_config) | <ApiBadge kind="command" /> | — | — | Read node config |
+| [`set_config`](#set_config) | <ApiBadge kind="command" /> | — | — | Commit node config |
+| [`fault_changed`](#events) | <ApiBadge kind="event" /> | — | — | Fault set changed |
+| [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | — | Lifecycle changed |
+
+## Methods
+
+> Parameters after `*` are keyword-only. Transport and timeout errors raise `FabotError`.
+
+### Graph Queries
+
+`include_hidden: bool` and `wait_ms: int` are required. `timeout_ms` defaults to `3000`.
+
+#### list_nodes
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+```python
+list_nodes(*, include_hidden: bool, wait_ms: int, timeout_ms: int = 3000) -> list[NodeName]
+```
+
+**Returns** a list of [`NodeName`](#nodename), unwrapped from `NodeList.nodes`.
+
+#### node_info
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+```python
+node_info(*, name: str, include_hidden: bool, wait_ms: int, timeout_ms: int = 3000) -> NodeInfo
+```
+
+**Returns** [`NodeInfo`](#nodeinfo)
+
+#### list_topics
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+```python
+list_topics(*, include_hidden: bool, wait_ms: int, timeout_ms: int = 3000) -> list[TopicEndpoint]
+```
+
+**Returns** a list of [`TopicEndpoint`](#topicendpoint).
+
+#### topic_info
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+```python
+topic_info(*, name: str, include_hidden: bool, wait_ms: int, timeout_ms: int = 3000) -> TopicInfo
+```
+
+**Returns** [`TopicInfo`](#topicinfo)
+
+#### list_services
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+```python
+list_services(*, include_hidden: bool, wait_ms: int, timeout_ms: int = 3000) -> list[ServiceEndpoint]
+```
+
+**Returns** a list of [`ServiceEndpoint`](#serviceendpoint).
+
+#### service_type
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+```python
+service_type(*, name: str, include_hidden: bool, wait_ms: int, timeout_ms: int = 3000) -> str
+```
+
+**Returns** the type-name string.
+
+#### list_actions
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+```python
+list_actions(*, include_hidden: bool, wait_ms: int, timeout_ms: int = 3000) -> list[ActionEndpoint]
+```
+
+**Returns** a list of [`ActionEndpoint`](#actionendpoint).
+
+### Service Calls
+
+#### call_service
+
+<ApiMetaBar kind="command" timeout="required" />
+
+```python
+call_service(*, name: str, message_type: str, payload: str, timeout_ms: int) -> str
+```
+
+| Parameter | Type | Required / default | Description |
+|------|------|-------------|------|
+| `name` | `str` | <ApiBadge kind="required" /> | Service name |
+| `message_type` | `str` | <ApiBadge kind="required" /> | Type name |
+| `payload` | `str` | <ApiBadge kind="required" /> | Request payload |
+| `timeout_ms` | `int` | <ApiBadge kind="required" /> | Stored on the request and used as the client timeout, in milliseconds |
+
+**Returns** the reply payload string. `Call.timeout_ms` defaults to `5000` when you build a `Call` yourself. This method has no such default.
+
+### Topics
+
+#### publish
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+```python
+publish(*, name: str, message_type: str, payload: str, timeout_ms: int = 3000) -> Empty
+```
+
+**Returns** an empty response.
+
+#### subscribe
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+```python
+subscribe(*, name: str, message_type: str, reliability: int, depth: int, timeout_ms: int = 3000) -> str
+```
+
+| Parameter | Type | Required / default | Description |
+|------|------|-------------|------|
+| `name` | `str` | <ApiBadge kind="required" /> | Topic name |
+| `message_type` | `str` | <ApiBadge kind="required" /> | Type name |
+| `reliability` | `int` | <ApiBadge kind="required" /> | QoS reliability. The request default is `0`; pass it anyway |
+| `depth` | `int` | <ApiBadge kind="required" /> | Queue depth. The request default is `10`; pass it anyway |
+| `timeout_ms` | `int` | `3000` | Command timeout in milliseconds |
+
+**Returns** the lease id string. Read messages from [`messages`](#messages) and match `subscription_id`.
+
+#### unsubscribe
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+```python
+unsubscribe(*, subscription_id: str, timeout_ms: int = 3000) -> Empty
+```
+
+#### listen
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+Subscribes and yields payloads for that lease only. Closing the object closes the channel, then calls `unsubscribe`.
+
+```python
+listen(name: str, message_type: str, *, reliability: int = 0, depth: int = 10)
+```
+
+The return value is a context manager: `frames()` iterates payload strings, and `close()` releases this lease.
+
+```python
+with robot.services.ros2.listen("/scan", "sensor_msgs/msg/LaserScan", depth=1) as messages:
+    for payload in messages.frames():
+        print(payload)
+        break
+```
+
+### Parameters
+
+#### list_parameters
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+```python
+list_parameters(*, node: str, include_hidden: bool, wait_ms: int, timeout_ms: int = 3000) -> list[str]
+```
+
+`include_hidden` and `wait_ms` are required. **Returns** parameter names.
+
+#### get_parameter
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+```python
+get_parameter(*, node: str, name: str, timeout_ms: int = 3000) -> str
+```
+
+**Returns** the parameter payload string.
+
+#### set_parameter
+
+<ApiMetaBar kind="command" timeout="10000 ms" />
+
+```python
+set_parameter(*, node: str, name: str, payload: str, timeout_ms: int = 10000) -> str
+```
+
+**Returns** the payload string after the write.
+
+### Action Goals
+
+#### send_goal
+
+<ApiMetaBar kind="operation" timeout="30000 ms" resource="goal · queue" cancellable />
+
+```python
+send_goal(*, name: str, message_type: str, payload: str, timeout_ms: int) -> SendGoalOperation
+```
+
+| Parameter | Type | Required / default | Description |
+|------|------|-------------|------|
+| `name` | `str` | <ApiBadge kind="required" /> | Action name |
+| `message_type` | `str` | <ApiBadge kind="required" /> | Goal type name |
+| `payload` | `str` | <ApiBadge kind="required" /> | Goal payload |
+| `timeout_ms` | `int` | <ApiBadge kind="required" /> | Stored on [`Goal`](#goal). A hand-built `Goal` defaults this field to `30000` |
+
+`SendGoalOperation` exposes `id`, `get(...) -> SendGoalOperationSnapshot`, `wait(...) -> GoalOutcome | None`, `cancel()`, `events(...)`, and iteration. The snapshot carries `operation_id`, `state`, `terminal`, `feedback` ([`GoalProgress`](#goalprogress)), `result` ([`GoalOutcome`](#goaloutcome)), and `error`.
+
+```python
+op = robot.services.ros2.send_goal(
+    name="/navigate_to_pose",
+    message_type="nav2_msgs/action/NavigateToPose",
+    payload="{}",
+    timeout_ms=30000,
+)
+outcome = op.wait(timeout=30.0)
+```
+
+### Process Control
+
+`start`, `stop`, and `restart` use the class attribute `CONTROL_TIMEOUT_MS` (`25000`) and take no timeout argument. `stop()` and `restart()` interrupt graph access that depends on this process.
+
+#### start
+
+<ApiMetaBar kind="command" timeout="25000 ms" />
+
+```python
+start() -> None
+```
+
+#### stop
+
+<ApiMetaBar kind="command" timeout="25000 ms" />
+
+```python
+stop() -> None
+```
+
+#### restart
+
+<ApiMetaBar kind="command" timeout="25000 ms" />
+
+```python
+restart() -> None
+```
+
+#### state
+
+<ApiMetaBar kind="command" />
+
+```python
+state() -> ServiceState
+```
+
+When the platform has no row for this service, the snapshot has `service_id` filled and the other fields at their defaults. Fields are listed in the [services overview](./index.md).
+
+#### is_running
+
+<ApiMetaBar kind="command" />
+
+```python
+is_running() -> bool
+```
+
+Equal to `state().is_running`.
+
+### Node Configuration
+
+The only config domain is `node`. After saving, [`restart`](#restart) so the new process reads it.
+
+#### get_config
+
+<ApiMetaBar kind="command" />
+
+```python
+get_config() -> Ros2Config
+```
+
+#### set_config
+
+<ApiMetaBar kind="command" />
+
+```python
+set_config(config: Ros2Config, *, only_domains=None) -> Ros2Config
+```
+
+`only_domains=None` commits the domains present on the object. A conflict raises `ConfigurationConflict`. Success returns the config read back.
+
+#### edit_config
+
+<ApiMetaBar kind="command" />
+
+```python
+edit_config()
+```
+
+Context manager. On exit it commits the domains that changed.
+
+```python
+with robot.services.ros2.edit_config() as cfg:
+    cfg.node.namespace = "/robot"
+```
+
+## Channels
+
+### messages
+
+<ApiMetaBar kind="channel" />
+
+Channel id `fabot_ros2.messages`. `qos_profile` defaults to `"latest"`. `frames()` uses `poll_timeout_ms` default `1000`. `next()` waits `5.0` seconds when both timeouts are omitted and returns a [`TopicMessage`](#topicmessage).
+
+```python
+messages(qos_profile: str = "latest") -> MessagesChannel
+```
+
+```python
+message = robot.services.ros2.messages().next(timeout=3.0)
+print(message.topic, message.payload)
+```
+
+## Events
+
+There are no service-specific events. `robot.services.ros2.events` carries the platform events. Process-state changes use `robot.events.service_state_changed`; see the [services overview](./index.md).
+
+:::warning Callback thread
+Callbacks run on the SDK I/O thread. Do not call blocking APIs such as `send_goal()` or `start()`.
+:::
+
+| Entry | Payload | Description |
+|------|---------|------|
+| `events.fault_changed` | `event.faults`: `Faults` | Fault set changed |
+| `events.lifecycle_changed` | `event.lifecycle`: `CapabilityLifecycleSnapshot` | Lifecycle or health changed |
+| `events.subscribe(cb)` | raw `Event` | Every event |
+
+## Types & Enums
+
+### NodeName
+
+| Field | Type | Description |
+|------|------|------|
+| `name` | `str \| None` | Node name |
+| `namespace` | `str \| None` | Namespace |
+
+### NodeInfo
+
+| Field | Type | Description |
+|------|------|------|
+| `name` | `str \| None` | Node name |
+| `publishers` | `list[TopicEndpoint] \| None` | Publishers |
+| `subscribers` | `list[TopicEndpoint] \| None` | Subscribers |
+| `services` | `list[ServiceEndpoint] \| None` | Services |
+| `actions` | `list[ActionEndpoint] \| None` | Actions |
+
+### TopicEndpoint
+
+`name`, plus `types` (`list[str] | None`). `ServiceEndpoint` and `ActionEndpoint` use the same fields.
+
+### TopicInfo
+
+| Field | Type | Description |
+|------|------|------|
+| `name` | `str \| None` | Topic name |
+| `types` | `list[str] \| None` | Type names |
+| `publishers` | `list[EndpointInfo] \| None` | Publishers |
+| `subscribers` | `list[EndpointInfo] \| None` | Subscribers |
+
+### EndpointInfo
+
+`node` and `message_type`, both `str | None`.
+
+### TopicMessage
+
+| Field | Type | Default | Description |
+|------|------|------|------|
+| `subscription_id` | `str \| None` | `None` | Lease id |
+| `topic` | `str \| None` | `None` | Topic name |
+| `message_type` | `str \| None` | `None` | Type name |
+| `stamp_ns` | `int` | `0` | Timestamp in nanoseconds |
+| `payload` | `str \| None` | `None` | Message payload |
+
+### Goal
+
+| Field | Type | Default | Description |
+|------|------|------|------|
+| `name` | `str \| None` | `None` | Action name |
+| `message_type` | `str \| None` | `None` | Type name |
+| `payload` | `str \| None` | `None` | Goal payload |
+| `timeout_ms` | `int` | `30000` | Goal timeout in milliseconds |
+
+### GoalProgress
+
+`payload: str | None`. Feedback for `send_goal`.
+
+### GoalOutcome
+
+`payload: str | None`. The value `wait()` returns.
+
+### Call
+
+`name`, `message_type`, `payload`, and `timeout_ms` (default `5000`). `call_service` still requires the caller to pass `timeout_ms`.
+
+### Subscribe
+
+`name`, `message_type`, `reliability` (default `0`), `depth` (default `10`).
+
+### Ros2Config
+
+Domain `node`. `NodeConfig.node_name` defaults to `"fabot_ros2"`. `namespace` defaults to `""`. Node names must be unique in a domain. An empty namespace is the root; a non-empty value prefixes topics and services.
+
+## Status, Faults & Concurrency
+
+There is no service-specific fault catalog. `faults()` returns `Faults`. Format records with [Catalogs](../catalogs.md).
+
+### Resource Locking
+
+| Resource | Policy | Held by | Lock-free |
+|------|------|----------|----------|
+| `goal` | `queue` | `send_goal` | Every other command, `messages`, and process control |
+
+A later `send_goal` queues. `op.cancel()` requests cancellation.
+
+<ApiDetails summary="Shared proxy members (health and lifecycle)">
+
+- **Health and lifecycle**: `health()`, `lifecycle()`, `faults()`, `self_check(...)`, `ping(...)`
+- **Identity**: `SERVICE_ID` (`fabot_ros2`), `slot_id`, `handle`, `events`
+- **Adapter**: `has_adapter`, `as_adapter(adapter_type)`
+
+</ApiDetails>
+
+## See Also
+
+- [Services overview](./index.md)
+- [Service configuration](../../usage/configuration/services.md)
+- [Commands & Operations](../../usage/basics/commands-operations.md)
+- [Runtime environment](./ros2_environment.md)
+- [C++ ROS 2 service](../../../cpp/reference/services/ros2.md)

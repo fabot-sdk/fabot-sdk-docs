@@ -1,0 +1,343 @@
+---
+title: IO（GPIO 线与芯片）
+status: draft
+description: GPIO 能力参考：占用、释放 GPIO 线并读写电平。槽位 robot.io。一条线由芯片 chip 与片内线号 line 共同寻址。五条 Command 都没有资源锁，也没有状态袋。UNKNOWN 不是合法方向。
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# IO（GPIO 线与芯片）
+
+<ApiHeader
+  id="io"
+  slots={['robot.io']}
+  domain="io"
+  version="1.1.0"
+  resource="无"
+  importPath="from fabot.capabilities.io import PinDirection, LineApplied, LineLevelApplied, Chips, Chip, ChipLine"
+  summary="占用、释放 GPIO 线并读写数字电平。先用 chips() 确认芯片与线号，acquire 之后才能读写，用完 release。"
+  traits={[
+    { label: '5 Commands', kind: 'command' },
+    { label: '无 Operation', kind: 'neutral' },
+    { label: '无 Channel', kind: 'neutral' },
+    { label: '无 status()', kind: 'neutral' },
+  ]}
+/>
+
+## 核心概念与工作模型
+
+一条线由**芯片**和**片内偏移**共同寻址。读写之前必须占用，用完必须释放：
+
+```mermaid
+flowchart LR
+    List["chips 列出芯片与线"] --> Pick["选定 chip 与 line"]
+    Pick --> Acq["acquire 占用并设定方向"]
+    Acq --> Rw["set_level / get_level"]
+    Rw --> Rel["release 释放"]
+```
+
+- **寻址**：`chip` 优先按内核标签匹配（例如 `tegra264-gpio`）。标签为空时，按内核设备名 `gpiochipN` 匹配。`line` 是该片内的偏移，从 `0` 起。不确定接线时先调用 [`chips`](#chips)。
+- **占用是幂等的**：同一 `chip` + `line` 且方向相同，再次 [`acquire`](#acquire) 成功，**不会改写已经输出的电平**。方向不一致会被拒绝，须先 [`release`](#release)。`OUTPUT` 用 `value` 作为初始电平；`INPUT` 忽略 `value`。
+- **`UNKNOWN` 不是合法方向**。`PinDirection.UNKNOWN`（数值 `0`）不能传给 [`acquire`](#acquire)。
+- **读写前提**：[`set_level`](#set_level) 只能作用在已经以 `OUTPUT` 占用的线上。[`get_level`](#get_level) 对输入和输出都可以，返回的是实际电平，不一定等于上一次写入。
+- **释放失败不丢线**：[`release`](#release) 失败时该线保持占用，可以重试。能力进程退出（含强制结束）时，内核随文件描述符关闭而释放该线；正常退出时，仍占用的输出会先拉低再释放。
+- **没有资源锁**。五条命令的资源列表都是空的。不同芯片、不同线互不影响；同一条线在占用期间由持有方独占。
+- **自检失败时仍能枚举**：槽位停在 `Inactive` 时，其他命令会被拒绝，[`chips`](#chips) 仍然可以回答。本模块没有配置域。
+
+## 快速上手
+
+```python
+from fabot import Robot
+from fabot.capabilities.io import PinDirection
+
+with Robot.connect() as robot:
+    robot.wait_ready(["io"])
+
+    applied = robot.io.acquire(
+        chip="tegra264-gpio",
+        line=17,
+        direction=PinDirection.OUTPUT,
+        value=False,
+    )
+    if applied.outcome and not applied.outcome.success:
+        raise RuntimeError(applied.outcome.status_message)
+
+    written = robot.io.set_level(chip="tegra264-gpio", line=17, value=True)
+    if written.outcome and not written.outcome.success:
+        raise RuntimeError(written.outcome.status_message)
+
+    level = robot.io.get_level(chip="tegra264-gpio", line=17)
+    if level.outcome and not level.outcome.success:
+        raise RuntimeError(level.outcome.status_message)
+    print(level.value)
+
+    released = robot.io.release(chip="tegra264-gpio", line=17)
+    if released.outcome and not released.outcome.success:
+        raise RuntimeError(released.outcome.status_message)
+```
+
+## API 速查索引
+
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`chips`](#chips) | <ApiBadge kind="command" /> | `1000 ms` | — | 列出 gpiochip 与每条线的名字、占用者 |
+| [`acquire`](#acquire) | <ApiBadge kind="command" /> | `1000 ms` | — | 占用一条线并设定方向；输出同时写入初值 |
+| [`set_level`](#set_level) | <ApiBadge kind="command" /> | `1000 ms` | — | 写数字输出电平，须先以 `OUTPUT` 占用 |
+| [`get_level`](#get_level) | <ApiBadge kind="command" /> | `1000 ms` | — | 读取已占用线的当前电平 |
+| [`release`](#release) | <ApiBadge kind="command" /> | `1000 ms` | — | 释放已占用的线 |
+| [`fault_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 故障集合变化，payload 为 `Faults` |
+| [`lifecycle_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 生命周期变化，payload 为 `CapabilityLifecycleSnapshot` |
+
+本模块的**全部参数都在 `*` 之后**，`chip` / `line` / `value` / `timeout_ms` 只能按关键字传入。通用超时模型见 [命令与长时操作](../usage/basics/commands-operations.md)。
+
+## 方法
+
+> 参数名与默认值以签名块为准。结构字段采用下划线命名（如 `chip`），同时兼容驼峰别名。
+
+### chips
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+列出可见的 gpiochip。每片给出内核设备名 `name`、稳定标签 `label`（可能为空），以及每根线的偏移、线名和占用者。扫描失败时命令仍返回，`outcome.success` 为 `False`。
+
+```python
+chips(*, timeout_ms: int = 1000) -> Chips
+```
+
+**参数**
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `timeout_ms` | `int` | `1000` | 单次调用超时（毫秒） |
+
+**返回**：[`Chips`](#芯片清单)
+
+```python
+listed = robot.io.chips()
+if listed.outcome and not listed.outcome.success:
+    raise RuntimeError(listed.outcome.status_message)
+for chip in listed.chips or []:
+    print(chip.name, chip.label, len(chip.lines or []))
+```
+
+`chips` 不受能力自检结果限制。其他命令因自检失败被拒绝时，它仍然可用。
+
+### acquire
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+占用一条线并设定方向。同一条线、同一方向的重复调用幂等成功，不改写已输出的电平。方向不一致会被拒绝。
+
+```python
+acquire(*, chip: str, line: int, direction: PinDirection, value: bool, timeout_ms: int = 1000) -> LineApplied
+```
+
+**参数**
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `chip` | `str` | <ApiBadge kind="required" /> | 芯片标签；标签为空时用内核设备名 `gpiochipN` |
+| `line` | `int` | <ApiBadge kind="required" /> | 该芯片内的线号，从 `0` 起 |
+| `direction` | [`PinDirection`](#pindirection) | <ApiBadge kind="required" /> | 线的方向。`UNKNOWN`（`0`）会被拒绝 |
+| `value` | `bool` | <ApiBadge kind="required" /> | 输出初始电平；`INPUT` 方向被忽略 |
+| `timeout_ms` | `int` | `1000` | 单次调用超时（毫秒） |
+
+**返回**：[`LineApplied`](#lineapplied)
+
+成功后会清掉上一次的申请、占用与权限类故障。
+
+### set_level
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+写数字输出电平。线必须已经以 `OUTPUT` 占用。
+
+```python
+set_level(*, chip: str, line: int, value: bool, timeout_ms: int = 1000) -> LineLevelApplied
+```
+
+**参数**
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `chip` | `str` | <ApiBadge kind="required" /> | 芯片标签；标签为空时用内核设备名 |
+| `line` | `int` | <ApiBadge kind="required" /> | 该芯片内的线号，从 `0` 起 |
+| `value` | `bool` | <ApiBadge kind="required" /> | 要输出的电平 |
+| `timeout_ms` | `int` | `1000` | 单次调用超时（毫秒） |
+
+**返回**：[`LineLevelApplied`](#linelevelapplied)
+
+### get_level
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+读取已占用线的当前电平，输入和输出都可以。`value` 是实际读到的电平。
+
+```python
+get_level(*, chip: str, line: int, timeout_ms: int = 1000) -> LineLevelApplied
+```
+
+**参数**
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `chip` | `str` | <ApiBadge kind="required" /> | 芯片标签；标签为空时用内核设备名 |
+| `line` | `int` | <ApiBadge kind="required" /> | 该芯片内的线号，从 `0` 起 |
+| `timeout_ms` | `int` | `1000` | 单次调用超时（毫秒） |
+
+**返回**：[`LineLevelApplied`](#linelevelapplied)
+
+### release
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+释放已占用的线。未占用的线会被拒绝。失败时该线保持占用，可以重试，不会泄漏。
+
+```python
+release(*, chip: str, line: int, timeout_ms: int = 1000) -> LineApplied
+```
+
+**参数**
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `chip` | `str` | <ApiBadge kind="required" /> | 芯片标签；标签为空时用内核设备名 |
+| `line` | `int` | <ApiBadge kind="required" /> | 该芯片内的线号，从 `0` 起 |
+| `timeout_ms` | `int` | `1000` | 单次调用超时（毫秒） |
+
+**返回**：[`LineApplied`](#lineapplied)
+
+## 数据通道
+
+本模块**没有数据通道**。通道通用机制见 [事件与数据通道](../usage/data/events-channels.md)。
+
+## 事件
+
+本模块没有专属业务事件，只暴露所有槽位共有的两个平台事件，经 `robot.io.events` 订阅。
+
+:::warning 回调线程约束
+事件回调在 SDK I/O 线程执行，必须保持轻量，**禁止调用任何阻塞 API**（包括 `robot.io.acquire()` 等同步命令）。
+:::
+
+| 入口 | 事件类型 | payload | 说明 |
+|------|----------|---------|------|
+| `robot.io.events.fault_changed` | `FaultChangedEvent` | `event.faults`：`Faults` | IO 故障集合变化 |
+| `robot.io.events.lifecycle_changed` | `LifecycleChangedEvent` | `event.lifecycle`：`CapabilityLifecycleSnapshot` | 能力生命周期或健康度变化 |
+| `robot.io.events.subscribe(cb)` | 通配订阅 | 原始 `Event` | 订阅该槽位全部事件 |
+
+## 数据类型与枚举
+
+本页命令引用的数据结构与枚举在此集中定义。公共类型 `Outcome`（`success` / `status_message`）见 [通用类型与枚举](./types.md)。
+
+### LineApplied
+
+[`acquire`](#acquire) 与 [`release`](#release) 的返回体。`chip` 与 `line` 回显请求。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `outcome` | `Outcome \| None` | `None` | 本次调用的执行结果 |
+| `chip` | `str \| None` | `None` | 回显的芯片 |
+| `line` | `int` | `0` | 回显的线号 |
+
+### LineLevelApplied
+
+[`set_level`](#set_level) 与 [`get_level`](#get_level) 的返回体。`value` 是实际电平。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `outcome` | `Outcome \| None` | `None` | 本次调用的执行结果 |
+| `chip` | `str \| None` | `None` | 回显的芯片 |
+| `line` | `int` | `0` | 回显的线号 |
+| `value` | `bool` | `False` | 实际电平 |
+
+### 芯片清单
+
+[`chips`](#chips) 的返回体，类型名是 `Chips`。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `outcome` | `Outcome \| None` | `None` | 扫描失败时 `success` 为 `False` |
+| `chips` | `list[Chip] \| None` | `None` | 芯片列表 |
+
+### Chip
+
+一块 gpiochip。`label` 是稳定标签，可能为空；为空时其余方法用 `name`（`gpiochipN`）寻址。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `name` | `str \| None` | `None` | 内核设备名 |
+| `label` | `str \| None` | `None` | 稳定标签，可能为空 |
+| `lines` | `list[ChipLine] \| None` | `None` | 该芯片上的线 |
+
+### ChipLine
+
+一根线。`name` 与 `consumer` 来自内核，可能为空。`consumer` 为空表示无人占用。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `line` | `int` | `0` | 片内偏移，从 `0` 起 |
+| `name` | `str \| None` | `None` | 内核给出的线名 |
+| `consumer` | `str \| None` | `None` | 当前占用者；空表示无人占用 |
+
+### PinDirection
+
+[`acquire`](#acquire) 的方向。取值是整型常量。
+
+| 枚举项 | 值 | 说明 |
+|--------|----|------|
+| `UNKNOWN` | `0` | 不能作为命令值 |
+| `INPUT` | `1` | 输入；`value` 被忽略 |
+| `OUTPUT` | `2` | 输出；`value` 是初始电平 |
+
+<ApiDetails summary="请求体结构体一览（LineClaim / Line / LineLevel）">
+
+代理方法已把字段拆成关键字参数。需要自行组包时：
+
+- `LineClaim`（`acquire`）：`chip`、`line`（默认 `0`）、`direction`（默认 `0` / `UNKNOWN`）、`value`（默认 `False`）
+- `Line`（`release` / `get_level`）：`chip`、`line`（默认 `0`）
+- `LineLevel`（`set_level`）：`chip`、`line`（默认 `0`）、`value`（默认 `False`）
+
+</ApiDetails>
+
+## 状态、故障与资源并发
+
+### 资源锁与并发
+
+| 资源 | 策略 | 占用命令 | 不占资源 |
+|------|------|----------|----------|
+| （无已声明资源） | — | — | `chips`、`acquire`、`release`、`set_level`、`get_level` |
+
+本模块没有声明独占资源，命令之间不排队。同一条线在占用期间由持有方独占，其他调用方不能再占用。
+
+### 错误与故障排查
+
+失败通常直接抛出 `FabotError`，而不是返回 `outcome.success == False`。`chips()` 扫描失败是例外：命令正常返回，需要检查 `outcome`。
+
+| 情况 | 结果 |
+|------|------|
+| `chip` 为空、`line` 超出该片线数、`direction` 为 `UNKNOWN` | `InvalidArgument` |
+| 未知芯片、标签冲突、方向与已占用不一致、线未占用、对输入线 `set_level` | `FabotError`（请求被拒绝） |
+| 打不开芯片设备、申请线失败、读写失败、释放失败 | `FabotError`，并锁存为该槽位故障 |
+| `chips()` 扫描失败 | 正常返回，`outcome.success` 为 `False` |
+
+超时抛出 `Timeout`。槽位故障用 `robot.io.faults()` 读取，文本用 `Catalogs.format_fault(record)`，见 [文本目录 Catalogs](./catalogs.md) 与 [诊断码参考](./error-codes.md)。
+
+本模块没有 `status()` 状态袋，也没有配置域。线是否被占用，用 [`chips`](#chips) 里的 `consumer` 判断。
+
+<ApiDetails summary="公共 Proxy 成员（所有能力槽位通用）">
+
+`robot.io` 同时具备标准能力 Proxy 的公共成员，详见 [参考总览 · 统一的 Proxy 骨架](./index.md#统一的-proxy-骨架)：
+
+- **健康与生命周期**：`health() -> SlotHealth`、`lifecycle() -> CapabilityLifecycleSnapshot`、`faults() -> Faults`、`self_check(...)`、`ping(...)`
+- **标识与配置**：`slot_id`、`handle`、`has_adapter`、`as_adapter(type)`、`get_config()`、`set_config(cfg)`、`edit_config()`
+
+</ApiDetails>
+
+## 相关
+
+- [IO 使用示例](../examples/io.md)
+- [命令与长时操作](../usage/basics/commands-operations.md)
+- [状态、故障与生命周期](../usage/data/status-faults.md)
+- [C++ IO 参考](../../cpp/reference/io.md)

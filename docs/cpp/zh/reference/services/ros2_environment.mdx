@@ -1,0 +1,134 @@
+---
+title: 运行环境配置 Ros2Environment
+status: draft
+description: C++ 运行环境配置参考。域号默认 55，含 start_router 与监听、连接地址。入口 robot.environments().ros2()。没有 start / stop。set_config 返回 void。
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
+
+# 运行环境配置 Ros2Environment
+
+<ApiHeader
+  id="fabot_env_ros2"
+  slots={['robot.environments().ros2()']}
+  domain="—"
+  version="0.1.0"
+  importPath="#include <fabot/environments.hpp>"
+  summary="fabot::Ros2EnvironmentHandle 读写环境 fabot_env_ros2 的 communication 域。身份记录有 id 与 version，没有能力域。没有进程控制。set_config 返回 void。"
+  traits={[
+    { label: '配置读写', kind: 'property' },
+  ]}
+/>
+
+## 核心概念与工作模型
+
+`robot.environments().ros2()` 只读写配置。进程启停在 [ROS 2 服务](./ros2.md)。
+
+```mermaid
+flowchart LR
+    Env["robot.environments().ros2()"] --> Cfg["communication"]
+    Cfg --> Units["下次启动的进程"]
+```
+
+- **没有 `start()` / `stop()`，也没有 `edit_config()`。** 改动会重启环境继承链包含 `fabot_env_ros2` 的运行单元，相关进程下次启动时读到新值。
+- **本页字段以当前 C++ 头文件为准。** `domain_id` 默认 `55`。`start_router` 默认 `true`。`router` 与 `node` 是地址列表，不是 `owned` / `attach` 枚举。
+- 当前 Python 客户端的 `CommunicationConfig` 默认 `domain_id` 为 `0`，`router` 取值 `owned` 或 `attach`。那一组字段见 [Python 运行环境配置](../../../python/reference/services/ros2_environment.md)。
+
+## 快速上手
+
+```cpp
+#include <fabot/robot.hpp>
+
+int main() {
+    auto conn = fabot::Robot::connect("127.0.0.1", 7557).get();
+    if (!conn) return 1;
+    auto robot = std::move(conn.value());
+
+    auto& env = robot.environments().ros2();
+    auto cfg = env.get_config();
+    cfg.communication.domain_id = 42;
+    cfg.communication.localhost_only = true;
+    env.set_config(cfg);
+    return 0;
+}
+```
+
+## API 速查索引
+
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`get_config`](#get_config) | <ApiBadge kind="command" /> | — | — | 读 `Ros2EnvironmentConfig` |
+| [`set_config`](#set_config) | <ApiBadge kind="command" /> | — | — | 整份写回 |
+
+头文件：`<fabot/environments.hpp>`、`<fabot/environments/ros2.hpp>`。
+
+## 方法
+
+### get_config
+
+<ApiMetaBar kind="command" />
+
+```cpp
+[[nodiscard]] fabot::environments::ros2::Ros2EnvironmentConfig get_config() const;
+```
+
+### set_config
+
+<ApiMetaBar kind="command" />
+
+```cpp
+void set_config(const fabot::environments::ros2::Ros2EnvironmentConfig& config) const;
+```
+
+按域 `communication` 整份写回，环境 id 为 `fabot_env_ros2`，返回 `void`。没有 `only_domains`。
+
+## 数据通道
+
+没有数据通道。
+
+## 事件
+
+没有事件入口。
+
+## 数据类型与枚举
+
+### Ros2EnvironmentConfig
+
+域 `communication`。类型 `fabot::environments::ros2::Ros2EnvironmentConfig`。
+
+### CommunicationConfig
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `domain_id` | `int64_t` | `55` | 域号 |
+| `localhost_only` | `bool` | `false` | 是否只在本机通信 |
+| `start_router` | `bool` | `true` | 是否启动路由器 |
+| `router` | [`CommunicationRouterConfig`](#communicationrouterconfig) | 见下表 | 路由器监听与连接 |
+| `node` | [`CommunicationNodeConfig`](#communicationnodeconfig) | 见下表 | 节点监听与连接 |
+
+### CommunicationRouterConfig
+
+| 字段 | 类型 | 默认 |
+|------|------|------|
+| `listen` | `vector<string>` | `tcp/localhost:7447` |
+| `connect` | `vector<string>` | `tcp/6.6.6.6:7447` |
+
+### CommunicationNodeConfig
+
+| 字段 | 类型 | 默认 |
+|------|------|------|
+| `connect` | `vector<string>` | `tcp/localhost:7447` |
+| `listen` | `vector<string>` | 空 |
+
+## 状态、故障与资源并发
+
+没有进程状态，没有资源锁，没有专属故障码。
+
+## 相关
+
+- [平台服务概览](./index.md)
+- [ROS 2 服务](./ros2.md)
+- [服务配置](../../usage/configuration/services.md)
+- [Python 运行环境配置](../../../python/reference/services/ros2_environment.md)

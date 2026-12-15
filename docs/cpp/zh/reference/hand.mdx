@@ -1,0 +1,541 @@
+---
+title: 灵巧手 Hand
+status: draft
+description: C++ 灵巧手参考：HandProxy 的 17 个 Command（便捷 / request 双重载）、3 个只收 request 的运动 Operation、3 路通道。左右手 API 相同、队列独立；开合度 0 为关闭配置、1 为打开配置。速度 / 力写入默认 8000 ms，到位等待缺省 10 秒。
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# 灵巧手 Hand
+
+<ApiHeader
+  id="hand"
+  slots={['robot.left_hand()', 'robot.right_hand()']}
+  domain="motion"
+  version="1.1.0"
+  resource="hand (queue)"
+  importPath="#include <fabot/capabilities/hand/hand_proxy.hpp>"
+  summary="fabot::hand::HandProxy：17 个 Command 均提供便捷重载与 request 重载；3 个运动 Operation 只接收 request 对象；3 路 Channel 用 on_frame 推送帧。左右手各自一份代理。"
+  traits={[
+    { label: '17 Commands · 双重载', kind: 'command' },
+    { label: '3 Operations · Request 对象', kind: 'operation' },
+    { label: '3 Channels', kind: 'channel' },
+  ]}
+/>
+
+## 核心概念与工作模型
+
+`robot.left_hand()` 与 `robot.right_hand()` 各自持有资源 `hand`（`queue`）。两手可同时运动；同一只手上的长时运动按提交顺序排队。查询、限值与伺服不占该资源：
+
+```mermaid
+flowchart LR
+    Read["开合度、关节与触觉\nCommand（双重载）· 无锁"] --> Ctrl["手控制器"]
+    Servo["伺服\nservo_opening / servo_joint\nCommand · 无锁"] --> Ctrl
+    Motion["开合度 / 关节运动\nmove_opening / move_joint\nOperation（Request）"] --> Queue["资源锁 hand（queue）"]
+    Queue --> Ctrl
+    Ctrl --> Streams["类型化通道\nopening / joint / tactile"]
+```
+
+- **开合度与关节角**：数组顺序与手控制器 `joints` 一致。开合度 `0` 是关闭配置，`1` 是打开配置。`move_opening` 逐关节线性插值。关节角单位为弧度。
+- **限值**：速度与力是 `std::vector<double>`，按关节排列。加速度、jerk、缺省时长是单个 `double`。速度 / 力的写入默认超时 **8000 ms**，读取为 **1000 ms**。
+- **触觉**：`HandTactile` 的五指是 `std::unique_ptr<FingerTactile>`，使用前必须判空。
+- **状态机**：三个运动 Operation 接受 `OCS2` 或 `MOVEJ`。适配器经 `HOLD` 自行进入 `MOVEJ`，不必先调用 `motion.set_mode`。
+- **C++ 调用约定**：
+  - Command 便捷重载返回 `std::vector<double>`、`double` 或 `HandTactile`；request 重载返回 `Doubles`、`Float64` 或 `JointPositions`。
+  - Operation 只收 `OpeningMove` / `JointMove` / `JointPath`。`OpeningMove::target` 与 `JointMove::target` 是 `std::vector<double>`，不是指针。`JointPath::waypoints` 的元素是 `unique_ptr`，必须非空。
+  - 句柄提供 `id()`、`get()`、`cancel()`、`on_event(...)`，没有阻塞式 `wait()`。`result` 是 `std::optional`，使用前先判断有值。通道用 `on_frame`。
+
+## 快速上手
+
+```cpp
+#include <chrono>
+#include <iostream>
+#include <thread>
+#include <fabot/robot.hpp>
+
+using namespace std::chrono_literals;
+
+int main() {
+    auto conn = fabot::Robot::connect("127.0.0.1", 7557).get();
+    if (!conn) return 1;
+    auto robot = std::move(conn.value());
+    robot.wait_ready({"left_hand"});
+
+    const auto& hand = robot.left_hand();
+    const auto opening = hand.get_opening();
+    if (opening.empty()) return 1;
+
+    fabot::hand::OpeningMove req;
+    req.target.assign(opening.size(), 1.0);  // 1 表示打开配置
+    req.mode = fabot::types::TimingMode::DURATION;
+    req.duration = 1.5;
+
+    auto op = hand.move_opening(req);
+    for (auto snap = op.get(); !snap.is_terminal(); snap = op.get()) {
+        std::this_thread::sleep_for(100ms);
+    }
+    const auto final_snap = op.get();
+    if (!final_snap.result || !final_snap.result->success) return 1;
+
+    const auto tactile = hand.get_tactile();
+    if (tactile.thumb) {
+        std::cout << "thumb_force=" << tactile.thumb->total_force << '\n';
+    }
+    return 0;
+}
+```
+
+`robot.right_hand()` 是另一份 `HandProxy`，占用自己的 `hand` 队列。
+
+## API 速查索引
+
+### 状态与传感
+
+| 入口 | 类型 | 默认超时 | 说明 |
+|------|------|----------|------|
+| [`get_opening`](#get_opening) | <ApiBadge kind="command" /> | `1000 ms` | 各关节开合度，`std::vector<double>` |
+| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | 关节状态 `JointState` |
+| [`get_tactile`](#get_tactile) | <ApiBadge kind="command" /> | `1000 ms` | 五指触觉 `HandTactile` |
+
+### 限值、阈值与伺服
+
+| 入口 | 类型 | 默认超时 | 说明 |
+|------|------|----------|------|
+| [逐关节速度与力上限](#逐关节速度与力上限) | <ApiBadge kind="command" /> | 读 `1000 ms` / 写 `8000 ms` | 速度与力，按关节 |
+| [标量限值与默认时长](#标量限值与默认时长) | <ApiBadge kind="command" /> | `1000 ms` | 加速度、jerk 与缺省时长 |
+| [`get_arrival_thresholds`](#get_arrival_thresholds) / [`set_arrival_thresholds`](#set_arrival_thresholds) | <ApiBadge kind="command" /> | `1000 ms` | 到位阈值；`wait_timeout` 缺省 `10 s` |
+| [`servo_opening`](#servo_opening) | <ApiBadge kind="command" /> | `1000 ms` | 开合度伺服 |
+| [`servo_joint`](#servo_joint) | <ApiBadge kind="command" /> | `1000 ms` | 关节伺服 |
+
+### 长时运动、通道与事件
+
+这三个 Operation 的 `deadline_ms` 为空，没有默认截止时间。
+
+| 入口 | 类型 | 请求体 / 负载 | 资源锁 | 说明 |
+|------|------|---------------|--------|------|
+| [`move_opening`](#move_opening) | <ApiBadge kind="operation" /> | [`OpeningMove`](#openingmove) | `hand` | 开合度运动 |
+| [`move_joint`](#move_joint) | <ApiBadge kind="operation" /> | [`JointMove`](#jointmove) | `hand` | 关节弧度运动 |
+| [`move_joint_path`](#move_joint_path) | <ApiBadge kind="operation" /> | [`JointPath`](#jointpath) | `hand` | 关节路点（至少 2 个） |
+| [`opening`](#opening) / [`joint`](#joint) / [`tactile`](#tactile) | <ApiBadge kind="channel" /> | `Doubles` / `JointState` / `HandTactile` | — | 三路状态流 |
+| [`fault_changed`](#事件) / [`lifecycle_changed`](#事件) | <ApiBadge kind="event" /> | `FaultChangedEvent` / `LifecycleChangedEvent` | — | 故障与生命周期 |
+
+## 代理属性
+
+`HandProxy` 没有 `side()`。侧别由入口区分，与 Python 属性 `side` 的取值对应：
+
+| 名称 | C++ 入口 | 说明 |
+|------|----------|------|
+| 左手 | `robot.left_hand()` | 独立 `HandProxy`，Python `side` 为 `"left"` |
+| 右手 | `robot.right_hand()` | 同一套 API，独立 `hand` 队列，Python `side` 为 `"right"` |
+
+## 方法与操作
+
+> 命名空间 `fabot::hand`，代理类 `HandProxy`。Command 下列出便捷重载与 request 重载。Operation 只接收 request 对象。
+
+### 状态与传感读取
+
+#### get_opening
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+读取各关节开合度。便捷重载返回 `std::vector<double>`；request 重载返回 `Doubles`。`0` 为关闭配置，`1` 为打开配置。
+
+```cpp
+[[nodiscard]] std::vector<double> get_opening(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::types::Doubles get_opening(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### get_joint
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+读取关节位置（弧度）、速度、力矩与时间戳。
+
+```cpp
+[[nodiscard]] ::fabot::types::JointState get_joint(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::types::JointState get_joint(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### get_tactile
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+读取五指触觉。使用 `thumb` 等指针前先判空。
+
+```cpp
+[[nodiscard]] ::fabot::hand::HandTactile get_tactile(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::hand::HandTactile get_tactile(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+**返回**：[`HandTactile`](#handtactile)
+
+### 逐关节速度与力上限
+
+两组按关节排列的数组命令共享双重载。读取默认 **`1000 ms`**，写入默认 **`8000 ms`**。便捷重载使用 `std::vector<double>` 并返回生效值；request 重载使用 `Doubles`。不占资源 `hand`。
+
+```cpp
+[[nodiscard]] std::vector<double> get_<name>(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+[[nodiscard]] ::fabot::types::Doubles get_<name>(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] std::vector<double> set_<name>(
+    const std::vector<double>& values,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{8000}) const;
+[[nodiscard]] ::fabot::types::Doubles set_<name>(
+    const ::fabot::types::Doubles& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{8000}) const;
+```
+
+| 读命令 | 写命令 | 默认超时 | 说明 |
+|--------|--------|----------|------|
+| `get_velocity_limit` | `set_velocity_limit` | `1000 / 8000 ms` | 按关节的速度上限 |
+| `get_force_limit` | `set_force_limit` | `1000 / 8000 ms` | 按关节的力上限 |
+
+要更短或更长的等待，显式传入 `timeout`。
+
+### 标量限值与默认时长
+
+加速度、jerk 与缺省时长是单个 `double`。默认超时 **`1000 ms`**。便捷重载返回生效的 `double`；request 重载返回 `Float64`。
+
+```cpp
+[[nodiscard]] double get_<param>(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+[[nodiscard]] double set_<param>(
+    double value,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::types::Float64 get_<param>(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+[[nodiscard]] ::fabot::types::Float64 set_<param>(
+    const ::fabot::types::Float64& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+| 读命令 | 写命令 | 单位 | 说明 |
+|--------|--------|------|------|
+| `get_acceleration_limit` | `set_acceleration_limit` | 标量 | 加速度上限 |
+| `get_jerk_limit` | `set_jerk_limit` | 标量 | 加加速度上限 |
+| `get_default_duration` | `set_default_duration` | `s` | `TimingMode::DEFAULT` 的缺省运动时长 |
+
+### 到位判定阈值
+
+#### get_arrival_thresholds
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::hand::ArrivalThresholds get_arrival_thresholds(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::hand::ArrivalThresholds get_arrival_thresholds(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+**返回**：[`ArrivalThresholds`](#arrivalthresholds)
+
+#### set_arrival_thresholds
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+整体替换到位阈值，只改内存，不持久化。`wait_timeout` 缺省 **10 秒**。使用返回体里的指针前先判空。
+
+```cpp
+[[nodiscard]] ::fabot::hand::ArrivalThresholdsApplied set_arrival_thresholds(
+    double joint_tolerance = 0.02,
+    double wait_timeout = 10.0,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::hand::ArrivalThresholdsApplied set_arrival_thresholds(
+    const ::fabot::hand::ArrivalThresholds& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+### 实时伺服
+
+:::warning 伺服安全约定
+伺服只下发单次目标，不建立持久句柄。停止跟随时要显式再发保持目标，见 [并发与安全](../usage/basics/concurrency-and-safety.md)。
+:::
+
+#### servo_opening
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+便捷重载返回 `std::vector<double>`；request 重载接收并返回 `Doubles`。
+
+```cpp
+[[nodiscard]] std::vector<double> servo_opening(
+    const std::vector<double>& values,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::types::Doubles servo_opening(
+    const ::fabot::types::Doubles& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### servo_joint
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+便捷重载接收并返回 `std::vector<double>`。request 重载接收并返回 `JointPositions`。
+
+```cpp
+[[nodiscard]] std::vector<double> servo_joint(
+    const std::vector<double>& positions,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::types::JointPositions servo_joint(
+    const ::fabot::types::JointPositions& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+### 长时运动操作
+
+3 个运动 Operation **只接收 request 结构体**，立即返回句柄，占用该手的 `hand`（`queue`）。没有默认 `deadline_ms`。
+
+```cpp
+const std::string& id() const noexcept;
+<Op>Snapshot get() const;   // state / feedback(Progress) / result(Outcome) / error / is_terminal()
+<Op>Snapshot cancel() const;
+std::unique_ptr<OperationSubscription> on_event(std::function<void(<Op>Event)> cb) const;
+```
+
+:::note 三个运动请求体共用的时序字段
+`OpeningMove`、`JointMove`、`JointPath` 都含有下列字段。结构体里 `duration` 排在最后。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `mode` | `fabot::types::TimingMode` | `DEFAULT` | `DEFAULT` 沿用槽位缺省；`DURATION` 使用 `duration`；`VELOCITY` 按速度求解时间最优下界 |
+| `duration` | `double` | `0.0` | 总时长（秒）；仅 `DURATION` 且须 `> 0` |
+| `velocity` | `double` | `0.0` | `VELOCITY` 时须 `> 0`。开合度为开合度/秒，关节为 rad/s |
+| `acceleration` | `double` | `0.0` | `VELOCITY` 下可选 |
+| `jerk` | `double` | `0.0` | `VELOCITY` 下可选 |
+| `wait_timeout` | `double` | `0.0` | 本次到位等待（秒）；`0` 沿用槽位缺省（阈值缺省 10 秒） |
+:::
+
+#### move_opening
+
+<ApiMetaBar kind="operation" resource="hand · queue" cancellable />
+
+开合度运动，逐关节线性插值。`target` 是值向量，不是指针。
+
+```cpp
+[[nodiscard]] MoveOpeningOperation move_opening(
+    const ::fabot::hand::OpeningMove& request) const;
+```
+
+**参数**：[`OpeningMove`](#openingmove) · **返回**：`MoveOpeningOperation`
+
+#### move_joint
+
+<ApiMetaBar kind="operation" resource="hand · queue" cancellable />
+
+关节弧度运动。`target` 是 `std::vector<double>`，不是 `JointPositions`。
+
+```cpp
+[[nodiscard]] MoveJointOperation move_joint(
+    const ::fabot::hand::JointMove& request) const;
+```
+
+**参数**：[`JointMove`](#jointmove) · **返回**：`MoveJointOperation`
+
+#### move_joint_path
+
+<ApiMetaBar kind="operation" resource="hand · queue" cancellable />
+
+沿关节路点运动，至少 2 个路点。`waypoints` 里的每个 `unique_ptr` 必须非空。
+
+```cpp
+[[nodiscard]] MoveJointPathOperation move_joint_path(
+    const ::fabot::hand::JointPath& request) const;
+```
+
+**参数**：[`JointPath`](#jointpath) · **返回**：`MoveJointPathOperation`
+
+## 数据通道
+
+句柄提供 `id()`、`descriptor()`、`on_frame(cb)`、`renew()`、`close()`。默认 `qos = fabot::client::QosProfile::Latest`。
+
+| 方法 | 通道类 | 帧与 payload | 说明 |
+|------|--------|--------------|------|
+| [`opening`](#opening) | `OpeningChannel` | `OpeningChannelFrame`（`Doubles`） | 开合度流 |
+| [`joint`](#joint) | `JointChannel` | `JointChannelFrame`（`JointState`） | 关节流 |
+| [`tactile`](#tactile) | `TactileChannel` | `TactileChannelFrame`（`HandTactile`） | 触觉流 |
+
+#### opening
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] OpeningChannel opening(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+#### joint
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] JointChannel joint(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+#### tactile
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] TactileChannel tactile(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+```cpp
+auto ch = robot.left_hand().tactile();
+auto sub = ch.on_frame([](fabot::hand::TactileChannelEvent ev) {
+    if (const auto* frame = std::get_if<fabot::hand::TactileChannelFrame>(&ev)) {
+        if (frame->payload.thumb) {
+            std::cout << frame->sequence << ' '
+                      << frame->payload.thumb->total_force << '\n';
+        }
+    }
+});
+sub.reset();
+ch.close();
+```
+
+## 事件
+
+`robot.left_hand().events()` / `robot.right_hand().events()` 返回 `fabot::hand::HandEvents`。本模块没有额外专属事件。
+
+:::warning 回调线程约束
+回调运行在 SDK I/O 线程，须保持轻量，**禁止调用任何阻塞代理方法**。读取 payload 前先检查 `Result<T>`。
+:::
+
+| 入口 | 回调参数类型 | 说明 |
+|------|--------------|------|
+| `events().fault_changed().subscribe(cb)` | `Result<fabot::hand::FaultChangedEvent>` | 该手故障集合变化 |
+| `events().lifecycle_changed().subscribe(cb)` | `Result<fabot::client::LifecycleChangedEvent>` | 生命周期或健康度变化 |
+| `events().subscribe(cb)` | `Result<fabot::client::Event>` | 通配订阅该手全部事件 |
+
+## 数据类型与枚举
+
+结构体位于命名空间 `fabot::hand`。字段名为下划线写法。
+
+### FingerTactile
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `rows` | `std::uint32_t` | `0` | 阵列行数 |
+| `cols` | `std::uint32_t` | `0` | 阵列列数 |
+| `values` | `std::vector<double>` | `{}` | 触觉采样 |
+| `total_force` | `double` | `0.0` | 该指总接触力 |
+
+### HandTactile
+
+五指指针默认空，使用前判空。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `thumb` | `std::unique_ptr<FingerTactile>` | `nullptr` | 拇指 |
+| `index` | `std::unique_ptr<FingerTactile>` | `nullptr` | 食指 |
+| `middle` | `std::unique_ptr<FingerTactile>` | `nullptr` | 中指 |
+| `ring` | `std::unique_ptr<FingerTactile>` | `nullptr` | 无名指 |
+| `pinky` | `std::unique_ptr<FingerTactile>` | `nullptr` | 小指 |
+| `timestamp_us` | `std::uint64_t` | `0` | 采样时间戳（微秒） |
+
+### ArrivalThresholds
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `joint_tolerance` | `double` | `0.02` | 关节到位容差（弧度）；须为有限正数 |
+| `wait_timeout` | `double` | `10.0` | 追加到位等待上限（秒） |
+
+### ArrivalThresholdsApplied
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `outcome` | `std::unique_ptr<fabot::types::Outcome>` | 执行结果；可能为空 |
+| `applied` | `std::unique_ptr<ArrivalThresholds>` | 生效配置；可能为空 |
+
+### OpeningMove
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `target` | `std::vector<double>` | `{}` | 目标开合度 |
+| `tolerance` | `double` | `0.0` | 开合度到位容差 |
+| `wait_timeout` / `mode` / `velocity` / `acceleration` / `jerk` / `duration` | `double` / `TimingMode` | `0.0` / `DEFAULT` | 见 [共用时序字段](#长时运动操作) |
+
+### JointMove
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `target` | `std::vector<double>` | `{}` | 目标关节角（弧度），不是 `JointPositions` |
+| `tolerance` | `double` | `0.0` | 关节到位容差（弧度） |
+| `wait_timeout` / `mode` / `velocity` / `acceleration` / `jerk` / `duration` | `double` / `TimingMode` | `0.0` / `DEFAULT` | 见 [共用时序字段](#长时运动操作) |
+
+### JointPath
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `waypoints` | `std::vector<std::unique_ptr<fabot::types::JointPositions>>` | `{}` | 路点，至少 2 个；元素指针必须非空 |
+| `tolerance` | `double` | `0.0` | 终点到位容差（弧度） |
+| `wait_timeout` / `mode` / `velocity` / `acceleration` / `jerk` / `duration` | `double` / `TimingMode` | `0.0` / `DEFAULT` | 见 [共用时序字段](#长时运动操作) |
+
+<ApiDetails summary="本模块引用的公共类型">
+
+`JointState`、`JointPositions`、`Doubles`、`Empty`、`Float64`、`TimingMode`、`Progress`、`Outcome` 见 [核心类型与枚举](./types.md)。
+
+</ApiDetails>
+
+## 状态、故障与资源并发
+
+### 状态说明
+
+本模块**没有专属状态袋**。开合度、关节与触觉得用 `get_*` 或通道；健康与故障用 `health()` / `get_lifecycle()` / `get_faults()`。
+
+### 资源锁与并发
+
+| 资源 | 策略 | 占用成员 | 不占资源 |
+|------|------|----------|----------|
+| `hand` | `queue` | `move_opening`、`move_joint`、`move_joint_path` | 查询、限值、到位阈值、伺服 |
+
+左右手各有自己的队列。Command 超时是 `std::chrono::milliseconds`；Operation 没有默认 `deadline_ms`。取消用 `op.cancel()`。
+
+### 常见错误与故障处理
+
+- **参数无效**：`DURATION` 时 `duration <= 0`，`VELOCITY` 时 `velocity <= 0`，或路点少于 2 个。
+- **状态机**：三个运动接受 `OCS2` 或 `MOVEJ`。适配器经 `HOLD` 进入 `MOVEJ`。
+- **故障**：`robot.left_hand().get_faults()` 返回 `fabot::hand::Faults`。见 [诊断码参考](./error-codes.md)。
+
+<ApiDetails summary="公共 Proxy 成员（所有能力槽位通用）">
+
+`HandProxy` 具备能力 Proxy 共有的骨架成员，详见 [C++ API 参考总览 · 统一的 Proxy 骨架](./index.md#统一的-proxy-骨架)：
+
+- **健康与生命周期**：`health()`、`get_lifecycle()`、`get_slot_status()`、`get_faults()`、`self_check()`、`ping()`
+- **句柄与配置**：`handle()`、`events()`、`get_config()`、`set_config()`
+
+</ApiDetails>
+
+## 相关
+
+- [C++ 灵巧手示例](../examples/hand.md)
+- [C++ API 参考总览](./index.md) · [核心类型与枚举](./types.md)
+- [与 Python 的差异](../usage/testing/migration.md)
+- [Python 灵巧手参考](../../python/reference/hand.md)

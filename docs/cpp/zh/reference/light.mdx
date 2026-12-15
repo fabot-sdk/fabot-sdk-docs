@@ -1,0 +1,354 @@
+---
+title: 灯效 Light
+status: draft
+description: C++ 灯效能力参考：LightProxy 五条 Command 的便捷重载与 request 结构体重载、灯带四字段模型、LightStatus / LightMode 定义。没有资源锁，也没有带字段的状态袋。Python 的 get_state 别名在 C++ 代理上不存在。
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# 灯效 Light
+
+<ApiHeader
+  id="light"
+  slots={['robot.light()']}
+  domain="light"
+  version="1.1.0"
+  resource="无"
+  importPath="#include <fabot/capabilities/light/light_proxy.hpp>"
+  summary="fabot::light::LightProxy 控制灯带的模式、颜色、亮度与动画周期。每条 Command 都提供便捷参数重载与 request 结构体重载。"
+  traits={[
+    { label: '5 Commands · 双重载', kind: 'command' },
+    { label: '无 Operation', kind: 'neutral' },
+    { label: '无 Channel', kind: 'neutral' },
+    { label: '无状态袋', kind: 'neutral' },
+  ]}
+/>
+
+## 核心概念与工作模型
+
+灯带外观由四个独立字段组成。改其中一个，不会顺带改掉其余字段：
+
+```mermaid
+flowchart LR
+    subgraph Strip [灯带外观]
+        Mode["模式 LightMode"]
+        Color["颜色 Rgb8"]
+        Bright["亮度 0 到 255"]
+        Period["周期 period_ms"]
+    end
+    SetMode["set_mode"] --> Mode
+    SetMode --> Color
+    SetMode --> Period
+    SetColor["set_color"] --> Color
+    SetBright["set_brightness"] --> Bright
+    SetPeriod["set_period"] --> Period
+    Mode --> Snap["LightStatus 快照"]
+    Color --> Snap
+    Bright --> Snap
+    Period --> Snap
+```
+
+- **后一次写入生效**。[`set_mode`](#set_mode) 同时写模式、颜色和周期，**不改亮度**。[`set_color`](#set_color)、[`set_brightness`](#set_brightness)、[`set_period`](#set_period) 只改自己那一项。
+- **颜色会被忽略的模式**：`LightMode::OFF` 与 `LightMode::RAINBOW` 不使用颜色。便捷重载仍然要求传入 `color`，这两种模式会丢掉它。
+- **`UNKNOWN` 不是合法命令值**。`LightMode::UNKNOWN`（数值 `0`）只表示尚未观测到模式。把它或机型未实现的模式交给 [`set_mode`](#set_mode)，会被拒绝。
+- **周期对常亮和关灯没有可见效果**。[`set_period`](#set_period) 在 `OFF` / `SOLID` 下仍会被接受，灯带外观不变。
+- **没有资源锁**。五条命令的资源列表都是空的，彼此不排队、也不互斥。
+- **双重载与错误**：每条 Command 同时提供便捷参数重载和 request 结构体重载。同步调用遇到传输或超时会抛出异常；`LightMode::UNKNOWN` 以非法参数拒绝。`outcome` 与 `status` 都是 `std::unique_ptr`，解引用前要判空。
+
+## 快速上手
+
+```cpp
+#include <chrono>
+#include <iostream>
+#include <fabot/robot.hpp>
+
+using namespace std::chrono_literals;
+
+int main() {
+    auto conn = fabot::Robot::connect("127.0.0.1", 7557).get();
+    if (!conn) return 1;
+    auto robot = std::move(conn.value());
+    robot.wait_ready({"light"});
+
+    fabot::types::Rgb8 color;
+    color.r = 255;
+    color.g = 0;
+    color.b = 0;
+    auto applied = robot.light().set_mode(
+        fabot::light::LightMode::BREATHE, color, 2000);
+    if (applied.outcome && !applied.outcome->success) {
+        std::cerr << applied.outcome->status_message << '\n';
+        return 1;
+    }
+    if (!applied.status) {
+        std::cerr << "灯效快照缺失\n";
+        return 1;
+    }
+    std::cout << static_cast<int>(applied.status->mode)
+              << " period=" << applied.status->period_ms
+              << " brightness=" << static_cast<int>(applied.status->brightness) << '\n';
+
+    (void)robot.light().set_brightness(128);
+    return 0;
+}
+```
+
+## API 速查索引
+
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`set_mode`](#set_mode) | <ApiBadge kind="command" /> | `1000 ms` | — | 切换模式，并设置颜色与周期；不改亮度 |
+| [`set_color`](#set_color) | <ApiBadge kind="command" /> | `1000 ms` | — | 只改颜色 |
+| [`set_brightness`](#set_brightness) | <ApiBadge kind="command" /> | `1000 ms` | — | 只改亮度（`0`–`255`） |
+| [`set_period`](#set_period) | <ApiBadge kind="command" /> | `1000 ms` | — | 只改动画周期；`OFF` / `SOLID` 无可见效果 |
+| [`get_status`](#get_status) | <ApiBadge kind="command" /> | `1000 ms` | — | 读取灯带快照 |
+| [`fault_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 故障集合变化，`Result<FaultChangedEvent>` |
+| [`lifecycle_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 生命周期变化，`Result<LifecycleChangedEvent>` |
+
+## 方法
+
+> 命名空间：`fabot::light`，代理类：`LightProxy`（通过 `robot.light()` 获取）。所有超时参数均为 `std::chrono::milliseconds`。Python 的 `get_state` 别名在本代理上没有生成，请调用 `get_status`。
+
+### set_mode
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+切换灯效模式，同时写入颜色与动画周期，不改变当前亮度。
+
+```cpp
+// 便捷重载
+[[nodiscard]] ::fabot::light::LightStatusApplied set_mode(
+    ::fabot::light::LightMode mode,
+    const ::fabot::types::Rgb8& color,
+    std::uint32_t period_ms = 0,
+    std::int32_t target_light = 0,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+// 请求体重载
+[[nodiscard]] ::fabot::light::LightStatusApplied set_mode(
+    const ::fabot::light::LightModeChange& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+**参数**
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `mode` | `LightMode` | <ApiBadge kind="required" /> | 目标模式。`UNKNOWN`（`0`）会被拒绝 |
+| `color` | `const Rgb8&` | <ApiBadge kind="required" /> | 颜色。`OFF` 与 `RAINBOW` 会忽略它 |
+| `period_ms` | `std::uint32_t` | `0` | 动画周期，单位毫秒 |
+| `target_light` | `std::int32_t` | `0` | 目标灯带编号；`0` 表示缺省灯带 |
+| `request` | `const LightModeChange&` | <ApiBadge kind="required" /> | 请求体版本，字段见文末折叠面板 |
+| `timeout` | `std::chrono::milliseconds` | `1000ms` | 单次调用超时 |
+
+**返回**：[`LightStatusApplied`](#lightstatusapplied)
+
+### set_color
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+只改颜色，不改模式、亮度与周期。
+
+```cpp
+// 便捷重载
+[[nodiscard]] ::fabot::light::LightStatusApplied set_color(
+    std::uint8_t r,
+    std::uint8_t g,
+    std::uint8_t b,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+// 请求体重载
+[[nodiscard]] ::fabot::light::LightStatusApplied set_color(
+    const ::fabot::types::Rgb8& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+**参数**
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `r` | `std::uint8_t` | <ApiBadge kind="required" /> | 红色分量，`0`–`255` |
+| `g` | `std::uint8_t` | <ApiBadge kind="required" /> | 绿色分量，`0`–`255` |
+| `b` | `std::uint8_t` | <ApiBadge kind="required" /> | 蓝色分量，`0`–`255` |
+| `request` | `const Rgb8&` | <ApiBadge kind="required" /> | 请求体版本，含 `r` / `g` / `b` |
+| `timeout` | `std::chrono::milliseconds` | `1000ms` | 单次调用超时 |
+
+**返回**：[`LightStatusApplied`](#lightstatusapplied)
+
+### set_brightness
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+只改亮度，不改模式。
+
+```cpp
+// 便捷重载
+[[nodiscard]] ::fabot::light::LightStatusApplied set_brightness(
+    std::uint8_t brightness,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+// 请求体重载
+[[nodiscard]] ::fabot::light::LightStatusApplied set_brightness(
+    const ::fabot::light::Brightness& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+**参数**
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `brightness` | `std::uint8_t` | <ApiBadge kind="required" /> | 亮度，`0`–`255` |
+| `request` | `const Brightness&` | <ApiBadge kind="required" /> | 请求体版本，含 `brightness` |
+| `timeout` | `std::chrono::milliseconds` | `1000ms` | 单次调用超时 |
+
+**返回**：[`LightStatusApplied`](#lightstatusapplied)
+
+### set_period
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+只改动画周期，不改模式。`OFF` 与 `SOLID` 下调用会被接受，但没有可见变化。
+
+```cpp
+// 便捷重载
+[[nodiscard]] ::fabot::light::LightStatusApplied set_period(
+    std::uint32_t period_ms,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+// 请求体重载
+[[nodiscard]] ::fabot::light::LightStatusApplied set_period(
+    const ::fabot::light::Period& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+**参数**
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `period_ms` | `std::uint32_t` | <ApiBadge kind="required" /> | 动画周期，单位毫秒 |
+| `request` | `const Period&` | <ApiBadge kind="required" /> | 请求体版本，含 `period_ms` |
+| `timeout` | `std::chrono::milliseconds` | `1000ms` | 单次调用超时 |
+
+**返回**：[`LightStatusApplied`](#lightstatusapplied)
+
+### get_status
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+读取完整灯带快照。不占用资源锁。
+
+```cpp
+[[nodiscard]] ::fabot::light::LightStatusApplied get_status(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::light::LightStatusApplied get_status(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+**返回**：[`LightStatusApplied`](#lightstatusapplied)
+
+:::note 与 Python 的别名差异
+Python 的 `get_state` 是 `get_status` 的别名。C++ `LightProxy` 没有 `get_state`，请调用 `get_status`。
+:::
+
+## 数据通道
+
+本模块**没有数据通道**。
+
+## 事件
+
+通过 `robot.light().events()` 获取 `fabot::light::LightEvents`，返回 `fabot::client::SubscriptionToken`（析构或显式释放即退订）。
+
+:::warning 回调线程约束
+事件回调运行在 SDK I/O 线程，必须保持轻量，**禁止在回调内调用任何同步代理方法**。每个回调参数包装在 `fabot::client::Result<T>` 中，读取前先判断是否成功。
+:::
+
+| 入口 | 回调参数类型 | 说明 |
+|------|--------------|------|
+| `robot.light().events().fault_changed().subscribe(cb)` | `Result<fabot::light::FaultChangedEvent>` | 灯效故障集合变化 |
+| `robot.light().events().lifecycle_changed().subscribe(cb)` | `Result<fabot::client::LifecycleChangedEvent>` | 能力生命周期与健康度变化 |
+| `robot.light().events().subscribe(cb)` | `Result<fabot::client::Event>` | 通配订阅该槽位全部事件 |
+
+## 数据类型与枚举
+
+类型定义位于 `<fabot/generated/light_generated.h>`，命名空间 `fabot::light`。嵌套指针可能为空，解引用前请判空。
+
+### LightStatusApplied
+
+命令统一返回体（`LightStatusAppliedT` 别名）。
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `outcome` | `std::unique_ptr<fabot::types::Outcome>` | 执行结果（`success` / `status_message`） |
+| `status` | `std::unique_ptr<LightStatus>` | 操作后的灯带快照 |
+
+### LightStatus
+
+灯带只读快照（`LightStatusT` 别名）。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `mode` | [`LightMode`](#lightmode) | `LightMode::UNKNOWN` | 当前模式 |
+| `color` | `std::unique_ptr<fabot::types::Rgb8T>` | 空 | 当前颜色 |
+| `brightness` | `std::uint8_t` | `0` | 当前亮度，`0`–`255` |
+| `period_ms` | `std::uint32_t` | `0` | 当前动画周期，单位毫秒 |
+| `led_count` | `std::uint32_t` | `0` | 灯珠数量 |
+
+### LightMode
+
+互斥灯效模式（`enum class LightMode : uint8_t`）。
+
+| 枚举项 | 值 | 说明 |
+|--------|----|------|
+| `LightMode::UNKNOWN` | `0` | 尚未观测到模式；不能作为命令值 |
+| `LightMode::OFF` | `1` | 关灯，忽略颜色 |
+| `LightMode::SOLID` | `2` | 常亮；周期没有可见效果 |
+| `LightMode::BLINK` | `3` | 闪烁 |
+| `LightMode::BREATHE` | `4` | 呼吸 |
+| `LightMode::RAINBOW` | `5` | 彩虹，忽略颜色 |
+| `LightMode::CHASE` | `6` | 追逐 |
+
+<ApiDetails summary="请求体结构体一览（LightModeChange / Brightness / Period / Rgb8）">
+
+使用 request 结构体重载时对应以下类型：
+
+- `LightModeChange`：`LightMode mode = LightMode::UNKNOWN`，`std::unique_ptr<Rgb8T> color`，`uint32_t period_ms = 0`，`int32_t target_light = 0`
+- `Brightness`：`uint8_t brightness = 0`
+- `Period`：`uint32_t period_ms = 0`
+- `fabot::types::Rgb8`：`uint8_t r = 0`，`uint8_t g = 0`，`uint8_t b = 0`
+
+</ApiDetails>
+
+## 状态、故障与资源并发
+
+### 资源锁与并发
+
+| 资源 | 策略 | 占用命令 | 不占资源 |
+|------|------|----------|----------|
+| （无已声明资源） | — | — | `set_mode`、`set_color`、`set_brightness`、`set_period`、`get_status` |
+
+五条命令都不占独占资源，调用之间没有排队或互斥。
+
+### 错误与故障排查
+
+- **同步层错误模型**：传输失败或超时时抛出异常。`LightMode::UNKNOWN` 以及机型未实现的模式会被拒绝，灯带保持原样。业务结果看 `applied.outcome->success`。详见 [核心类型与错误模型](../usage/basics/commands-operations.md) 与 [与 Python 的差异](../usage/testing/migration.md)。
+- **槽位故障**：`robot.light().get_faults()` 返回 `fabot::light::Faults`。本模块没有带字段的状态袋，外观以 [`get_status`](#get_status) 为准。
+
+<ApiDetails summary="公共 Proxy 成员（所有能力槽位通用）">
+
+`LightProxy` 具备所有能力 Proxy 共有的骨架成员，详见 [C++ API 参考总览 · 统一的 Proxy 骨架](./index.md#统一的-proxy-骨架)：
+
+- **健康与生命周期**：`health()`、`get_lifecycle()`、`get_slot_status()`、`get_faults()`、`self_check()`、`ping()`
+- **句柄与配置**：`handle()`、`events()`、`get_config()`、`set_config()`
+
+</ApiDetails>
+
+## 相关
+
+- [C++ 灯效示例](../examples/light.md)
+- [C++ API 参考总览](./index.md)
+- [与 Python 的差异](../usage/testing/migration.md)
+- [Python 灯效参考](../../python/reference/light.md)

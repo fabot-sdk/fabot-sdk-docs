@@ -1,0 +1,343 @@
+---
+title: IO (GPIO Lines and Chips)
+status: draft
+description: "GPIO reference: acquire and release lines, and read or write levels. Slot robot.io. A line is addressed by chip plus line offset. All five Commands have no resource lock and no status bag. UNKNOWN is not a legal direction."
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# IO (GPIO Lines and Chips)
+
+<ApiHeader
+  id="io"
+  slots={['robot.io']}
+  domain="io"
+  version="1.1.0"
+  resource="none"
+  importPath="from fabot.capabilities.io import PinDirection, LineApplied, LineLevelApplied, Chips, Chip, ChipLine"
+  summary="Acquire and release GPIO lines, then read or write a digital level. Call chips() to confirm the chip and line, acquire before use, and release when finished."
+  traits={[
+    { label: '5 Commands', kind: 'command' },
+    { label: 'No Operations', kind: 'neutral' },
+    { label: 'No Channels', kind: 'neutral' },
+    { label: 'No status()', kind: 'neutral' },
+  ]}
+/>
+
+## Core Concepts & Working Model
+
+A line is addressed by a **chip** and an **offset on that chip**. Acquire it before reading or writing, and release it when finished:
+
+```mermaid
+flowchart LR
+    List["chips lists chips and lines"] --> Pick["choose chip and line"]
+    Pick --> Acq["acquire sets direction"]
+    Acq --> Rw["set_level / get_level"]
+    Rw --> Rel["release"]
+```
+
+- **Addressing.** `chip` matches a kernel label first (for example `tegra264-gpio`). When the label is empty, it matches the kernel device name `gpiochipN`. `line` is the offset on that chip, starting at `0`. Call [`chips`](#chips) when the wiring is unknown.
+- **Acquire is idempotent.** Calling [`acquire`](#acquire) again for the same `chip`, `line`, and direction succeeds and **does not rewrite the level already driven**. A different direction is rejected; [`release`](#release) first. `OUTPUT` uses `value` as the initial level. `INPUT` ignores `value`.
+- **`UNKNOWN` is not a legal direction.** `PinDirection.UNKNOWN` (integer `0`) cannot be passed to [`acquire`](#acquire).
+- **Read and write preconditions.** [`set_level`](#set_level) requires a line already acquired as `OUTPUT`. [`get_level`](#get_level) works for both directions. The returned `value` is the level actually read, which may differ from the last write.
+- **A failed release keeps the claim.** Retry [`release`](#release); the line is not leaked. When the capability process exits, including a forced kill, the kernel releases the line with the file descriptor. On an orderly exit, held outputs are driven low and then released.
+- **No resource lock.** Every command lists an empty resource set. Different chips and lines do not interfere. A claimed line is exclusive to its holder.
+- **Inventory still works after a failed self-check.** If the slot stays `Inactive`, the other commands are rejected and [`chips`](#chips) can still answer. This module has no configuration domain.
+
+## Quick Start
+
+```python
+from fabot import Robot
+from fabot.capabilities.io import PinDirection
+
+with Robot.connect() as robot:
+    robot.wait_ready(["io"])
+
+    applied = robot.io.acquire(
+        chip="tegra264-gpio",
+        line=17,
+        direction=PinDirection.OUTPUT,
+        value=False,
+    )
+    if applied.outcome and not applied.outcome.success:
+        raise RuntimeError(applied.outcome.status_message)
+
+    written = robot.io.set_level(chip="tegra264-gpio", line=17, value=True)
+    if written.outcome and not written.outcome.success:
+        raise RuntimeError(written.outcome.status_message)
+
+    level = robot.io.get_level(chip="tegra264-gpio", line=17)
+    if level.outcome and not level.outcome.success:
+        raise RuntimeError(level.outcome.status_message)
+    print(level.value)
+
+    released = robot.io.release(chip="tegra264-gpio", line=17)
+    if released.outcome and not released.outcome.success:
+        raise RuntimeError(released.outcome.status_message)
+```
+
+## API Quick Index
+
+| Entry | Kind | Default timeout | Resource | Summary |
+|-------|------|-----------------|----------|---------|
+| [`chips`](#chips) | <ApiBadge kind="command" /> | `1000 ms` | — | List gpiochips, line names, and consumers |
+| [`acquire`](#acquire) | <ApiBadge kind="command" /> | `1000 ms` | — | Claim a line and set its direction; outputs also take an initial level |
+| [`set_level`](#set_level) | <ApiBadge kind="command" /> | `1000 ms` | — | Write a digital output; the line must be acquired as `OUTPUT` |
+| [`get_level`](#get_level) | <ApiBadge kind="command" /> | `1000 ms` | — | Read the current level of a claimed line |
+| [`release`](#release) | <ApiBadge kind="command" /> | `1000 ms` | — | Release a claimed line |
+| [`fault_changed`](#events) | <ApiBadge kind="event" /> | — | — | Fault set changed; payload is `Faults` |
+| [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | — | Lifecycle changed; payload is `CapabilityLifecycleSnapshot` |
+
+**Every parameter is keyword-only.** `chip`, `line`, `value`, and `timeout_ms` cannot be passed positionally. See [Commands and Operations](../usage/basics/commands-operations.md).
+
+## Methods
+
+> Signatures below are authoritative for parameter names and defaults. Struct fields use snake_case (`chip`) and also accept the camelCase alias.
+
+### chips
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+List visible gpiochips. Each chip has a kernel device `name`, a stable `label` (possibly empty), and per-line offset, name, and consumer. If the scan fails, the command still returns and `outcome.success` is `False`.
+
+```python
+chips(*, timeout_ms: int = 1000) -> Chips
+```
+
+**Parameters**
+
+| Name | Type | Required / Default | Description |
+|------|------|--------------------|-------------|
+| `timeout_ms` | `int` | `1000` | Per-call timeout in milliseconds |
+
+**Returns**: [`Chips`](#chips-result)
+
+```python
+listed = robot.io.chips()
+if listed.outcome and not listed.outcome.success:
+    raise RuntimeError(listed.outcome.status_message)
+for chip in listed.chips or []:
+    print(chip.name, chip.label, len(chip.lines or []))
+```
+
+`chips` is not gated by the capability self-check. It remains available when the other commands are rejected.
+
+### acquire
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Claim a line and set its direction. Repeating the call for the same line and the same direction succeeds and does not rewrite the driven level. A direction mismatch is rejected.
+
+```python
+acquire(*, chip: str, line: int, direction: PinDirection, value: bool, timeout_ms: int = 1000) -> LineApplied
+```
+
+**Parameters**
+
+| Name | Type | Required / Default | Description |
+|------|------|--------------------|-------------|
+| `chip` | `str` | <ApiBadge kind="required" /> | Chip label, or the kernel device name `gpiochipN` when the label is empty |
+| `line` | `int` | <ApiBadge kind="required" /> | Offset on that chip, starting at `0` |
+| `direction` | [`PinDirection`](#pindirection) | <ApiBadge kind="required" /> | Line direction. `UNKNOWN` (`0`) is rejected |
+| `value` | `bool` | <ApiBadge kind="required" /> | Initial output level; ignored for `INPUT` |
+| `timeout_ms` | `int` | `1000` | Per-call timeout in milliseconds |
+
+**Returns**: [`LineApplied`](#lineapplied)
+
+A successful acquire clears the previous claim, occupancy, and permission faults.
+
+### set_level
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Write a digital output level. The line must already be acquired as `OUTPUT`.
+
+```python
+set_level(*, chip: str, line: int, value: bool, timeout_ms: int = 1000) -> LineLevelApplied
+```
+
+**Parameters**
+
+| Name | Type | Required / Default | Description |
+|------|------|--------------------|-------------|
+| `chip` | `str` | <ApiBadge kind="required" /> | Chip label, or the kernel device name when the label is empty |
+| `line` | `int` | <ApiBadge kind="required" /> | Offset on that chip, starting at `0` |
+| `value` | `bool` | <ApiBadge kind="required" /> | Level to drive |
+| `timeout_ms` | `int` | `1000` | Per-call timeout in milliseconds |
+
+**Returns**: [`LineLevelApplied`](#linelevelapplied)
+
+### get_level
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Read the current level of a claimed line. Both input and output lines are accepted. `value` is the level actually read.
+
+```python
+get_level(*, chip: str, line: int, timeout_ms: int = 1000) -> LineLevelApplied
+```
+
+**Parameters**
+
+| Name | Type | Required / Default | Description |
+|------|------|--------------------|-------------|
+| `chip` | `str` | <ApiBadge kind="required" /> | Chip label, or the kernel device name when the label is empty |
+| `line` | `int` | <ApiBadge kind="required" /> | Offset on that chip, starting at `0` |
+| `timeout_ms` | `int` | `1000` | Per-call timeout in milliseconds |
+
+**Returns**: [`LineLevelApplied`](#linelevelapplied)
+
+### release
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Release a claimed line. An unclaimed line is rejected. On failure the line stays claimed; retry the call. The claim is not leaked.
+
+```python
+release(*, chip: str, line: int, timeout_ms: int = 1000) -> LineApplied
+```
+
+**Parameters**
+
+| Name | Type | Required / Default | Description |
+|------|------|--------------------|-------------|
+| `chip` | `str` | <ApiBadge kind="required" /> | Chip label, or the kernel device name when the label is empty |
+| `line` | `int` | <ApiBadge kind="required" /> | Offset on that chip, starting at `0` |
+| `timeout_ms` | `int` | `1000` | Per-call timeout in milliseconds |
+
+**Returns**: [`LineApplied`](#lineapplied)
+
+## Channels
+
+This module **has no data channels**. See [Events and Channels](../usage/data/events-channels.md).
+
+## Events
+
+There are no module-specific events. Subscribe to the two platform events shared by every slot through `robot.io.events`.
+
+:::warning Callback thread
+Event callbacks run on the SDK I/O thread. Keep them short and **do not call blocking APIs** (including synchronous commands such as `robot.io.acquire()`).
+:::
+
+| Entry | Event type | Payload | Summary |
+|-------|------------|---------|---------|
+| `robot.io.events.fault_changed` | `FaultChangedEvent` | `event.faults`: `Faults` | IO fault set changed |
+| `robot.io.events.lifecycle_changed` | `LifecycleChangedEvent` | `event.lifecycle`: `CapabilityLifecycleSnapshot` | Lifecycle or health changed |
+| `robot.io.events.subscribe(cb)` | Wildcard | Raw `Event` | Every event on this slot |
+
+## Types & Enums
+
+Structs and enums used by the commands on this page are defined here once. Shared `Outcome` (`success` / `status_message`) is in [Types and Enums](./types.md).
+
+### LineApplied
+
+Return value of [`acquire`](#acquire) and [`release`](#release). `chip` and `line` echo the request.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `outcome` | `Outcome \| None` | `None` | Result of this call |
+| `chip` | `str \| None` | `None` | Echoed chip |
+| `line` | `int` | `0` | Echoed line offset |
+
+### LineLevelApplied
+
+Return value of [`set_level`](#set_level) and [`get_level`](#get_level). `value` is the actual level.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `outcome` | `Outcome \| None` | `None` | Result of this call |
+| `chip` | `str \| None` | `None` | Echoed chip |
+| `line` | `int` | `0` | Echoed line offset |
+| `value` | `bool` | `False` | Actual level |
+
+### Chips Result
+
+Return value of [`chips`](#chips). The type name is `Chips`.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `outcome` | `Outcome \| None` | `None` | `success` is `False` when the scan fails |
+| `chips` | `list[Chip] \| None` | `None` | Chip list |
+
+### Chip
+
+One gpiochip. `label` is the stable name and may be empty. When it is empty, the other methods address the chip by `name` (`gpiochipN`).
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `name` | `str \| None` | `None` | Kernel device name |
+| `label` | `str \| None` | `None` | Stable label; may be empty |
+| `lines` | `list[ChipLine] \| None` | `None` | Lines on this chip |
+
+### ChipLine
+
+One line. `name` and `consumer` come from the kernel and may be empty. An empty `consumer` means nobody holds the line.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `line` | `int` | `0` | Offset on the chip, starting at `0` |
+| `name` | `str \| None` | `None` | Kernel line name |
+| `consumer` | `str \| None` | `None` | Current holder; empty means unclaimed |
+
+### PinDirection
+
+Direction passed to [`acquire`](#acquire). Values are integer constants.
+
+| Name | Value | Description |
+|------|-------|-------------|
+| `UNKNOWN` | `0` | Not a legal command value |
+| `INPUT` | `1` | Input; `value` is ignored |
+| `OUTPUT` | `2` | Output; `value` is the initial level |
+
+<ApiDetails summary="Request structs (LineClaim / Line / LineLevel)">
+
+Proxy methods already unpack these fields into keyword arguments. The matching structs are:
+
+- `LineClaim` (`acquire`): `chip`, `line` (default `0`), `direction` (default `0` / `UNKNOWN`), `value` (default `False`)
+- `Line` (`release` / `get_level`): `chip`, `line` (default `0`)
+- `LineLevel` (`set_level`): `chip`, `line` (default `0`), `value` (default `False`)
+
+</ApiDetails>
+
+## Status, Faults & Concurrency
+
+### Resource Locking
+
+| Resource | Policy | Commands acquiring it | Lock-free |
+|----------|--------|-----------------------|-----------|
+| (none declared) | — | — | `chips`, `acquire`, `release`, `set_level`, `get_level` |
+
+No exclusive resource is declared, so commands do not queue. A claimed line is exclusive to its holder until release.
+
+### Errors & Faults
+
+Failures usually raise `FabotError` instead of returning `outcome.success == False`. A failed `chips()` scan is the exception: the command returns normally and the caller checks `outcome`.
+
+| Situation | Result |
+|-----------|--------|
+| Empty `chip`, `line` past the end of the chip, or `direction` of `UNKNOWN` | `InvalidArgument` |
+| Unknown chip, label clash, direction mismatch, unclaimed line, or `set_level` on an input | `FabotError` (request rejected) |
+| Cannot open the chip device, claim failure, read or write failure, release failure | `FabotError`, latched as a slot fault |
+| `chips()` scan failure | Normal return; `outcome.success` is `False` |
+
+Timeouts raise `Timeout`. Read slot faults with `robot.io.faults()` and format them with `Catalogs.format_fault(record)`. See [Catalogs](./catalogs.md) and [Error Codes](./error-codes.md).
+
+This module has no `status()` bag and no configuration domain. Use `consumer` from [`chips`](#chips) to see whether a line is held.
+
+<ApiDetails summary="Shared Proxy members (common to every capability slot)">
+
+`robot.io` also exposes the standard capability Proxy skeleton. See [Reference Overview · Common Proxy Surface](./index.md#common-proxy-surface):
+
+- **Health and lifecycle**: `health() -> SlotHealth`, `lifecycle() -> CapabilityLifecycleSnapshot`, `faults() -> Faults`, `self_check(...)`, `ping(...)`
+- **Identity and configuration**: `slot_id`, `handle`, `has_adapter`, `as_adapter(type)`, `get_config()`, `set_config(cfg)`, `edit_config()`
+
+</ApiDetails>
+
+## See Also
+
+- [IO Example](../examples/io.md)
+- [Commands and Operations](../usage/basics/commands-operations.md)
+- [Status, Faults, and Lifecycle](../usage/data/status-faults.md)
+- [C++ IO Reference](../../cpp/reference/io.md)

@@ -1,0 +1,556 @@
+---
+title: 运动 Motion
+status: draft
+description: "C++ 全身运动参考：MotionProxy 的 14 个 Command（便捷 / request 双重载）、5 个只收 request 的运动 Operation、3 路通道。资源 motion_controller 策略 queue，默认时限 60 秒。set_mode(COMPLIANCE) 会被拒绝。"
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# 运动 Motion
+
+<ApiHeader
+  id="motion"
+  slots={['robot.motion()']}
+  domain="motion"
+  version="1.1.0"
+  resource="motion_controller (queue)"
+  importPath="#include <fabot/capabilities/motion/motion_proxy.hpp>"
+  summary="fabot::motion::MotionProxy 提供全身运动：Command 为便捷参数与 request 双重载；五个运动 Operation 只接收 request 结构体；三路 Channel 用 on_frame 推送帧。"
+  traits={[
+    { label: '14 Commands · 双重载', kind: 'command' },
+    { label: '5 Operations · Request 对象', kind: 'operation' },
+    { label: '3 Channels', kind: 'channel' },
+  ]}
+/>
+
+## 核心概念与工作模型
+
+`MotionMode` 是全身控制体制，不是 `robot.state()` 的运行状态。读状态和改限值是同步 Command，不占锁。五个 `move_*` 是长时 Operation，共用 `motion_controller`，策略 `queue`，默认时限 **60 秒**（60000 ms）。
+
+```mermaid
+flowchart LR
+    Read["关节与体制读取\nCommand 双重载 · 无锁"] --> Ctrl["全身控制器"]
+    Servo["位姿伺服\nservo_pose\nCommand · 无锁"] --> Ctrl
+    Motion["轨迹运动\nmove_home / move_joint / move_pose\nOperation · request"] --> Queue["资源锁 motion_controller · queue"]
+    Queue --> Ctrl
+    Ctrl --> Streams["数据通道\njoint / wbc_state / center_of_mass"]
+```
+
+- **体制**：`HOLD` 保持当前构型，`OCS2` 为全身控制，`MOVEJ` 为关节伺服。`MotionMode::COMPLIANCE` 存在于枚举中，但当前控制栈没有可进入的顺应状态，`set_mode` 会拒绝它。`set_mode` 返回生效体制，默认超时 7000 ms。
+- **时序**：`TimingMode::DEFAULT` 沿用槽位限值与默认时长。`DURATION` 要求 `duration > 0`。`VELOCITY` 要求 `velocity > 0`（关节 rad/s，位姿为线速度 m/s）。`wait_timeout` 是轨迹结束后的额外到位等待，单位秒，`0` 沿用缺省。
+- **单位与指针**：关节角为弧度，位置为米。Command 超时是 `std::chrono::milliseconds`。请求体里的部位指针为 `nullptr` 时，该部位保持当前关节角。使用前判空。
+- **重载**：Command 都有便捷重载和 request 重载。五个 Operation **只接收 request**，没有便捷参数重载。句柄只有 `id()` / `get()` / `cancel()` / `on_event()`。本代理没有 `get_joints`。
+- **观测**：`WbcState::head_mode` 在没有头部模式观测时保持 `DISABLE`。质心坐标在 `base_footprint` 下，单位米。
+
+## 快速上手
+
+```cpp
+#include <chrono>
+#include <iostream>
+#include <thread>
+#include <fabot/robot.hpp>
+
+using namespace std::chrono_literals;
+
+int main() {
+    auto conn = fabot::Robot::connect("127.0.0.1", 7557).get();
+    if (!conn) return 1;
+    auto robot = std::move(conn.value());
+    robot.wait_ready({"motion"});
+
+    const auto& motion = robot.motion();
+    const auto applied = motion.set_mode(fabot::motion::MotionMode::OCS2);
+    const auto state = motion.get_wbc_state();
+    std::cout << static_cast<int>(applied) << " body=" << static_cast<int>(state.body_mode) << '\n';
+
+    fabot::motion::Home req;
+    req.target = fabot::motion::HomePose::PRIMARY;
+    req.mode = fabot::types::TimingMode::DURATION;
+    req.duration = 5.0;
+    auto op = motion.move_home(req);
+    for (auto snap = op.get(); !snap.is_terminal(); snap = op.get()) {
+        std::this_thread::sleep_for(200ms);
+    }
+    const auto done = op.get();
+    if (!done.result || !done.result->success) return 1;
+    std::cout << done.result->status_message << '\n';
+    return 0;
+}
+```
+
+## API 速查索引
+
+### 状态与体制
+
+| 入口 | 类型 | 默认超时 | 说明 |
+|------|------|----------|------|
+| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | 全身关节；无 `get_joints` 别名 |
+| [`get_wbc_state`](#get_wbc_state) | <ApiBadge kind="command" /> | `1000 ms` | 各部位模式、双臂使能与底盘锁止 |
+| [`get_center_of_mass`](#get_center_of_mass) | <ApiBadge kind="command" /> | `1000 ms` | 质心投影与支撑裕度 |
+| [`get_mode`](#get_mode) / [`set_mode`](#set_mode) | <ApiBadge kind="command" /> | `1000 / 7000 ms` | `MotionMode` |
+
+### 关节限值与默认时长
+
+| 入口 | 类型 | 默认超时 | 说明 |
+|------|------|----------|------|
+| [关节限值与默认时长（8 个读写命令）](#关节限值与默认时长) | <ApiBadge kind="command" /> | `1000 ms` | 关节速度、加速度、jerk 与缺省时长 |
+
+### 伺服与运动
+
+| 入口 | 类型 | 默认超时 / 时限 | 资源锁 | 说明 |
+|------|------|-----------------|--------|------|
+| [`servo_pose`](#servo_pose) | <ApiBadge kind="command" /> | `1000 ms` | — | 左臂、右臂、躯干一次位姿伺服 |
+| [`move_home`](#move_home) | <ApiBadge kind="operation" /> | `60 s` | `motion_controller` | 请求体 `Home` |
+| [`move_preset`](#move_preset) | <ApiBadge kind="operation" /> | `60 s` | `motion_controller` | 请求体 `Preset` |
+| [`move_joint`](#move_joint) | <ApiBadge kind="operation" /> | `60 s` | `motion_controller` | 请求体 `JointMove` |
+| [`move_joint_path`](#move_joint_path) | <ApiBadge kind="operation" /> | `60 s` | `motion_controller` | 请求体 `JointPath`，至少 2 个路点 |
+| [`move_pose`](#move_pose) | <ApiBadge kind="operation" /> | `60 s` | `motion_controller` | 请求体 `PoseMove` |
+| [`joint`](#joint) / [`wbc_state`](#wbc_state) / [`center_of_mass`](#center_of_mass) | <ApiBadge kind="channel" /> | — | — | 关节、控制状态、质心流 |
+| [`fault_changed`](#事件) / [`lifecycle_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 故障集合与生命周期 |
+
+## 方法与操作
+
+> 命名空间 `fabot::motion`，代理类 `MotionProxy`。Command 列出便捷重载与 request 重载。Operation 只列出 request 重载。嵌套对象为 `std::unique_ptr`，解引用前判空。
+
+### 状态与体制
+
+#### get_joint
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+读取躯干、左臂、右臂、头部关节采样。两重载都返回 [`WholeBodyJointState`](#wholebodyjointstate)。没有 `get_joints`。
+
+```cpp
+[[nodiscard]] ::fabot::motion::WholeBodyJointState get_joint(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+[[nodiscard]] ::fabot::motion::WholeBodyJointState get_joint(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### get_wbc_state
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+两重载都返回 [`WbcState`](#wbcstate)。
+
+```cpp
+[[nodiscard]] ::fabot::motion::WbcState get_wbc_state(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+[[nodiscard]] ::fabot::motion::WbcState get_wbc_state(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### get_center_of_mass
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+两重载都返回 [`CenterOfMass`](#centerofmass)。
+
+```cpp
+[[nodiscard]] ::fabot::motion::CenterOfMass get_center_of_mass(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+[[nodiscard]] ::fabot::motion::CenterOfMass get_center_of_mass(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### get_mode
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+便捷重载返回 `MotionMode`；request 重载返回包装体 `Mode`。
+
+```cpp
+[[nodiscard]] ::fabot::motion::MotionMode get_mode(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+[[nodiscard]] ::fabot::motion::Mode get_mode(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### set_mode
+
+<ApiMetaBar kind="command" timeout="7000 ms" overloads="双重载" />
+
+切换体制并返回生效值。`COMPLIANCE` 会被拒绝。
+
+```cpp
+[[nodiscard]] ::fabot::motion::MotionMode set_mode(
+    ::fabot::motion::MotionMode mode,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{7000}) const;
+[[nodiscard]] ::fabot::motion::Mode set_mode(
+    const ::fabot::motion::Mode& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{7000}) const;
+```
+
+### 关节限值与默认时长
+
+8 个标量读写命令共享双重载，默认超时 **`1000 ms`**。便捷重载收发 `double` 并返回生效值；request 重载收 `Empty` 或 `Float64`，返回 `Float64`。
+
+```cpp
+[[nodiscard]] double get_<param>(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+[[nodiscard]] ::fabot::types::Float64 get_<param>(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+[[nodiscard]] double set_<param>(
+    double value,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+[[nodiscard]] ::fabot::types::Float64 set_<param>(
+    const ::fabot::types::Float64& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+| 读命令 | 写命令 | 单位 | 说明 |
+|--------|--------|------|------|
+| `get_joint_velocity_limit` | `set_joint_velocity_limit` | `rad/s` | 关节角速度上限 |
+| `get_joint_acceleration_limit` | `set_joint_acceleration_limit` | `rad/s²` | 关节角加速度上限 |
+| `get_joint_jerk_limit` | `set_joint_jerk_limit` | `rad/s³` | 关节加加速度上限 |
+| `get_default_duration` | `set_default_duration` | `s` | `TimingMode::DEFAULT` 的缺省时长 |
+
+### 位姿伺服
+
+#### servo_pose
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+一次全身位姿伺服。三个 `Pose3d` 都要给。不创建 Operation，不占 `motion_controller`。两重载都返回 [`WholeBodyPoseTarget`](#wholebodyposetarget)。
+
+```cpp
+[[nodiscard]] ::fabot::motion::WholeBodyPoseTarget servo_pose(
+    const ::fabot::types::Pose3d& left_arm,
+    const ::fabot::types::Pose3d& right_arm,
+    const ::fabot::types::Pose3d& body,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+[[nodiscard]] ::fabot::motion::WholeBodyPoseTarget servo_pose(
+    const ::fabot::motion::WholeBodyPoseTarget& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+### 全身运动
+
+五个 Operation 都只接收对应 request，立即返回句柄，占用 `motion_controller`（`queue`），默认时限 60 秒。句柄方法：
+
+```cpp
+const std::string& id() const noexcept;
+<Op>Snapshot get() const;     // state / feedback / result / error / is_terminal()
+<Op>Snapshot cancel() const;
+std::unique_ptr<OperationSubscription> on_event(std::function<void(<Op>Event)> cb) const;
+```
+
+`feedback` 为 `std::optional<Progress>`，`result` 为 `std::optional<Outcome>`。使用前判空。没有阻塞等待方法。
+
+五个请求体共享时序字段：`mode`（`fabot::types::TimingMode`，默认 `DEFAULT`）、`duration` / `velocity` / `acceleration` / `jerk` / `wait_timeout`（`double`，默认 `0.0`）。`DURATION` 时 `duration > 0`；`VELOCITY` 时 `velocity > 0`。
+
+#### move_home
+
+<ApiMetaBar kind="operation" timeout="60 s" resource="motion_controller · queue" cancellable />
+
+回到预设零位。请求体 [`Home`](#home)，`target` 默认 `HomePose::PRIMARY`。
+
+```cpp
+[[nodiscard]] MoveHomeOperation move_home(const ::fabot::motion::Home& request) const;
+```
+
+#### move_preset
+
+<ApiMetaBar kind="operation" timeout="60 s" resource="motion_controller · queue" cancellable />
+
+运动到具名预设。请求体 [`Preset`](#preset)，名称来自机器人配置。
+
+```cpp
+[[nodiscard]] MovePresetOperation move_preset(const ::fabot::motion::Preset& request) const;
+```
+
+#### move_joint
+
+<ApiMetaBar kind="operation" timeout="60 s" resource="motion_controller · queue" cancellable />
+
+全身关节空间运动。请求体 [`JointMove`](#jointmove)。部位指针为空时保持该部位当前关节角。
+
+```cpp
+[[nodiscard]] MoveJointOperation move_joint(const ::fabot::motion::JointMove& request) const;
+```
+
+#### move_joint_path
+
+<ApiMetaBar kind="operation" timeout="60 s" resource="motion_controller · queue" cancellable />
+
+关节路点序列。请求体 [`JointPath`](#jointpath)。至少两个路点，从当前关节接到第一个路点。
+
+```cpp
+[[nodiscard]] MoveJointPathOperation move_joint_path(
+    const ::fabot::motion::JointPath& request) const;
+```
+
+#### move_pose
+
+<ApiMetaBar kind="operation" timeout="60 s" resource="motion_controller · queue" cancellable />
+
+全身末端位姿运动。请求体 [`PoseMove`](#posemove)。`end_frame` 空串表示当前 TCP，无工具时为法兰。
+
+```cpp
+[[nodiscard]] MovePoseOperation move_pose(const ::fabot::motion::PoseMove& request) const;
+```
+
+## 数据通道
+
+打开通道返回类型化句柄：`id()`、`descriptor()`、`on_frame(cb)`、`renew()`、`close()`。默认 `qos = fabot::client::QosProfile::Latest`。回调参数是 `std::variant<Frame, OperationError>`。帧字段见类型节。
+
+| 方法 | 通道类 | 帧与 payload | 说明 |
+|------|--------|--------------|------|
+| [`joint`](#joint) | `JointChannel` | `JointChannelFrame`（`WholeBodyJointState`） | 全身关节 |
+| [`wbc_state`](#wbc_state) | `WbcStateChannel` | `WbcStateChannelFrame`（`WbcState`） | 全身控制状态 |
+| [`center_of_mass`](#center_of_mass) | `CenterOfMassChannel` | `CenterOfMassChannelFrame`（`CenterOfMass`） | 质心与裕度 |
+
+#### joint
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] JointChannel joint(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+#### wbc_state
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] WbcStateChannel wbc_state(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+#### center_of_mass
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] CenterOfMassChannel center_of_mass(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+```cpp
+auto ch = robot.motion().joint();
+auto sub = ch.on_frame([](fabot::motion::JointChannelEvent ev) {
+    if (const auto* frame = std::get_if<fabot::motion::JointChannelFrame>(&ev)) {
+        if (frame->payload.left_arm) {
+            std::cout << frame->sequence << '\n';
+        }
+    }
+});
+sub.reset();
+ch.close();
+```
+
+## 事件
+
+`robot.motion().events()` 返回 `fabot::motion::MotionEvents`。本模块没有额外专属事件。
+
+:::warning 回调线程约束
+回调运行在 SDK I/O 线程，须保持轻量，禁止调用阻塞代理方法。读取 payload 前先检查 `Result<T>`。
+:::
+
+| 入口 | 回调参数 | 说明 |
+|------|----------|------|
+| `events().fault_changed().subscribe(cb)` | `Result<fabot::motion::FaultChangedEvent>` | 故障集合变化 |
+| `events().lifecycle_changed().subscribe(cb)` | `Result<fabot::client::LifecycleChangedEvent>` | 生命周期或健康度变化 |
+| `events().subscribe(cb)` | `Result<fabot::client::Event>` | 通配订阅 |
+
+## 数据类型与枚举
+
+结构体位于 `fabot::motion`（`<fabot/generated/motion_generated.h>`）。字段为下划线写法。
+
+### MotionMode
+
+| 取值 | 值 | 说明 |
+|------|----|------|
+| `HOLD` | `0` | 保持当前构型 |
+| `OCS2` | `1` | 全身控制 |
+| `MOVEJ` | `2` | 关节伺服 |
+| `COMPLIANCE` | `3` | 顺应控制；`set_mode` 会拒绝 |
+
+### HomePose
+
+| 取值 | 值 | 说明 |
+|------|----|------|
+| `PRIMARY` | `0` | 主零位，`Home::target` 的默认值 |
+| `SECONDARY` | `1` | 次零位 |
+| `TERTIARY` | `2` | 第三零位 |
+
+### BodyMode
+
+| 取值 | 值 | 说明 |
+|------|----|------|
+| `FREE` | `0` | 躯干随双臂任务运动 |
+| `RELATIVE` | `1` | 保持躯干竖直或相对姿态 |
+| `TRACKING` | `2` | 跟踪躯干位姿 |
+| `LOCK` | `3` | 锁定当前躯干 |
+| `HEAD_COUPLED` | `4` | 与头部协同 |
+| `CUSTOM_LOCK` | `5` | 按自定义轴掩码锁定 |
+
+### HeadMode
+
+| 取值 | 值 | 说明 |
+|------|----|------|
+| `DISABLE` | `0` | 关闭头部任务；无观测时保持此值 |
+| `FORWARD` | `1` | 朝向正前方 |
+| `TRACKING` | `2` | 跟踪头部位姿 |
+| `GAZE` | `3` | 注视点跟踪 |
+
+### ArmsMode
+
+| 取值 | 值 | 说明 |
+|------|----|------|
+| `INDEPENDENT` | `0` | 双臂独立 |
+| `COUPLED` | `1` | 保持开启耦合时的相对末端位姿 |
+
+### SupportStatus
+
+描述质心投影相对支撑矩形的分类。分界阈值不在枚举定义里。
+
+| 取值 | 值 | 说明 |
+|------|----|------|
+| `SAFE` | `0` | 裕度处于安全侧 |
+| `WARNING` | `1` | 裕度偏低 |
+| `VIOLATION` | `2` | 投影越出支撑矩形 |
+
+### WholeBodyJointState
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `body` / `left_arm` / `right_arm` / `head` | `std::unique_ptr<fabot::types::JointState>` | `nullptr` | 该部位关节采样 |
+
+### WholeBodyJointTarget
+
+空指针表示运动时保持该部位当前关节角。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `body` / `left_arm` / `right_arm` / `head` | `std::unique_ptr<fabot::types::JointPositions>` | `nullptr` | 关节角目标，弧度 |
+
+### WholeBodyPoseTarget
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `left_arm` / `right_arm` / `body` | `std::unique_ptr<fabot::types::Pose3d>` | `nullptr` | 部位位姿；`servo_pose` 便捷重载三个都要传 |
+
+### WbcState
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `body_mode` | `BodyMode` | `FREE` | 躯干约束 |
+| `head_mode` | `HeadMode` | `DISABLE` | 无观测时保持 `DISABLE` |
+| `arms_mode` | `ArmsMode` | `INDEPENDENT` | 双臂耦合 |
+| `left_arm_enabled` / `right_arm_enabled` | `bool` | `true` | 该臂是否使能 |
+| `chassis_locked` | `bool` | `false` | 底盘是否锁止 |
+| `stamp_ns` | `uint64_t` | `0` | 时间戳（纳秒） |
+
+### CenterOfMass
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `position` | `std::unique_ptr<fabot::types::Vector3d>` | `nullptr` | `base_footprint` 下的质心，米 |
+| `status` | `SupportStatus` | `SAFE` | 支撑状态 |
+| `min_safe_margin` | `double` | `0.0` | 相对支撑矩形的最小裕度，米 |
+| `stamp_ns` | `uint64_t` | `0` | 时间戳（纳秒） |
+
+### Home
+
+`move_home` 的 request。时序字段见 [全身运动](#全身运动)。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `target` | `HomePose` | `PRIMARY` | 零位 |
+| `tolerance` | `double` | `0.0` | 到位容差；`0` 沿用缺省 |
+| `mode` / `duration` / `velocity` / `acceleration` / `jerk` / `wait_timeout` | `TimingMode` / `double` | `DEFAULT` / `0.0` | 通用时序参数 |
+
+### Preset
+
+`move_preset` 的 request。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `target` | `std::string` | `""` | 预设名称 |
+| `tolerance` | `double` | `0.0` | 到位容差 |
+| `mode` / `duration` / `velocity` / `acceleration` / `jerk` / `wait_timeout` | `TimingMode` / `double` | `DEFAULT` / `0.0` | 通用时序参数 |
+
+### JointMove
+
+`move_joint` 的 request。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `target` | `std::unique_ptr<WholeBodyJointTarget>` | `nullptr` | 关节目标；使用前构造 |
+| `tolerance` | `double` | `0.0` | 关节到位容差，弧度 |
+| `mode` / `duration` / `velocity` / `acceleration` / `jerk` / `wait_timeout` | `TimingMode` / `double` | `DEFAULT` / `0.0` | 通用时序参数 |
+
+### JointPath
+
+`move_joint_path` 的 request。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `waypoints` | `std::vector<std::unique_ptr<WholeBodyJointTarget>>` | 空 | 至少 2 个路点 |
+| `tolerance` | `double` | `0.0` | 终点到位容差，弧度 |
+| `mode` / `duration` / `velocity` / `acceleration` / `jerk` / `wait_timeout` | `TimingMode` / `double` | `DEFAULT` / `0.0` | 通用时序参数 |
+
+### PoseMove
+
+`move_pose` 的 request。这里的 `PoseMove` 属于 `fabot::motion`，目标是全身位姿，不是底盘的平面 `PoseMove`。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `target` | `std::unique_ptr<WholeBodyPoseTarget>` | `nullptr` | 全身位姿目标 |
+| `end_frame` | `std::string` | `""` | 空串为当前 TCP 或法兰 |
+| `position_tolerance` / `orientation_tolerance` | `double` | `0.0` | 位置（米）/ 姿态到位容差；`0` 沿用缺省 |
+| `mode` / `duration` / `velocity` / `acceleration` / `jerk` / `wait_timeout` | `TimingMode` / `double` | `DEFAULT` / `0.0` | 通用时序参数 |
+
+### 命令包装类型
+
+`get_mode` / `set_mode` 的 request 重载使用 `Mode`。便捷重载直接收发 `MotionMode`。
+
+| 类型 | 字段 | 默认 |
+|------|------|------|
+| `Mode` | `mode: MotionMode` | `HOLD` |
+
+## 状态、故障与资源并发
+
+### 状态说明
+
+本模块没有状态袋。关节与体制用 `get_joint()` / `get_mode()` / 通道读取；健康与故障用 `health()` / `get_lifecycle()` / `get_faults()`。
+
+### 资源锁与并发
+
+| 资源 | 策略 | 占用成员 | 不占资源 |
+|------|------|----------|----------|
+| `motion_controller` | `queue` | 五个 `move_*` Operation | 全部 Command 与 3 路 Channel |
+
+资源列表非空才占锁。运动按提交顺序排队，均可 `op.cancel()`。`servo_pose`、查询、限值和 `set_mode` 不占锁。
+
+### 常见错误与故障处理
+
+- **顺应体制被拒绝**：`set_mode(MotionMode::COMPLIANCE)` 会失败。改用 `HOLD`、`OCS2` 或 `MOVEJ`，并以返回值为准。
+- **时序参数无效**：`DURATION` 下 `duration <= 0`，或 `VELOCITY` 下 `velocity <= 0`。
+- **路点不足或空指针**：`JointPath::waypoints` 少于 2 个会失败。`JointMove::target` 与各部位指针使用前判空。
+- **故障袋**：`get_faults()` 返回 `Faults`。见 [诊断码参考](./error-codes.md)。
+
+<ApiDetails summary="公共 Proxy 成员（所有能力槽位通用）">
+
+`MotionProxy` 具备所有能力 Proxy 共有的骨架成员，详见 [C++ API 参考总览 · 统一的 Proxy 骨架](./index.md#统一的-proxy-骨架)：
+
+- **健康与生命周期**：`health()`、`get_lifecycle()`、`get_slot_status()`、`get_faults()`、`self_check()`、`ping()`
+- **句柄与配置**：`handle()`、`events()`、`get_config()`、`set_config()`
+
+</ApiDetails>
+
+## 相关
+
+- [C++ 运动示例](../examples/motion.md)
+- [C++ API 参考总览](./index.md) · [核心类型与枚举](./types.md)
+- [与 Python 的差异](../usage/testing/migration.md)
+- [Python 运动参考](../../python/reference/motion.md)

@@ -1,0 +1,342 @@
+---
+title: VoiceAiui
+status: draft
+description: "C++ VoiceAiui reference: transcript, intent, and speak. speak holds speaker with policy reject, a 30000 ms deadline, and cancellation."
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# VoiceAiui
+
+<ApiHeader
+  id="fabot_voice_aiui"
+  slots={['robot.skills().voice_aiui()']}
+  domain="interaction"
+  version="1.0.0"
+  resource="speaker (reject)"
+  importPath="#include <fabot/skills.hpp>"
+  summary="fabot::skills_impl::VoiceAiui extends FabotVoiceAiuiProxy and adds transcript, intent, and spoken replies on top of the voice hardware. Each Command has a convenience overload and a request overload."
+  traits={[
+    { label: '8 Commands · overloads', kind: 'command' },
+    { label: '1 Operation', kind: 'operation' },
+    { label: '2 Channels', kind: 'channel' },
+    { label: 'Has get_slot_status()', kind: 'property' },
+  ]}
+/>
+
+## Core Concepts & Speech Model
+
+`robot.skills().voice_aiui()` uses `kSkillId` `fabot_voice_aiui`. Recognition leaves through channels. Playback is a long-running operation.
+
+```mermaid
+flowchart LR
+    Mic["Voice capture"] --> Asr["transcript"]
+    Mic --> Nlu["intent"]
+    Text["speak"] --> Op["SpeakOperation\nspeaker · reject"]
+    Op --> Spk["Speaker"]
+```
+
+- **`speak` deadline is 30000 ms, resource `speaker`, policy `reject`, cancellable.** Neither overload takes a timeout. A new `speak` is rejected while one is active.
+- **There is no `wait()`.** `SpeakOperation` provides `id()`, `get()`, and `cancel()`. The snapshot reports completion with `is_terminal()`. `result` and `feedback` are `std::optional`; test them before use.
+- **There is no `get_state`.** The wire snapshot is `get_status()`. The light bag is `get_slot_status()` decoded with `parse_status`: `activity` is the string enum `Activity`, and `last_error` is absent.
+- **`outcome` and `status` are `std::unique_ptr`.** Test them before dereferencing.
+
+## Quick Start
+
+```cpp
+#include <iostream>
+#include <fabot/robot.hpp>
+
+int main() {
+    auto conn = fabot::Robot::connect("127.0.0.1", 7557).get();
+    if (!conn) return 1;
+    auto robot = std::move(conn.value());
+
+    auto& aiui = robot.skills().voice_aiui();
+    const auto listed = aiui.list_speakers();
+    if (listed.outcome && !listed.outcome->success) return 1;
+
+    auto op = aiui.speak("Arrived at the goal");
+    const auto snap = op.get();
+    if (snap.is_terminal() && snap.result && !snap.result->success) {
+        std::cerr << snap.result->status_message << '\n';
+    }
+    return 0;
+}
+```
+
+## API Quick Index
+
+| Entry | Kind | Default timeout | Resource | Description |
+|------|------|----------|--------|------|
+| [`speak`](#speak) | <ApiBadge kind="operation" /> | `30000 ms` | `speaker` | Playback; `reject`; cancellable |
+| [`stop`](#stop) | <ApiBadge kind="command" /> | `1000 ms` | — | Interrupt playback |
+| [`set_speaker`](#set_speaker) | <ApiBadge kind="command" /> | `1000 ms` | — | Select a speaker |
+| [`list_speakers`](#list_speakers) | <ApiBadge kind="command" /> | `3000 ms` | — | List speakers |
+| [`set_speaking_rate`](#set_speaking_rate) | <ApiBadge kind="command" /> | `1000 ms` | — | Rate multiplier |
+| [`set_auto_answer`](#set_auto_answer) | <ApiBadge kind="command" /> | `1000 ms` | — | Auto-answer |
+| [`set_play_intent_audio`](#set_play_intent_audio) | <ApiBadge kind="command" /> | `1000 ms` | — | Intent audio |
+| [`get_settings`](#get_settings) | <ApiBadge kind="command" /> | `1000 ms` | — | Read both switches |
+| [`get_status`](#get_status) | <ApiBadge kind="command" /> | `1000 ms` | — | Wire snapshot |
+| [`transcript`](#transcript) | <ApiBadge kind="channel" /> | — | — | Transcript |
+| [`intent`](#intent) | <ApiBadge kind="channel" /> | — | — | Intent |
+| [`fault_changed`](#events) | <ApiBadge kind="event" /> | — | — | Fault set changed |
+| [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | — | Lifecycle changed |
+
+Headers: `<fabot/skills.hpp>` and `<fabot/capabilities/fabot_voice_aiui/fabot_voice_aiui_proxy.hpp>`.
+
+## Methods
+
+> Namespace `fabot::fabot_voice_aiui`. Command timeouts are `std::chrono::milliseconds`.
+
+### speak
+
+<ApiMetaBar kind="operation" timeout="30000 ms" resource="speaker · reject" cancellable overloads="2" />
+
+```cpp
+[[nodiscard]] SpeakOperation speak(
+    const std::string& text, const std::string& speaker_id = "") const;
+
+[[nodiscard]] SpeakOperation speak(
+    const ::fabot::voice_aiui::Utterance& request) const;
+```
+
+`Utterance` holds `text` and `speaker_id` (default empty). `SpeakOperation::get()` and `cancel()` return `SpeakOperationSnapshot`: `operation_id`, `state`, `feedback` (`optional<Empty>`), `result` (`optional<Outcome>`), `error`, `updated_at_us`, `sequence`, and `is_terminal()`.
+
+### stop
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2" />
+
+```cpp
+[[nodiscard]] ::fabot::voice_aiui::StatusApplied stop(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::voice_aiui::StatusApplied stop(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+Interrupts playback only. **Returns** [`StatusApplied`](#statusapplied).
+
+### set_speaker
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2" />
+
+```cpp
+[[nodiscard]] ::fabot::voice_aiui::StatusApplied set_speaker(
+    const std::string& speaker_id,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::voice_aiui::StatusApplied set_speaker(
+    const ::fabot::voice_aiui::Speaker& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+`Speaker` has only `speaker_id`. Ids come from [`list_speakers`](#list_speakers); the field name is `speaker_id`.
+
+### list_speakers
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="2" />
+
+```cpp
+[[nodiscard]] ::fabot::voice_aiui::SpeakerList list_speakers(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::voice_aiui::SpeakerList list_speakers(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+**Returns** [`SpeakerList`](#speakerlist). Elements are `unique_ptr`; test them before use.
+
+### set_speaking_rate
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2" />
+
+```cpp
+[[nodiscard]] ::fabot::voice_aiui::StatusApplied set_speaking_rate(
+    float speaking_rate,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::voice_aiui::StatusApplied set_speaking_rate(
+    const ::fabot::voice_aiui::SpeakingRate& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+`SpeakingRate.speaking_rate` defaults to `1.0f`. The convenience argument has no default.
+
+### set_auto_answer
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2" />
+
+```cpp
+[[nodiscard]] ::fabot::voice_aiui::SettingsApplied set_auto_answer(
+    bool enabled,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::voice_aiui::SettingsApplied set_auto_answer(
+    const ::fabot::voice_aiui::AutoAnswer& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+`AutoAnswer.enabled` defaults to `false`. **Returns** [`SettingsApplied`](#settingsapplied).
+
+### set_play_intent_audio
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2" />
+
+```cpp
+[[nodiscard]] ::fabot::voice_aiui::SettingsApplied set_play_intent_audio(
+    bool enabled,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::voice_aiui::SettingsApplied set_play_intent_audio(
+    const ::fabot::voice_aiui::IntentAudio& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+`IntentAudio.enabled` defaults to `false`.
+
+### get_settings
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2" />
+
+```cpp
+[[nodiscard]] ::fabot::voice_aiui::SettingsApplied get_settings(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::voice_aiui::SettingsApplied get_settings(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+### get_status
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2" />
+
+```cpp
+[[nodiscard]] ::fabot::voice_aiui::StatusApplied get_status(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::voice_aiui::StatusApplied get_status(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+Does not lock `speaker`. This is the wire snapshot, not the bag from `parse_status`.
+
+## Channels
+
+`qos` defaults to `QosProfile::Latest`. The frame callback receives `variant<Frame, OperationError>`. `renew()` and `close()` manage the lease.
+
+### transcript
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] TranscriptChannel transcript(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+`TranscriptChannelFrame.payload` is a [`TranscriptEvent`](#transcriptevent).
+
+```cpp
+auto channel = robot.skills().voice_aiui().transcript();
+auto sub = channel.on_frame([](fabot::fabot_voice_aiui::TranscriptChannelEvent event) {
+    if (const auto* frame = std::get_if<fabot::fabot_voice_aiui::TranscriptChannelFrame>(&event)) {
+        std::cout << frame->payload.text << '\n';
+    }
+});
+```
+
+### intent
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] IntentChannel intent(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+`IntentChannelFrame.payload` is an [`IntentEvent`](#intentevent).
+
+## Events
+
+There are no skill-specific events. `events()` provides `fault_changed` and `lifecycle_changed`.
+
+:::warning Callback thread
+Callbacks run on the SDK I/O thread. Do not call `speak` or `stop`.
+:::
+
+## Types & Enums
+
+### StatusApplied
+
+| Field | Type | Description |
+|------|------|------|
+| `outcome` | `std::unique_ptr<OutcomeT>` | Test, then read `success` / `status_message` |
+| `status` | `std::unique_ptr<StatusT>` | Wire snapshot |
+
+Wire `StatusT`: `activity` ([`VoiceActivity`](#voiceactivity), default `UNKNOWN`), `speaker_id`, `speaking_rate` (`1.0f`), `auto_answer`, `play_intent_audio`, `cloud_connected`, `last_error`.
+
+### SettingsApplied
+
+`outcome` (`unique_ptr<OutcomeT>`) and `settings` (`unique_ptr<SettingsT>`). `SettingsT` has only `auto_answer` and `play_intent_audio`, both default `false`.
+
+### SpeakerList
+
+`speakers` is `vector<unique_ptr<SpeakerInfoT>>`, plus `outcome`. `SpeakerInfoT` fields: `speaker_id`, `locale`, `gender`.
+
+### TranscriptEvent
+
+`text`, `is_final` (default `false`), `confidence` (`0.0f`), `timestamp_us` (`0`).
+
+### IntentEvent
+
+`intent_id`, `transcript`, `confidence` (`0.0f`), `timestamp_us` (`0`).
+
+### Status
+
+Bag produced by `fabot::fabot_voice_aiui::parse_status`. It has no `last_error`.
+
+| Field | Type | Default | Description |
+|------|------|------|------|
+| `activity` | [`Activity`](#activity) | `Idle` | String enum |
+| `speaker_id` | `std::string` | `""` | At most 128 bytes |
+| `speaking_rate` | `double` | `1.0` | Rate |
+| `auto_answer` | `bool` | `false` | Auto-answer |
+| `play_intent_audio` | `bool` | `false` | Intent audio |
+| `cloud_connected` | `bool` | `false` | Cloud link |
+
+### Activity
+
+`Idle`, `Listening`, `Speaking`. Encoded as `"idle"` / `"listening"` / `"speaking"`.
+
+### VoiceActivity
+
+`UNKNOWN = 0`, `IDLE = 1`, `LISTENING = 2`, `SPEAKING = 3`. The wire snapshot defaults to `UNKNOWN`.
+
+## Status, Faults & Concurrency
+
+### Resource Locking
+
+| Resource | Policy | Held by | Lock-free |
+|------|------|----------|----------|
+| `speaker` | `reject` | `speak` | Every other Command and both channels |
+
+<ApiDetails summary="Shared proxy members (health, lifecycle, and config)">
+
+- **Health and lifecycle**: `health()`, `get_lifecycle()`, `get_slot_status()`, `get_faults()`, `self_check()`, `ping()`
+- **Handle**: `handle()`, `events()`
+- **Configuration**: `get_config()` / `set_config(cfg)` on the handle use `fabot::skills::voice_aiui::VoiceAiuiConfig`. `set_config` returns `void`. The domain is `aiui`
+
+</ApiDetails>
+
+## See Also
+
+- [Skills overview](./index.md)
+- [Voice](../voice.md)
+- [Commands & Operations](../../usage/basics/commands-operations.md)
+- [Python VoiceAiui](../../../python/reference/skills/voice_aiui.md)

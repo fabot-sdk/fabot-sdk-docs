@@ -1,0 +1,177 @@
+---
+title: 观测采集 ObsCollector
+status: draft
+description: C++ 观测采集服务参考。配额、轮转与保留。入口 robot.services().obs_collector()。进程只在启动时读配置。set_config 返回 void。
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
+
+# 观测采集 ObsCollector
+
+<ApiHeader
+  id="fabot_obs_collector"
+  slots={['robot.services().obs_collector()']}
+  domain="—"
+  version="0.1.0"
+  importPath="#include <fabot/services.hpp>"
+  summary="fabot::ObsCollectorServiceHandle 只做进程控制与配置读写。服务身份有 id 与 version，没有能力域。没有业务命令、通道、事件或资源锁。set_config 返回 void。"
+  traits={[
+    { label: '进程控制', kind: 'command' },
+    { label: '配置读写', kind: 'property' },
+  ]}
+/>
+
+## 核心概念与工作模型
+
+`robot.services().obs_collector()` 的服务 id 为 `fabot_obs_collector`。
+
+```mermaid
+flowchart LR
+    Cfg["set_config"] --> Disk["配置已保存"]
+    Disk --> Stop["stop"]
+    Stop --> Start["start 时读配置"]
+    Start --> Files["日志 / 指标 / 事件 / 冻帧"]
+```
+
+- **进程只在启动时读配置。** `set_config` 写回后调用 `stop()` 再 `start()`。
+- **控制调用内部超时 25000 ms。** `start` / `stop` / `restart` 没有超时参数。
+- **没有 `edit_config()`。** `set_config` 整份写回并返回 `void`。
+- 队列满时按 DEBUG/INFO 日志、指标、WARN/ERROR 日志的顺序丢弃。`queue_capacity` 为 `0` 时启动回退到 `8192`。
+
+## 快速上手
+
+```cpp
+#include <fabot/robot.hpp>
+
+int main() {
+    auto conn = fabot::Robot::connect("127.0.0.1", 7557).get();
+    if (!conn) return 1;
+    auto robot = std::move(conn.value());
+
+    auto& obs = robot.services().obs_collector();
+    auto cfg = obs.get_config();
+    cfg.obs.retention_days.log = 14;
+    obs.set_config(cfg);
+    obs.stop();
+    obs.start();
+    return 0;
+}
+```
+
+## API 速查索引
+
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`start`](#start) | <ApiBadge kind="command" /> | `25000 ms` | — | 启动并读配置 |
+| [`stop`](#stop) | <ApiBadge kind="command" /> | `25000 ms` | — | 停止 |
+| [`restart`](#restart) | <ApiBadge kind="command" /> | `25000 ms` | — | 重启 |
+| [`state`](#state) | <ApiBadge kind="command" /> | — | — | `ServiceState` |
+| [`is_running`](#is_running) | <ApiBadge kind="command" /> | — | — | 是否在运行 |
+| [`get_config`](#get_config) | <ApiBadge kind="command" /> | — | — | 读配置 |
+| [`set_config`](#set_config) | <ApiBadge kind="command" /> | — | — | 整份写回 |
+
+头文件：`<fabot/services.hpp>`、`<fabot/services/obs_collector.hpp>`。
+
+## 方法
+
+### start
+
+<ApiMetaBar kind="command" timeout="25000 ms" />
+
+```cpp
+void start();
+```
+
+### stop
+
+<ApiMetaBar kind="command" timeout="25000 ms" />
+
+```cpp
+void stop();
+```
+
+### restart
+
+<ApiMetaBar kind="command" timeout="25000 ms" />
+
+```cpp
+void restart();
+```
+
+### state
+
+<ApiMetaBar kind="command" />
+
+```cpp
+[[nodiscard]] fabot::client::ServiceState state() const;
+```
+
+没有该服务的行时，快照只填 `service_id`（`fabot_obs_collector`）。字段见 [平台服务概览](./index.md)。
+
+### is_running
+
+<ApiMetaBar kind="command" />
+
+```cpp
+[[nodiscard]] bool is_running() const;
+```
+
+### get_config
+
+<ApiMetaBar kind="command" />
+
+```cpp
+[[nodiscard]] fabot::services::obs_collector::ObsCollectorConfig get_config() const;
+```
+
+### set_config
+
+<ApiMetaBar kind="command" />
+
+```cpp
+void set_config(const fabot::services::obs_collector::ObsCollectorConfig& config) const;
+```
+
+整份写回，返回 `void`。没有 `only_domains`。新配置在下一次 `start()` 被进程读取。
+
+## 数据通道
+
+没有数据通道。
+
+## 事件
+
+句柄上没有事件入口。进程状态走整机的 `service_state_changed`，见 [平台服务概览](./index.md)。
+
+## 数据类型与枚举
+
+### ObsCollectorConfig
+
+`fabot::services::obs_collector::ObsCollectorConfig`。域 `obs`。`kServiceId` 为 `fabot_obs_collector`。
+
+### ObsConfig
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `quota_percent` | `int64_t` | `20` | 分区占用百分比上限，必须大于 0 |
+| `max_size_mb` | `ObsMaxSizeMbConfig` | `log 50` / `metric 50` / `event 20` | 轮转阈值，MiB |
+| `retention_days` | `ObsRetentionDaysConfig` | `log 7` / `metric 14` / `freeze 14` / `event 30` | 保留天数 |
+| `freeze_pre_sec` | `int64_t` | `10` | 故障前秒数；`0` 不带故障前历史 |
+| `freeze_post_sec` | `int64_t` | `2` | 故障后秒数 |
+| `freeze_cooldown_sec` | `int64_t` | `60` | 同一来源两次冻帧的最小间隔 |
+| `maintenance_interval_sec` | `int64_t` | `600` | 清理周期，必须大于 0 |
+| `queue_capacity` | `int64_t` | `8192` | 队列长度；`0` 在启动时回退到 `8192` |
+| `flight_recorder_mb` | `int64_t` | `16` | 飞行记录仪预算，MiB |
+| `max_frame_kb` | `int64_t` | `64` | 单帧上限，KiB |
+
+## 状态、故障与资源并发
+
+没有业务资源锁，也没有专属故障码。`stop()` / `restart()` 期间停止落盘。
+
+## 相关
+
+- [平台服务概览](./index.md)
+- [服务配置](../../usage/configuration/services.md)
+- [日志、指标与可观测性](../../usage/diagnostics/observability.md)
+- [Python 观测采集](../../../python/reference/services/obs_collector.md)

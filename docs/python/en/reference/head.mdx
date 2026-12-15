@@ -1,0 +1,540 @@
+---
+title: Head
+status: draft
+description: "Head capability reference: joint order fixed as [yaw, pitch] in radians, whole-body constraint modes, pose servo, and joint / pose motion. 15 Commands, 3 Operations, 2 Channels, and 2 frame properties; motion Operations take the head resource (queue)."
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# Head
+
+<ApiHeader
+  id="head"
+  slots={['robot.head']}
+  domain="motion"
+  version="1.1.0"
+  resource="head (queue)"
+  importPath="from fabot.capabilities.head import ArrivalThresholds, ArrivalThresholdsApplied, HeadMode"
+  summary="Head yaw / pitch: joint and pose reads, whole-body constraint mode, joint limits and arrival thresholds, pose servo, 3 trajectory Operations, and 2 state Channels. Slot robot.head."
+  traits={[
+    { label: '15 Commands', kind: 'command' },
+    { label: '3 Operations', kind: 'operation' },
+    { label: '2 Channels', kind: 'channel' },
+    { label: '2 frame properties', kind: 'property' },
+  ]}
+/>
+
+## Core Concepts & Working Model
+
+Head calls fall into three execution layers. Long-running motions on the single slot `robot.head` share the `head` resource with policy `queue` and run in submission order. Query, limit, and servo Commands do not take that resource:
+
+```mermaid
+flowchart LR
+    Read["State and mode access\nCommand · no lock"] --> Ctrl["Head controller"]
+    Servo["Pose servo\nservo_pose\nCommand · no lock"] --> Ctrl
+    Motion["Joint / pose motion\nmove_joint / move_pose\nOperation"] --> Queue["Resource lock head (queue)"]
+    Queue --> Ctrl
+    Ctrl --> Streams["Channels\njoint / pose"]
+```
+
+- **Joints and frames**:
+  - Joint order is fixed as `[yaw, pitch]`, in **radians**. Velocity is rad/s, acceleration rad/s², jerk rad/s³, position **meters**, and durations **seconds**. `timeout_ms` is milliseconds.
+  - An empty `frame_id` uses the slot base, `base_frame` (`base_link`). An empty `end_frame` uses the slot end frame, `eef_frame` (`head_link2`).
+- **Constraint mode**: `HeadMode` is the head task under whole-body control. Under `GAZE`, the pose position is the spatial gaze point. `move_pose` requires `TRACKING`. See [HeadMode](#headmode).
+- **Controller state machine**:
+  - `move_joint` / `move_joint_path` need `MOVEJ`. A split head also accepts `OCS2`. The adapter switches through `HOLD` when needed; `motion.set_mode` is not required first.
+  - `set_mode` needs a whole-body deployment and controller state `OCS2` (the adapter enters it through `HOLD`). A split head reports `NotSupported`.
+  - `move_pose` needs a whole-body deployment, controller state `OCS2`, and mode `TRACKING`. The adapter switches to `OCS2` itself. A split head reports `NotSupported`. This call does not write a pose duration.
+- **Arrival tolerance**: `orientation_tolerance` on `move_pose` is a rotation angle in radians, `2 * acos(|dot(q, q_target)|)`. On the arm, the same field is `1 - |dot(q, q_target)|` and is not radians.
+- **Timing (joint motion only)**: `TimingMode.DEFAULT` (integer `0`) uses the slot limits and `get_default_duration()`. `DURATION` runs for `duration` (must be `> 0`). `VELOCITY` solves a time-optimal lower bound from `velocity` (must be `> 0`). `move_pose` has none of these fields.
+
+## Quick Start
+
+```python
+from fabot import Robot
+from fabot.types import JointPositions, TimingMode
+
+with Robot.connect() as robot:
+    robot.wait_ready(["head"])
+    head = robot.head
+
+    joints = head.get_joint()
+    pose = head.get_pose(frame_id=head.base_frame, end_frame=head.eef_frame)
+    if len(joints.positions) < 2:
+        raise RuntimeError("head joint sample is shorter than [yaw, pitch]")
+    print(f"base={head.base_frame}, eef={head.eef_frame}, z={pose.z:.3f} m")
+
+    target = list(joints.positions)
+    target[0] += 0.1  # yaw, rad
+    op = head.move_joint(
+        JointPositions(positions=target),
+        mode=TimingMode.DURATION,
+        duration=1.5,
+    )
+    result = op.wait(timeout=10.0)
+    if result is None or not result.success:
+        message = result.status_message if result is not None else "move_joint timed out"
+        raise RuntimeError(message)
+    print("move_joint", result.success, result.status_message)
+```
+
+## API Quick Index
+
+### State & Sensors
+
+| Entry | Kind | Default timeout | Summary |
+|-------|------|-----------------|---------|
+| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | Read the `[yaw, pitch]` sample (alias `get_joints`) |
+| [`get_pose`](#get_pose) | <ApiBadge kind="command" /> | `1000 ms` | Read the head pose `Pose3d` |
+| [`get_mode`](#get_mode) / [`set_mode`](#set_mode) | <ApiBadge kind="command" /> | `1000 ms` | Read or switch the whole-body head constraint mode |
+
+### Limits, Thresholds & Servo
+
+| Entry | Kind | Default timeout | Summary |
+|-------|------|-----------------|---------|
+| [Motion limits and default duration (8 accessors)](#motion-limits-and-default-duration) | <ApiBadge kind="command" /> | `1000 ms` | Joint velocity, acceleration, jerk, and default motion duration |
+| [`get_arrival_thresholds`](#get_arrival_thresholds) / [`set_arrival_thresholds`](#set_arrival_thresholds) | <ApiBadge kind="command" /> | `1000 ms` | Read or replace arrival tolerance and extra wait |
+| [`servo_pose`](#servo_pose) | <ApiBadge kind="command" /> | `1000 ms` | Send one pose-servo target and read the applied pose |
+
+### Motion Operations, Channels & Events
+
+These three Operations have an empty `deadline_ms` and no default deadline.
+
+| Entry | Kind | Resource | Summary |
+|-------|------|----------|---------|
+| [`move_joint`](#move_joint) | <ApiBadge kind="operation" /> | `head` | Point-to-point joint motion |
+| [`move_joint_path`](#move_joint_path) | <ApiBadge kind="operation" /> | `head` | Joint waypoint path (at least 2 waypoints) |
+| [`move_pose`](#move_pose) | <ApiBadge kind="operation" /> | `head` | Absolute end-frame pose motion (requires `TRACKING`) |
+| [`joint`](#joint) / [`pose`](#pose) | <ApiBadge kind="channel" /> | — | Joint-state and pose streams |
+| [`fault_changed`](#events) / [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | Fault-set and lifecycle changes |
+
+## Proxy Properties
+
+`HeadProxy` exposes two read-only frame names. Pass them to `get_pose()` or `Pose3d.frame_id`:
+
+| Property | Type | Value | Description |
+|----------|------|-------|-------------|
+| `base_frame` | `str` | `base_link` | Slot base frame |
+| `eef_frame` | `str` | `head_link2` | Slot end frame |
+
+## Methods & Operations
+
+> Signatures below are authoritative for names and defaults. Parameters before `*` accept positional or keyword arguments; those after `*` are keyword-only. Struct fields use `snake_case` (such as `joint_tolerance` and `frame_id`). Generated objects also accept the camelCase alias (such as `jointTolerance`). The rest of this page uses snake_case only.
+
+### State & Sensor Reads
+
+#### get_joint
+
+<ApiMetaBar kind="command" timeout="1000 ms" alias="get_joints" />
+
+Read the head joint sample. `positions` are ordered `[yaw, pitch]` in radians. `get_joints` is an alias of this method.
+
+```python
+get_joint(*, timeout_ms: int = 1000) -> JointState
+```
+
+**Returns**: [`JointState`](./types.md) (`positions` / `velocities` / `efforts` / `stamp_ns`)
+
+#### get_pose
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Read the head pose in a chosen reference frame.
+
+```python
+get_pose(*, frame_id: str = "", end_frame: str = "", timeout_ms: int = 1000) -> Pose3d
+```
+
+| Parameter | Type | Required / default | Description |
+|-----------|------|--------------------|-------------|
+| `frame_id` | `str` | `""` | Reference frame; empty means `base_frame` (`base_link`) |
+| `end_frame` | `str` | `""` | End frame; empty means `eef_frame` (`head_link2`) |
+| `timeout_ms` | `int` | `1000` | Call timeout in milliseconds |
+
+**Returns**: [`Pose3d`](./types.md)
+
+### Constraint Mode
+
+#### get_mode
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Read the current head constraint mode. The proxy unwraps the wire type `Mode` into `HeadMode`.
+
+```python
+get_mode(*, timeout_ms: int = 1000) -> HeadMode
+```
+
+**Returns**: [`HeadMode`](#headmode)
+
+#### set_mode
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Switch the head constraint mode under whole-body control and return the applied mode. Under `GAZE`, the pose position is the gaze point. Requires a whole-body deployment; a split head reports `NotSupported`.
+
+```python
+set_mode(mode: HeadMode, *, timeout_ms: int = 1000) -> HeadMode
+```
+
+| Parameter | Type | Required / default | Description |
+|-----------|------|--------------------|-------------|
+| `mode` | [`HeadMode`](#headmode) | <ApiBadge kind="required" /> | Target mode |
+| `timeout_ms` | `int` | `1000` | Call timeout in milliseconds |
+
+**Returns**: [`HeadMode`](#headmode)
+
+### Motion Limits and Default Duration
+
+These eight scalar accessors share one signature. Each `get_*` takes no positional argument. Each `set_*` takes `value: float` and returns the **applied** value (`Float64` unwrapped to `float`). The default timeout is **`1000 ms`**. None of them take the `head` resource.
+
+```python
+get_<param>(*, timeout_ms: int = 1000) -> float
+set_<param>(value: float, *, timeout_ms: int = 1000) -> float
+```
+
+| Read | Write | Unit | Description |
+|------|-------|------|-------------|
+| `get_joint_velocity_limit` | `set_joint_velocity_limit` | `rad/s` | Joint angular-velocity limit |
+| `get_joint_acceleration_limit` | `set_joint_acceleration_limit` | `rad/s²` | Joint angular-acceleration limit |
+| `get_joint_jerk_limit` | `set_joint_jerk_limit` | `rad/s³` | Joint jerk limit |
+| `get_default_duration` | `set_default_duration` | `s` | Default motion duration under `TimingMode.DEFAULT` |
+
+```python
+applied = robot.head.set_joint_velocity_limit(1.0)
+duration = robot.head.get_default_duration()
+```
+
+### Arrival Thresholds
+
+#### get_arrival_thresholds
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Read the arrival thresholds stored on this slot.
+
+```python
+get_arrival_thresholds(*, timeout_ms: int = 1000) -> ArrivalThresholds
+```
+
+**Returns**: [`ArrivalThresholds`](#arrivalthresholds)
+
+#### set_arrival_thresholds
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Replace the arrival thresholds and return the outcome plus the applied values. The change is kept in memory only and applies to later motions.
+
+```python
+set_arrival_thresholds(
+    *,
+    joint_tolerance: float = 0.02,
+    wait_timeout: float = 5.0,
+    timeout_ms: int = 1000,
+) -> ArrivalThresholdsApplied
+```
+
+| Parameter | Type | Required / default | Description |
+|-----------|------|--------------------|-------------|
+| `joint_tolerance` | `float` | `0.02` | Joint arrival tolerance in radians; must be a finite positive number |
+| `wait_timeout` | `float` | `5.0` | Extra arrival wait added on top of the motion duration, in seconds |
+| `timeout_ms` | `int` | `1000` | Call timeout in milliseconds |
+
+**Returns**: [`ArrivalThresholdsApplied`](#arrivalthresholdsapplied)
+
+### Real-time Servo
+
+A short-period command. It does not enter the `head` queue and does not create a persistent handle.
+
+:::warning Servo safety
+`servo_pose` sends a single target. To stop tracking, send a hold pose or switch mode explicitly. Do not rely on the client disconnecting. See [Concurrency & Safety](../usage/basics/concurrency-and-safety.md).
+:::
+
+#### servo_pose
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Send one pose-servo target and return the applied pose. Pass a `Pose3d` or the scalar components.
+
+```python
+servo_pose(
+    target: Pose3d | None = None,
+    *,
+    x: float = 0.0,
+    y: float = 0.0,
+    z: float = 0.0,
+    qx: float = 0.0,
+    qy: float = 0.0,
+    qz: float = 0.0,
+    qw: float = 1.0,
+    frame_id: str = "",
+    stamp_ns: int = 0,
+    timeout_ms: int = 1000,
+) -> Pose3d
+```
+
+| Parameter | Type | Required / default | Description |
+|-----------|------|--------------------|-------------|
+| `target` | `Pose3d \| None` | `None` | Full target pose; when set, it wins over the scalars below |
+| `x` / `y` / `z` | `float` | `0.0` | Target position in meters |
+| `qx` / `qy` / `qz` / `qw` | `float` | `0.0` / `0.0` / `0.0` / `1.0` | Target quaternion |
+| `frame_id` | `str` | `""` | Reference frame; empty means `base_link` |
+| `stamp_ns` | `int` | `0` | Goal time in nanoseconds; `0` means latest |
+| `timeout_ms` | `int` | `1000` | Call timeout in milliseconds |
+
+**Returns**: [`Pose3d`](./types.md)
+
+### Motion Operations
+
+All three `move_*` calls are long-running **Operations**. They return a handle immediately, take the `head` resource, and queue with policy `queue`. Each handle supports `id` / `get()` / `wait()` / `cancel()` / `events()`, and can be used as an iterator or a `with` context manager. Feedback is [`Progress`](./types.md); the terminal result is [`Outcome`](./types.md). See [Commands & Operations](../usage/basics/commands-operations.md).
+
+:::note Timing parameters for joint motion
+`move_joint` and `move_joint_path` share the keyword arguments below. `move_pose` has **no** `mode`, `duration`, `velocity`, `acceleration`, or `jerk`.
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `mode` | `TimingMode` | `TimingMode.DEFAULT` (`0`) | `DEFAULT` uses the slot default; `DURATION` uses `duration`; `VELOCITY` solves a time-optimal lower bound |
+| `duration` | `float` | `0.0` | Total duration in seconds; required and `> 0` only for `DURATION` |
+| `velocity` | `float` | `0.0` | Joint velocity constraint in rad/s; required and `> 0` for `VELOCITY` |
+| `acceleration` | `float` | `0.0` | Optional acceleration constraint under `VELOCITY` |
+| `jerk` | `float` | `0.0` | Optional jerk constraint under `VELOCITY` |
+| `wait_timeout` | `float` | `0.0` | Extra arrival wait after the trajectory, in seconds; `0` uses the slot default |
+:::
+
+#### move_joint
+
+<ApiMetaBar kind="operation" resource="head · queue" cancellable />
+
+Point-to-point joint motion. `target.positions` are `[yaw, pitch]` in radians. A `list[float]` is also accepted and wrapped as `JointPositions`.
+
+```python
+move_joint(
+    target: JointPositions,
+    *,
+    tolerance: float = 0.0,
+    duration: float = 0.0,
+    wait_timeout: float = 0.0,
+    mode: TimingMode = TimingMode.DEFAULT,
+    velocity: float = 0.0,
+    acceleration: float = 0.0,
+    jerk: float = 0.0,
+) -> MoveJointOperation
+```
+
+| Specific parameter | Type | Required / default | Description |
+|--------------------|------|--------------------|-------------|
+| `target` | [`JointPositions`](./types.md) | <ApiBadge kind="required" /> | Goal joint angles in radians, order `[yaw, pitch]` |
+| `tolerance` | `float` | `0.0` | Joint arrival tolerance in radians; `0` uses the slot default |
+
+**Returns**: `MoveJointOperation`
+
+#### move_joint_path
+
+<ApiMetaBar kind="operation" resource="head · queue" cancellable />
+
+Follow a joint waypoint sequence. Provide at least two waypoints. Motion starts from the current joints and joins the first waypoint.
+
+```python
+move_joint_path(
+    waypoints: list[JointPositions],
+    *,
+    tolerance: float = 0.0,
+    duration: float = 0.0,
+    wait_timeout: float = 0.0,
+    mode: TimingMode = TimingMode.DEFAULT,
+    velocity: float = 0.0,
+    acceleration: float = 0.0,
+    jerk: float = 0.0,
+) -> MoveJointPathOperation
+```
+
+| Specific parameter | Type | Required / default | Description |
+|--------------------|------|--------------------|-------------|
+| `waypoints` | `list[JointPositions]` | <ApiBadge kind="required" /> | Waypoints, at least two, in radians |
+| `tolerance` | `float` | `0.0` | Final arrival tolerance in radians; `0` uses the slot default |
+
+**Returns**: `MoveJointPathOperation`
+
+#### move_pose
+
+<ApiMetaBar kind="operation" resource="head · queue" cancellable />
+
+Absolute motion of the end frame. The reference frame is `target.frame_id` (empty means `base_link`). The mode must be `TRACKING`. `orientation_tolerance` is the radian angle `2 * acos(|dot|)`. `wait_timeout` is the **whole** arrival budget of this call, in seconds; `0` uses the slot [`ArrivalThresholds.wait_timeout`](#arrivalthresholds). This call does not write a pose duration.
+
+```python
+move_pose(
+    target: Pose3d,
+    *,
+    end_frame: str = "",
+    position_tolerance: float = 0.0,
+    orientation_tolerance: float = 0.0,
+    wait_timeout: float = 0.0,
+) -> MovePoseOperation
+```
+
+| Parameter | Type | Required / default | Description |
+|-----------|------|--------------------|-------------|
+| `target` | [`Pose3d`](./types.md) | <ApiBadge kind="required" /> | Absolute goal pose, including `frame_id` |
+| `end_frame` | `str` | `""` | End frame; empty means `head_link2` |
+| `position_tolerance` | `float` | `0.0` | Position tolerance in meters; `0` uses the default |
+| `orientation_tolerance` | `float` | `0.0` | Orientation tolerance in radians, `2 * acos(\|dot\|)`; `0` uses the default |
+| `wait_timeout` | `float` | `0.0` | Whole arrival budget in seconds; `0` uses the slot threshold |
+
+**Returns**: `MovePoseOperation`
+
+## Channels
+
+Opening a channel takes a lease and returns a typed channel (`frames()` to iterate, `next()` for one frame, `renew()` to extend the lease, `close()` or `with` to release). The default is `qos_profile="latest"`. See [Events & Channels](../usage/data/events-channels.md).
+
+| Method | Channel class | Frame payload | Description |
+|--------|---------------|---------------|-------------|
+| [`joint`](#joint) | `JointChannel` | [`JointState`](./types.md) | `[yaw, pitch]` joint stream |
+| [`pose`](#pose) | `PoseChannel` | [`Pose3d`](./types.md) | Head pose stream |
+
+#### joint
+
+<ApiMetaBar kind="channel" />
+
+```python
+joint(qos_profile: str = "latest") -> JointChannel
+```
+
+#### pose
+
+<ApiMetaBar kind="channel" />
+
+```python
+pose(qos_profile: str = "latest") -> PoseChannel
+```
+
+```python
+with robot.head.joint(qos_profile="latest") as ch:
+    for frame in ch.frames(poll_timeout_ms=100, timeout_ms=2000):
+        print(frame.sequence, frame.payload.positions)
+```
+
+## Events
+
+Subscribe through `robot.head.events`. This module adds no capability-specific events.
+
+:::warning Callback thread
+Event callbacks run on the SDK I/O thread. Keep them short and **do not call blocking APIs**.
+:::
+
+| Entry | Event type | Payload | Description |
+|-------|------------|---------|-------------|
+| `events.fault_changed` | `FaultChangedEvent` | `event.faults`: `Faults` | Head fault set changed |
+| `events.lifecycle_changed` | `LifecycleChangedEvent` | `event.lifecycle`: `CapabilityLifecycleSnapshot` | Lifecycle or health changed |
+| `events.subscribe(cb)` | Wildcard | Raw `Event` | Every event on this slot |
+
+## Types & Enums
+
+### HeadMode
+
+Head constraint mode under whole-body control. The values are integer constants: `DISABLE = 0`, `FORWARD = 1`, `TRACKING = 2`, `GAZE = 3`. `get_mode` / `set_mode` use this type. The wire wrapper stores the same integer in `Mode.mode`.
+
+| Value | Description |
+|-------|-------------|
+| `DISABLE` | Disable the head task under whole-body control; the head stays independent or still |
+| `FORWARD` | Lock the head facing forward |
+| `TRACKING` | Track a 6D head pose; `move_pose` requires this mode |
+| `GAZE` | Gaze tracking: the pose position is the spatial gaze point |
+
+### ArrivalThresholds
+
+Arrival thresholds for the head slot.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `joint_tolerance` | `float` | `0.02` | Joint arrival tolerance in radians; must be a finite positive number |
+| `wait_timeout` | `float` | `5.0` | Extra arrival wait added on top of the motion duration, in seconds |
+
+### ArrivalThresholdsApplied
+
+Return value of `set_arrival_thresholds()`.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `outcome` | [`Outcome`](./types.md) `\| None` | Result of this call |
+| `applied` | [`ArrivalThresholds`](#arrivalthresholds) `\| None` | Thresholds that took effect |
+
+### JointMove
+
+Request body for `move_joint`. Callers usually pass method arguments; the proxy fills this struct.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `target` | [`JointPositions`](./types.md) `\| None` | `None` | Goal joint angles, order `[yaw, pitch]` |
+| `tolerance` | `float` | `0.0` | Joint arrival tolerance in radians; `0` uses the default |
+| `duration` / `wait_timeout` / `mode` / `velocity` / `acceleration` / `jerk` | `float` / `TimingMode` | `0.0` / `DEFAULT` | See [Timing parameters for joint motion](#motion-operations) |
+
+### JointPath
+
+Request body for `move_joint_path`.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `waypoints` | `list[JointPositions]` | `[]` | Joint waypoints, at least two |
+| `tolerance` | `float` | `0.0` | Final arrival tolerance in radians |
+| `duration` / `wait_timeout` / `mode` / `velocity` / `acceleration` / `jerk` | `float` / `TimingMode` | `0.0` / `DEFAULT` | See [Timing parameters for joint motion](#motion-operations) |
+
+### PoseMove
+
+Request body for `move_pose`. It has no timing-solver fields.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `target` | [`Pose3d`](./types.md) `\| None` | `None` | Absolute goal pose |
+| `end_frame` | `str` | `""` | End frame; empty means `head_link2` |
+| `position_tolerance` | `float` | `0.0` | Position tolerance in meters; `0` uses the default |
+| `orientation_tolerance` | `float` | `0.0` | Orientation tolerance in radians, `2 * acos(\|dot\|)` |
+| `wait_timeout` | `float` | `0.0` | Whole arrival budget in seconds; `0` uses the slot threshold |
+
+<ApiDetails summary="Shared types used by this module (see Common Types)">
+
+- Motion and sensing: `JointState`, `JointPositions`, `Pose3d`
+- Timing and tasks: `TimingMode` (`DEFAULT` / `DURATION` / `VELOCITY`), `Progress`, `Outcome`
+
+Field definitions are in [Common Types & Enums](./types.md).
+
+</ApiDetails>
+
+## Status, Faults & Concurrency
+
+### Module Status
+
+This module has **no `status()` bag**. Read joints and pose with `get_joint()` / `get_pose()` or the Channels. Read slot availability with `health()` / `lifecycle()`.
+
+### Resource Locking
+
+| Resource | Policy | Acquiring members | Lock-free |
+|----------|--------|-------------------|-----------|
+| `head` | `queue` | `move_joint`, `move_joint_path`, `move_pose` | Queries, mode, limits, arrival thresholds, `servo_pose` |
+
+Motion Operations on the head queue in submission order. Each can be `cancel()`ed. Command `timeout_ms` is the per-call timeout. Operations have no default `deadline_ms`.
+
+### Common Errors & Faults
+
+- **`NotSupported`**: `set_mode` or `move_pose` on a split head.
+- **Mode or state mismatch**: `move_pose` while the mode is not `TRACKING`, or the controller is outside the state that call accepts (joint motion wants `MOVEJ`; joint motion on a split head also accepts `OCS2`). The adapter may switch through `HOLD`. It does not switch `move_pose` into `TRACKING` by itself.
+- **Invalid arguments**: `duration <= 0` under `DURATION`, `velocity <= 0` under `VELOCITY`, or fewer than two waypoints in `move_joint_path`.
+- **Fault bag**: `robot.head.faults()` returns `Faults` (`revision` + `records`). Format a record with `Catalogs.format_fault(record)`. See [Catalogs](./catalogs.md) and [Error Codes](./error-codes.md).
+
+<ApiDetails summary="Shared Proxy members (common to every capability slot)">
+
+`HeadProxy` also exposes the standard capability Proxy surface. See [Reference Overview · Common proxy surface](./index.md#common-proxy-surface):
+
+- **Health and lifecycle**: `health() -> SlotHealth`, `lifecycle() -> CapabilityLifecycleSnapshot`, `faults() -> Faults`, `self_check(...)`, `ping(...)`
+- **Identity and configuration**: `slot_id`, `handle`, `has_adapter`, `as_adapter(type)`, `get_config()`, `set_config(cfg)`, `edit_config()`
+
+</ApiDetails>
+
+## See Also
+
+- [Head example](../examples/head.md)
+- [Motion](./motion.md)
+- [Frames API](./frames.md) · [Common Types & Enums](./types.md)
+- [Commands & Operations](../usage/basics/commands-operations.md) · [Status, Faults & Lifecycle](../usage/data/status-faults.md)
+- [C++ Head reference](../../cpp/reference/head.md)

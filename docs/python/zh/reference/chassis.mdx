@@ -1,0 +1,597 @@
+---
+title: 底盘 Chassis
+status: draft
+description: "底盘能力参考：地图系位姿、速度与里程、驻停 / 锁止 / 暂停、速度伺服，以及 3 个导航 Operation。槽位 robot.chassis；导航占用资源 chassis（queue，默认时限 180 秒）。MANUAL 允许速度伺服与车体相对移动，AUTONOMOUS 允许地图导航。"
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# 底盘 Chassis
+
+<ApiHeader
+  id="chassis"
+  slots={['robot.chassis']}
+  domain="motion"
+  version="1.1.0"
+  resource="chassis (queue)"
+  importPath="from fabot.capabilities.chassis import ChassisMode, NavigationMode, ChassisStage"
+  summary="平面底盘控制：地图系位姿与速度、里程计、站点列表、手动 / 自主模式、驻停 / 锁止 / 暂停、速度伺服与刹停，以及绝对位姿、相对位移、站点三类导航 Operation 和 3 路状态通道。"
+  traits={[
+    { label: '24 Commands', kind: 'command' },
+    { label: '3 Operations', kind: 'operation' },
+    { label: '3 Channels', kind: 'channel' },
+    { label: '3 坐标系属性', kind: 'property' },
+  ]}
+/>
+
+## 核心概念与工作模型
+
+底盘调用按执行特性分成三层。读状态、改模式和速度伺服都是同步 Command，不占用 `chassis` 资源；三段导航是长时 Operation，共用一把 `chassis` 锁，策略为 `queue`，默认时限 **180 秒**（180000 ms）。
+
+```mermaid
+flowchart LR
+    Read["位姿与状态读取\nCommand · 无锁"] --> Ctrl["底盘控制器"]
+    Servo["速度伺服与刹停\nservo_twist / stop\nCommand · 无锁"] --> Ctrl
+    Nav["导航\nmove_pose / move_pose_relative / move_station\nOperation"] --> Queue["资源锁 chassis · queue"]
+    Queue --> Ctrl
+    Ctrl --> Streams["数据通道\npose / twist / stage"]
+```
+
+- **模式与导航方式**：
+  - `ChassisMode.MANUAL` 允许 `servo_twist` 与车体相对移动（`move_pose_relative`）。`servo_twist` 只在 `MANUAL` 下允许。
+  - `ChassisMode.AUTONOMOUS` 允许地图导航（`move_pose`、`move_station`）。
+  - `NavigationMode` 只选择导航规划方式（自主规划、循线、点到点），不改变 `ChassisMode`。
+- **坐标系与单位**：
+  - 绝对位姿在地图系下表达。`frame_id` 空串表示槽位缺省基准；反馈里的 `frame_id` 原样保留来源系。三个只读属性见 [代理属性](#代理属性)。
+  - 位置为米，航向 `theta` 为弧度，线速度为 m/s，角速度为 rad/s，线加速度为 m/s²，角加速度为 rad/s²。
+  - Command 的 `timeout_ms` 是单次调用超时，单位毫秒。Operation 的默认时限是上面的 180 秒，与 `wait_timeout`（秒）不是同一个参数。
+- **阶段、驻停与刹停**：
+  - `ChassisStage` 是只读运动阶段，由任务与故障投影产生，没有对应的 set 方法。
+  - `set_pause(paused=True)` 暂停在途导航，不销毁 `move_*` 句柄。`stop()` 由平台直接刹停，不依赖上一次速度目标，也不改变 Operation 句柄；在途导航要另行 `cancel()`。
+- **到位容差**：`position_tolerance` 单位米，`orientation_tolerance` 是航向容差；两者为 `0` 时沿用槽位缺省。
+
+## 快速上手
+
+```python
+from fabot import Robot
+from fabot.capabilities.chassis import ChassisMode, NavigationMode
+from fabot.types import Pose2d
+
+with Robot.connect() as robot:
+    robot.wait_ready(["chassis"])
+    chassis = robot.chassis
+
+    chassis.set_mode(ChassisMode.AUTONOMOUS)
+    pose = chassis.get_pose()
+    print(chassis.map_frame, pose.x, pose.y, pose.theta)
+
+    op = chassis.move_pose(
+        Pose2d(x=pose.x + 1.0, y=pose.y, theta=pose.theta, frame_id=chassis.map_frame),
+        mode=NavigationMode.POINT_TO_POINT,
+        position_tolerance=0.05,
+        orientation_tolerance=0.1,
+    )
+    result = op.wait(timeout=30.0)
+    if result is None or not result.success:
+        message = result.status_message if result else "move_pose timed out"
+        raise RuntimeError(message)
+    print(result.status_message)
+```
+
+## API 速查索引
+
+### 位姿与里程
+
+| 入口 | 类型 | 默认超时 | 说明 |
+|------|------|----------|------|
+| [`get_pose`](#get_pose) | <ApiBadge kind="command" /> | `3000 ms` | 读取地图系位姿 `Pose2d` |
+| [`set_pose`](#set_pose) | <ApiBadge kind="command" /> | `5000 ms` | 重设地图系位姿（重定位），返回生效值 |
+| [`get_twist`](#get_twist) | <ApiBadge kind="command" /> | `3000 ms` | 读取当前平面速度 `Twist2d` |
+| [`get_odometer`](#get_odometer) | <ApiBadge kind="command" /> | `3000 ms` | 读取累计里程 `Odometer` |
+| [`get_stage`](#get_stage) | <ApiBadge kind="command" /> | `3000 ms` | 读取只读运动阶段 `ChassisStage` |
+| [`get_station`](#get_station) | <ApiBadge kind="command" /> | `5000 ms` | 读取地图站点列表（别名 `get_stations`） |
+
+### 模式、驻停、锁止与暂停
+
+| 入口 | 类型 | 默认超时 | 说明 |
+|------|------|----------|------|
+| [`get_mode`](#get_mode) / [`set_mode`](#set_mode) | <ApiBadge kind="command" /> | `3000 ms` | 查询或切换 `ChassisMode` |
+| [`get_parking`](#get_parking) / [`set_parking`](#set_parking) | <ApiBadge kind="command" /> | `3000 ms` | 查询或设置驻停锁死 |
+| [`get_lock`](#get_lock) / [`set_lock`](#set_lock) | <ApiBadge kind="command" /> | `3000 ms` | 查询或锁止底盘自由度 |
+| [`get_pause`](#get_pause) / [`set_pause`](#set_pause) | <ApiBadge kind="command" /> | `3000 ms` | 查询、暂停或恢复在途导航 |
+
+### 速度与加速度限值
+
+| 入口 | 类型 | 默认超时 | 说明 |
+|------|------|----------|------|
+| [速度与加速度限值（8 个读写命令）](#速度与加速度限值) | <ApiBadge kind="command" /> | `3000 ms` | 线 / 角速度与线 / 角加速度上限 |
+
+### 导航与伺服
+
+| 入口 | 类型 | 默认超时 / 时限 | 资源锁 | 说明 |
+|------|------|-----------------|--------|------|
+| [`servo_twist`](#servo_twist) | <ApiBadge kind="command" /> | `2000 ms` | — | 速度伺服，仅 `MANUAL` |
+| [`stop`](#stop) | <ApiBadge kind="command" /> | `5000 ms` | — | 平台侧刹停，不取消句柄 |
+| [`move_pose`](#move_pose) | <ApiBadge kind="operation" /> | `180 s` | `chassis` | 地图系绝对位姿导航 |
+| [`move_pose_relative`](#move_pose_relative) | <ApiBadge kind="operation" /> | `180 s` | `chassis` | 车体系相对位移 |
+| [`move_station`](#move_station) | <ApiBadge kind="operation" /> | `180 s` | `chassis` | 导航到站点 |
+| [`pose`](#pose) / [`twist`](#twist) / [`stage`](#stage) | <ApiBadge kind="channel" /> | — | — | 位姿、速度、阶段流 |
+| [`fault_changed`](#事件) / [`lifecycle_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 故障集合与生命周期变化 |
+
+## 代理属性
+
+`ChassisProxy` 暴露 3 个只读坐标系名，可直接传给 `Pose2d.frame_id` 或 `set_pose` / `servo_twist` 的 `frame_id`：
+
+| 属性 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `base_frame` | `str` | `base_link` | 车体基准坐标系 |
+| `map_frame` | `str` | `map` | 地图坐标系，绝对导航的参考系 |
+| `odom_frame` | `str` | `odom` | 里程计坐标系 |
+
+## 方法与操作
+
+> 参数名与默认值以签名块为准。未标 `*` 的参数可按位置或关键字传入，`*` 之后的只能按关键字传入。字段名采用下划线写法（如 `frame_id`、`wait_timeout`），生成对象同时接受原样驼峰别名（如 `frameId`、`waitTimeout`）。
+
+### 位姿、速度与里程
+
+#### get_pose
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+读取地图系位姿。
+
+```python
+get_pose(*, timeout_ms: int = 3000) -> Pose2d
+```
+
+**返回**：[`Pose2d`](./types.md)（`x` / `y` 米，`theta` 弧度，`frame_id`，`stamp_ns`）
+
+#### set_pose
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+把地图系位姿重置为给定值（重定位），返回生效位姿。
+
+```python
+set_pose(*, x: float, y: float, theta: float = 0.0, frame_id: str = "", stamp_ns: int = 0, timeout_ms: int = 5000) -> Pose2d
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `x` / `y` | `float` | <ApiBadge kind="required" /> | 位置，米 |
+| `theta` | `float` | `0.0` | 航向，弧度 |
+| `frame_id` | `str` | `""` | 参考坐标系；空串为槽位缺省基准 |
+| `stamp_ns` | `int` | `0` | 目标时刻（纳秒）；`0` 表示最新 |
+| `timeout_ms` | `int` | `5000` | 单次调用超时（毫秒） |
+
+**返回**：[`Pose2d`](./types.md)
+
+#### get_twist
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+读取当前平面速度。
+
+```python
+get_twist(*, timeout_ms: int = 3000) -> Twist2d
+```
+
+**返回**：[`Twist2d`](./types.md)（`vx` / `vy` 米/秒，`vtheta` 弧度/秒，`frame_id`，`stamp_ns`）
+
+#### get_odometer
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+读取里程计累计位移，用于航位推算与打滑判断。`available` 为 `False` 时其余字段无意义。
+
+```python
+get_odometer(*, timeout_ms: int = 3000) -> Odometer
+```
+
+**返回**：[`Odometer`](#odometer)
+
+#### get_stage
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+读取当前运动阶段。代理层把 [`Stage`](#stage) 解包为 `ChassisStage`。没有对应的 set 方法。
+
+```python
+get_stage(*, timeout_ms: int = 3000) -> ChassisStage
+```
+
+**返回**：[`ChassisStage`](#chassisstage)
+
+#### get_station
+
+<ApiMetaBar kind="command" timeout="5000 ms" alias="get_stations" />
+
+读取地图站点列表。`get_stations` 与本方法是同一个实现。代理层把 `Stations` 解包为 `list[StationInfo]`。
+
+```python
+get_station(*, timeout_ms: int = 5000) -> list[StationInfo]
+```
+
+**返回**：[`list[StationInfo]`](#stationinfo)。`station.id` 传给 [`move_station`](#move_station)。
+
+### 模式与运动开关
+
+#### get_mode
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+读取当前底盘模式。代理层把 `Mode` 解包为 `ChassisMode`。
+
+```python
+get_mode(*, timeout_ms: int = 3000) -> ChassisMode
+```
+
+**返回**：[`ChassisMode`](#chassismode)
+
+#### set_mode
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+切换手动 / 自主模式，返回实际生效值。
+
+```python
+set_mode(mode: ChassisMode, *, timeout_ms: int = 3000) -> ChassisMode
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `mode` | `ChassisMode` | <ApiBadge kind="required" /> | [`MANUAL`](#chassismode) 或 `AUTONOMOUS` |
+| `timeout_ms` | `int` | `3000` | 单次调用超时（毫秒） |
+
+**返回**：[`ChassisMode`](#chassismode)
+
+#### get_parking
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+查询是否驻停锁死。代理层把 `Parking.parked` 解包为 `bool`。
+
+```python
+get_parking(*, timeout_ms: int = 3000) -> bool
+```
+
+#### set_parking
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+设置驻停锁死，返回生效状态。
+
+```python
+set_parking(*, parked: bool, timeout_ms: int = 3000) -> bool
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `parked` | `bool` | <ApiBadge kind="required" /> | `True` 驻停锁死 |
+| `timeout_ms` | `int` | `3000` | 单次调用超时（毫秒） |
+
+#### get_lock
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+查询底盘自由度是否被锁止。代理层把 `Lock.locked` 解包为 `bool`。
+
+```python
+get_lock(*, timeout_ms: int = 3000) -> bool
+```
+
+#### set_lock
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+锁止或解锁底盘自由度，返回生效状态。
+
+```python
+set_lock(*, locked: bool, timeout_ms: int = 3000) -> bool
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `locked` | `bool` | <ApiBadge kind="required" /> | `True` 锁止 |
+| `timeout_ms` | `int` | `3000` | 单次调用超时（毫秒） |
+
+#### get_pause
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+查询在途导航是否被暂停。代理层把 `Pause.paused` 解包为 `bool`。
+
+```python
+get_pause(*, timeout_ms: int = 3000) -> bool
+```
+
+#### set_pause
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+暂停或恢复在途导航，返回生效状态。暂停不销毁 `move_*` 句柄。
+
+```python
+set_pause(*, paused: bool, timeout_ms: int = 3000) -> bool
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `paused` | `bool` | <ApiBadge kind="required" /> | `True` 暂停在途导航 |
+| `timeout_ms` | `int` | `3000` | 单次调用超时（毫秒） |
+
+### 速度与加速度限值
+
+这一组 8 个标量读写命令共享同一套签名：`get_*` 无位置参数，`set_*` 接收 `value: float` 并返回控制器裁剪后的**实际生效值**。代理层把 `Float64` 解包为 `float`。默认超时均为 **`3000 ms`**。
+
+```python
+get_<limit>(*, timeout_ms: int = 3000) -> float
+set_<limit>(value: float, *, timeout_ms: int = 3000) -> float
+```
+
+| 读命令 | 写命令 | 单位 | 说明 |
+|--------|--------|------|------|
+| `get_linear_velocity_limit` | `set_linear_velocity_limit` | `m/s` | 线速度上限 |
+| `get_angular_velocity_limit` | `set_angular_velocity_limit` | `rad/s` | 角速度上限 |
+| `get_linear_acceleration_limit` | `set_linear_acceleration_limit` | `m/s²` | 线加速度上限 |
+| `get_angular_acceleration_limit` | `set_angular_acceleration_limit` | `rad/s²` | 角加速度上限 |
+
+```python
+applied = robot.chassis.set_linear_velocity_limit(0.6)
+limit = robot.chassis.get_angular_velocity_limit()
+```
+
+### 伺服与刹停
+
+:::warning 伺服与刹停
+`servo_twist` 只下发一次速度目标，不创建 Operation 句柄。停止跟随时应发零速度，或调用 `stop()`。`stop()` 由平台直接刹停，不依赖上一次速度目标，也不取消在途 `move_*`。不要依赖客户端断连来停车。
+:::
+
+#### servo_twist
+
+<ApiMetaBar kind="command" timeout="2000 ms" />
+
+下发一次平面速度目标，返回实际生效速度。仅 `ChassisMode.MANUAL` 允许。
+
+```python
+servo_twist(*, vx: float, vy: float, vtheta: float = 0.0, frame_id: str = "", stamp_ns: int = 0, timeout_ms: int = 2000) -> Twist2d
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `vx` / `vy` | `float` | <ApiBadge kind="required" /> | 车体系线速度，米/秒 |
+| `vtheta` | `float` | `0.0` | 角速度，弧度/秒 |
+| `frame_id` | `str` | `""` | 参考坐标系；空串为槽位缺省基准 |
+| `stamp_ns` | `int` | `0` | 目标时刻（纳秒）；`0` 表示最新 |
+| `timeout_ms` | `int` | `2000` | 单次调用超时（毫秒） |
+
+**返回**：[`Twist2d`](./types.md)
+
+#### stop
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+立即刹停底盘。不改变在途 Operation 的句柄状态。
+
+```python
+stop(*, timeout_ms: int = 5000) -> Outcome
+```
+
+**返回**：[`Outcome`](./types.md)（`success` / `status_message`）
+
+### 导航操作
+
+三个 `move_*` 都是长时 Operation：调用立即返回句柄，占用 `chassis` 并按 `queue` 排队，默认时限 180 秒。句柄提供 `id` / `get()` / `wait()` / `cancel()` / `events()`，也可用作迭代器与 `with` 上下文管理器。反馈为 `Progress`，终态结果为 `Outcome`。详见 [命令与长时操作](../usage/basics/commands-operations.md)。
+
+:::note 导航参数
+`mode`（`NavigationMode`，默认 `AUTONOMOUS`）只用于 `move_pose` 与 `move_station`。`position_tolerance`（米）与 `orientation_tolerance`（航向）只用于两个位姿导航，`0` 表示沿用槽位缺省。`wait_timeout`（秒）是本次导航的等待预算，`0` 表示沿用缺省等待策略。它不是 Command 的 `timeout_ms`，也不是 180 秒的 Operation 时限。
+:::
+
+#### move_pose
+
+<ApiMetaBar kind="operation" timeout="180 s" resource="chassis · queue" cancellable />
+
+地图系绝对位姿导航。`AUTONOMOUS` 允许这类地图导航。
+
+```python
+move_pose(target: Pose2d, *, mode: NavigationMode = NavigationMode.AUTONOMOUS, position_tolerance: float = 0.0, orientation_tolerance: float = 0.0, wait_timeout: float = 0.0) -> MovePoseOperation
+```
+
+| 特有参数 | 类型 | 必填 / 默认 | 说明 |
+|----------|------|-------------|------|
+| `target` | `Pose2d` | <ApiBadge kind="required" /> | 地图系目标位姿 |
+| `mode` | `NavigationMode` | `AUTONOMOUS` | 规划方式，见 [NavigationMode](#navigationmode) |
+
+**返回**：`MovePoseOperation`
+
+#### move_pose_relative
+
+<ApiMetaBar kind="operation" timeout="180 s" resource="chassis · queue" cancellable />
+
+车体系相对位移。`target.x` / `y` / `theta` 即 `dx` / `dy` / `dyaw`。没有 `mode` 参数。`MANUAL` 允许这类车体相对移动。
+
+```python
+move_pose_relative(target: Pose2d, *, position_tolerance: float = 0.0, orientation_tolerance: float = 0.0, wait_timeout: float = 0.0) -> MovePoseRelativeOperation
+```
+
+| 特有参数 | 类型 | 必填 / 默认 | 说明 |
+|----------|------|-------------|------|
+| `target` | `Pose2d` | <ApiBadge kind="required" /> | 相对位移；`theta` 为航向增量（弧度） |
+
+**返回**：`MovePoseRelativeOperation`
+
+#### move_station
+
+<ApiMetaBar kind="operation" timeout="180 s" resource="chassis · queue" cancellable />
+
+导航到地图站点。`station_id` 取自 [`get_station()`](#get_station)，类型为整数。
+
+```python
+move_station(station_id: int, *, mode: NavigationMode = NavigationMode.AUTONOMOUS, wait_timeout: float = 0.0) -> MoveStationOperation
+```
+
+| 特有参数 | 类型 | 必填 / 默认 | 说明 |
+|----------|------|-------------|------|
+| `station_id` | `int` | <ApiBadge kind="required" /> | 站点 id |
+| `mode` | `NavigationMode` | `AUTONOMOUS` | 规划方式 |
+
+**返回**：`MoveStationOperation`
+
+## 数据通道
+
+打开通道即建立租约并返回类型化 Channel（`frames()`、`next()`、`renew()`、`close()`，以及 `with`）。默认 `qos_profile="latest"`。通用机制见 [事件与数据通道](../usage/data/events-channels.md)。
+
+| 方法 | 通道类 | 帧 payload | 说明 |
+|------|--------|------------|------|
+| [`pose`](#pose) | `PoseChannel` | [`Pose2d`](./types.md) | 地图系位姿流 |
+| [`twist`](#twist) | `TwistChannel` | [`Twist2d`](./types.md) | 平面速度流 |
+| [`stage`](#stage) | `StageChannel` | [`Stage`](#stage) | 运动阶段流；字段 `stage` 为 `ChassisStage` |
+
+#### pose
+
+<ApiMetaBar kind="channel" />
+
+```python
+pose(qos_profile: str = "latest") -> PoseChannel
+```
+
+#### twist
+
+<ApiMetaBar kind="channel" />
+
+```python
+twist(qos_profile: str = "latest") -> TwistChannel
+```
+
+#### stage
+
+<ApiMetaBar kind="channel" />
+
+```python
+stage(qos_profile: str = "latest") -> StageChannel
+```
+
+```python
+with robot.chassis.pose(qos_profile="latest") as ch:
+    for frame in ch.frames(poll_timeout_ms=100, timeout_ms=2000):
+        print(frame.sequence, frame.payload.x, frame.payload.theta)
+```
+
+## 事件
+
+通过 `robot.chassis.events` 订阅。本模块没有额外专属事件。
+
+:::warning 回调线程约束
+事件回调在 SDK I/O 线程执行，必须保持轻量，禁止调用任何阻塞 API。
+:::
+
+| 入口 | 事件类型 | payload | 说明 |
+|------|----------|---------|------|
+| `events.fault_changed` | `FaultChangedEvent` | `event.faults`：`Faults` | 底盘故障集合变化 |
+| `events.lifecycle_changed` | `LifecycleChangedEvent` | `event.lifecycle`：`CapabilityLifecycleSnapshot` | 生命周期或健康度变化 |
+| `events.subscribe(cb)` | 通配订阅 | 原始 `Event` | 订阅该槽位全部事件 |
+
+## 数据类型与枚举
+
+枚举在 SDK 里是整型常量，可与整数比较。下划线字段同时接受驼峰别名。
+
+### ChassisMode
+
+| 取值 | 值 | 说明 |
+|------|----|------|
+| `MANUAL` | `0` | 手动：允许 `servo_twist` 与车体相对移动 |
+| `AUTONOMOUS` | `1` | 自主：允许地图导航 |
+
+### NavigationMode
+
+只影响 `move_pose` / `move_station` 的规划方式。
+
+| 取值 | 值 | 说明 |
+|------|----|------|
+| `AUTONOMOUS` | `0` | 自主规划（两个导航方法的默认值） |
+| `LINE_FOLLOW` | `1` | 循线 |
+| `POINT_TO_POINT` | `2` | 点到点 |
+
+### ChassisStage
+
+只读。`get_stage()` 直接返回该枚举；通道帧里它位于 [`Stage.stage`](#stage)。
+
+| 取值 | 值 | 说明 |
+|------|----|------|
+| `IDLE` | `0` | 空闲 |
+| `MOVING` | `1` | 运动中 |
+| `PAUSED` | `2` | 已暂停 |
+| `FAULTED` | `3` | 故障 |
+
+### Odometer
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `x` | `float` | `0.0` | 累计前进距离，米 |
+| `y` | `float` | `0.0` | 累计横向距离，米 |
+| `w` | `float` | `0.0` | 累计转向角，弧度 |
+| `available` | `bool` | `False` | 里程计是否可用；为 `False` 时其余字段无意义 |
+
+### StationInfo
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `id` | `int` | `0` | 站点 id，传给 `move_station` |
+| `name` | `str \| None` | `None` | 站点名称；未提供时为 `None` |
+| `pose` | `Pose2d \| None` | `None` | 站点位姿；缺省表示后端未提供 |
+
+### Stage
+
+`stage()` 通道的帧 payload。`get_stage()` 已解包，不返回这个包装体。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `stage` | `ChassisStage` | `IDLE` | 运动阶段 |
+
+<ApiDetails summary="本模块引用的公共类型（详见「通用类型与枚举」）">
+
+- 几何与速度：`Pose2d`、`Twist2d`
+- 任务结果：`Outcome`、`Progress`
+
+字段完整定义见 [通用类型与枚举](./types.md)。
+
+</ApiDetails>
+
+## 状态、故障与资源并发
+
+### 状态说明
+
+本模块**没有 `status()` 状态袋**。位姿、速度、里程和阶段用上面的 Command 或数据通道读取；槽位可用性用 `health()` / `lifecycle()`。
+
+### 资源锁与并发
+
+| 资源 | 策略 | 占用成员 | 不占资源 |
+|------|------|----------|----------|
+| `chassis` | `queue` | `move_pose`、`move_pose_relative`、`move_station` | 全部 Command 与 3 路 Channel |
+
+只有资源列表非空的成员才占锁。三条导航按提交顺序排队，均可 `cancel()`。Command 的资源列表为空，因此读状态、改模式、伺服和 `stop()` 不占用 `chassis`。
+
+### 常见错误与故障处理
+
+- **模式不匹配**：`servo_twist` 只在 `MANUAL` 下允许；地图导航对应 `AUTONOMOUS`，车体相对移动对应 `MANUAL`。
+- **刹停与取消**：`stop()` 不会结束 Operation 句柄。需要结束导航时调用 `op.cancel()`。`set_pause` 只暂停，不销毁句柄。
+- **里程不可用**：`Odometer.available` 为 `False` 时不要用 `x` / `y` / `w` 做闭环。
+- **故障袋**：`robot.chassis.faults()` 返回 `Faults`（`revision` + `records`）。可读文本用 `Catalogs.format_fault(record)`，见 [文本目录 Catalogs](./catalogs.md) 与 [诊断码参考](./error-codes.md)。
+
+<ApiDetails summary="公共 Proxy 成员（所有能力槽位通用）">
+
+`ChassisProxy` 同时暴露标准能力 Proxy 骨架，详见 [参考总览 · 统一的 Proxy 骨架](./index.md#统一的-proxy-骨架)：
+
+- **健康与生命周期**：`health() -> SlotHealth`、`lifecycle() -> CapabilityLifecycleSnapshot`、`faults() -> Faults`、`self_check(...)`、`ping(...)`
+- **标识与配置**：`slot_id`、`handle`、`has_adapter`、`as_adapter(type)`、`get_config()`、`set_config(cfg)`、`edit_config()`
+
+</ApiDetails>
+
+## 相关
+
+- [底盘使用示例](../examples/chassis.md)
+- [运动 Motion](./motion.md)
+- [坐标系 API](./frames.md) · [通用类型与枚举](./types.md)
+- [C++ 底盘参考](../../cpp/reference/chassis.md)

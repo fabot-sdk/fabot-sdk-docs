@@ -1,0 +1,504 @@
+---
+title: 升降柱 Lift
+status: draft
+description: 升降柱能力参考：高度与使能、速度/加速度/jerk/缺省时长、绝对与相对高度运动、回零与设零点。槽位 robot.lift；高度单位为米。三个运动 Operation 占用资源 lift（queue），默认服务端时限 60 秒；Command 使用各自的 timeout_ms，不进入该队列。
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# 升降柱 Lift
+
+<ApiHeader
+  id="lift"
+  slots={['robot.lift']}
+  domain="motion"
+  version="1.0.0"
+  resource="lift (queue)"
+  importPath="from fabot.capabilities.lift import HeightMove, HomeMove, LiftEvent, LiftState, Status"
+  summary="控制升降柱高度：读取高度与使能，设置速度、加速度、jerk 与缺省时长，下发绝对/相对高度运动与回零，并把当前位置标为零点。"
+  traits={[
+    { label: '14 Commands', kind: 'command' },
+    { label: '3 Operations', kind: 'operation' },
+    { label: '1 Channel', kind: 'channel' },
+    { label: '支持 status()', kind: 'property' },
+  ]}
+/>
+
+## 核心概念与工作模型
+
+升降柱只有一根竖直轴。读命令与短写命令直接到达控制器；三段高度运动进入同一把 `lift` 锁，按提交顺序排队。
+
+```mermaid
+flowchart LR
+    Read["读状态与限值\nCommand · 无锁"] --> Ctrl["升降柱控制器"]
+    Servo["servo_height / stop / set_height_zero\nCommand · 无锁"] --> Ctrl
+    Motion["move_height / move_height_relative / move_home\nOperation"] --> Queue["资源锁 lift（queue）"]
+    Queue --> Ctrl
+    Ctrl --> Stream["height 通道\nLiftState"]
+    Ctrl --> Ev["lift_state_changed"]
+```
+
+- **单位**：高度 **米（m）**，速度 **m/s**，加速度 **m/s²**，jerk **m/s³**，运动时长与 `wait_timeout` 为 **秒（s）**。Command 的 `timeout_ms` 是毫秒，与 Operation 的服务端时限不是同一个数。
+- **两套超时**：Command 的 `timeout_ms` 只限制这一次 RPC。三个运动 Operation 调用后立即返回句柄，服务端默认时限 `default_timeout_ms` 为 **60000 ms**；到点由服务端把任务收成终态。客户端还要等多久，由句柄上的 `wait()` / `get()` 另计。
+- **使能**：位置命令和 [`move_home`](#move_home) 会让底层自行完成故障恢复并进入使能。平时不必先调用 [`set_enable(True)`](#set_enable)。`set_enable(False)` 只卸力矩，本身不产生位移。读到 `not_enabled` 时先查通信和急停。
+- **回零**：[`move_home`](#move_home) 成功后 [`LiftState.homed`](#liftstate) 为真。绝对高度在 `require_homed` 为真时要求该标志。标志写入机器人上的 `home.yaml`，整机断电后仍在，只在编码器故障 `0x7321`–`0x7328` 之后消失。模板行程为 `0`–`0.30` m。
+- **时序模式**（[`TimingMode`](./types.md)）：
+  - `TimingMode.DEFAULT`（整数值 `0`）：沿用槽位限值与 [`get_default_duration()`](#运动限值与默认时长)。
+  - `TimingMode.DURATION`：按 `duration`（须 `> 0`）走完总时长。
+  - `TimingMode.VELOCITY`：按 `velocity`（须 `> 0`）以及可选的 `acceleration` / `jerk` 求时间最优下界。
+- **`0` 是缺省哨兵**：`tolerance`、`wait_timeout`、`velocity`、`acceleration`、`jerk`、`duration` 的默认值都是 `0.0`。`tolerance == 0` 与 `wait_timeout == 0` 表示沿用槽位缺省（模板里的等待预算是 15 秒），不是“容差为零”或“立刻超时”。只在对应的 `TimingMode` 下，`duration` / `velocity` 才必须大于 0。
+- **伺服不会自己结束**：[`servo_height()`](#servo_height) 只下发一次目标，不建立会话。停止跟随必须再调用 [`stop()`](#stop)。
+
+字段以下划线命名（如 `fault_code`、`stamp_ns`、`wait_timeout`），同时接受驼峰别名（`faultCode`、`stampNs`、`waitTimeout`）。
+
+## 快速上手
+
+```python
+from fabot import Robot
+
+with Robot.connect() as robot:
+    robot.wait_ready(["lift"])
+
+    state = robot.lift.get_height()
+    if not state.homed:
+        home = robot.lift.move_home(wait_timeout=30.0)
+        home_result = home.wait(timeout=35.0)
+        if home_result is None or not home_result.success:
+            message = home_result.status_message if home_result else "回零失败"
+            raise RuntimeError(message)
+
+    op = robot.lift.move_height(0.20, tolerance=0.005, wait_timeout=20.0)
+    result = op.wait(timeout=25.0)
+    if result is None or not result.success:
+        message = result.status_message if result else "高度运动失败"
+        raise RuntimeError(message)
+
+    done = robot.lift.get_height()
+    print(done.height, done.homed, robot.lift.status().moving)
+```
+
+`wait(timeout=...)` 只限制客户端等待。要加长运动本身，改命令上的 `wait_timeout`，不要只把 `wait` 的超时加大。
+
+## API 速查索引
+
+### 状态、使能与限值
+
+| 入口 | 类型 | 默认超时 | 说明 |
+|------|------|----------|------|
+| [`get_height`](#get_height) | <ApiBadge kind="command" /> | `1000 ms` | 读取 [`LiftState`](#liftstate)（含故障码与采样时间） |
+| [`get_enable`](#get_enable) / [`set_enable`](#set_enable) | <ApiBadge kind="command" /> | `1000 / 3000 ms` | 查询或切换使能；返回解包后的 `bool` |
+| [运动限值与默认时长（8 个读写命令）](#运动限值与默认时长) | <ApiBadge kind="command" /> | `1000 ms` | 速度、加速度、jerk 上限与 `TimingMode.DEFAULT` 的缺省时长 |
+
+### 伺服、停止与高度运动
+
+| 入口 | 类型 | 默认超时 / 时限 | 资源锁 | 说明 |
+|------|------|-----------------|--------|------|
+| [`servo_height`](#servo_height) | <ApiBadge kind="command" /> | `timeout_ms=1000` | — | 下发一次高度目标，返回生效值 |
+| [`stop`](#stop) | <ApiBadge kind="command" /> | `timeout_ms=2000` | — | 停止当前运动，返回 [`Outcome`](./types.md) |
+| [`set_height_zero`](#set_height_zero) | <ApiBadge kind="command" /> | `timeout_ms=2000` | — | 把当前位置标为零点 |
+| [`move_height`](#move_height) | <ApiBadge kind="operation" /> | `default_timeout_ms=60000` | `lift` | 绝对高度 |
+| [`move_height_relative`](#move_height_relative) | <ApiBadge kind="operation" /> | `default_timeout_ms=60000` | `lift` | 相对当前高度，向上为正 |
+| [`move_home`](#move_home) | <ApiBadge kind="operation" /> | `default_timeout_ms=60000` | `lift` | 回零 |
+
+### 通道与事件
+
+| 入口 | 类型 | 说明 |
+|------|------|------|
+| [`height`](#height) | <ApiBadge kind="channel" /> | 高度流，帧 payload 为 [`LiftState`](#liftstate) |
+| [`lift_state_changed`](#事件) | <ApiBadge kind="event" /> | 状态事件，字段 `lift_state` 为 [`LiftEvent`](#liftevent) |
+| [`fault_changed`](#事件) / [`lifecycle_changed`](#事件) | <ApiBadge kind="event" /> | 故障集合与生命周期变化 |
+
+Command 每次调用都可以用关键字参数 `timeout_ms` 覆盖默认超时。Operation 没有 `timeout_ms` 参数。通用模型见 [命令与长时操作](../usage/basics/commands-operations.md)。
+
+## 方法与操作
+
+> 参数名与默认值以签名块为准。`*` 之后的参数只能按关键字传入。`Float64` 在代理层解包为 `float`，写命令返回的是控制器裁剪后的生效值。
+
+### 状态与使能
+
+#### get_height
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+读取当前高度采样。不占用 `lift` 锁。比 [`status()`](#status) 多 `fault_code` 与 `stamp_ns`。
+
+```python
+get_height(*, timeout_ms: int = 1000) -> LiftState
+```
+
+**返回**：[`LiftState`](#liftstate)
+
+#### get_enable
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+读取使能位。响应体 `Enable` 在代理层解包为 `bool`。
+
+```python
+get_enable(*, timeout_ms: int = 1000) -> bool
+```
+
+#### set_enable
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+设置使能。`True` 用于手动补一次使能，`False` 卸力矩。调用本身不产生运动，返回写入后的实际使能位。
+
+```python
+set_enable(enabled: bool, *, timeout_ms: int = 3000) -> bool
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `enabled` | `bool` | <ApiBadge kind="required" /> | 目标使能 |
+| `timeout_ms` | `int` | `3000` | 单次 RPC 超时（毫秒） |
+
+:::note 一般不用手动使能
+下发位置命令或 `move_home` 时，底层会自行完成故障恢复并进入使能。业务代码里通常看不到 `set_enable(True)`。
+:::
+
+### 运动限值与默认时长
+
+这一组 8 个标量读写命令共用同一套签名。默认超时都是 **`1000 ms`**，不占用 `lift` 锁。上限写入后一直保留，直到下一次修改，并作用于之后的运动。
+
+```python
+get_<param>(*, timeout_ms: int = 1000) -> float
+set_<param>(value: float, *, timeout_ms: int = 1000) -> float
+```
+
+| 读命令 | 写命令 | 单位 | 说明 |
+|--------|--------|------|------|
+| `get_velocity_limit` | `set_velocity_limit` | `m/s` | 速度上限 |
+| `get_acceleration_limit` | `set_acceleration_limit` | `m/s²` | 加速度上限 |
+| `get_jerk_limit` | `set_jerk_limit` | `m/s³` | 加加速度上限 |
+| `get_default_duration` | `set_default_duration` | `s` | `TimingMode.DEFAULT` 使用的缺省运动时长 |
+
+```python
+applied = robot.lift.set_velocity_limit(0.05)
+seconds = robot.lift.get_default_duration()
+```
+
+### 伺服、停止与零点
+
+#### servo_height
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+下发一次高度目标，返回生效高度。不占用 `lift` 锁，也不会在超时后自动撤销。
+
+```python
+servo_height(value: float, *, timeout_ms: int = 1000) -> float
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `value` | `float` | <ApiBadge kind="required" /> | 目标高度（米） |
+| `timeout_ms` | `int` | `1000` | 单次 RPC 超时（毫秒） |
+
+:::warning 伺服目标不会自己失效
+停止跟随必须显式调用 [`stop()`](#stop)。不要依赖断开连接来让升降柱停下，见 [伺服与安全](../usage/basics/concurrency-and-safety.md)。
+:::
+
+#### stop
+
+<ApiMetaBar kind="command" timeout="2000 ms" />
+
+停止当前运动。不进入 `lift` 队列，因此可以在运动 Operation 占用锁时调用。
+
+```python
+stop(*, timeout_ms: int = 2000) -> Outcome
+```
+
+**返回**：[`Outcome`](./types.md)
+
+#### set_height_zero
+
+<ApiMetaBar kind="command" timeout="2000 ms" />
+
+把当前位置标为零点。这是标定，既有高度读数会整体平移。不占用 `lift` 锁。
+
+```python
+set_height_zero(*, timeout_ms: int = 2000) -> Outcome
+```
+
+**返回**：[`Outcome`](./types.md)
+
+### 高度运动操作
+
+三个方法都立即返回 Operation 句柄，占用资源 `lift`，策略 `queue`，可取消，服务端默认时限 **60 秒**。句柄提供 `id` / `get()` / `wait()` / `cancel()` / `events()`，也可当迭代器和 `with` 上下文管理器。反馈为 [`Progress`](./types.md)，终态结果为 [`Outcome`](./types.md)。
+
+:::note 三个运动 Operation 共用的时序参数
+| 参数 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `mode` | `TimingMode` | `TimingMode.DEFAULT` | `DEFAULT` 沿用槽位缺省；`DURATION` 使用 `duration`；`VELOCITY` 按速度约束求解 |
+| `duration` | `float` | `0.0` | 总时长（秒）。仅 `mode=DURATION` 时生效，且须 `> 0` |
+| `velocity` | `float` | `0.0` | 速度约束（m/s）。`mode=VELOCITY` 时须 `> 0` |
+| `acceleration` | `float` | `0.0` | 加速度约束（m/s²），`mode=VELOCITY` 时可选 |
+| `jerk` | `float` | `0.0` | jerk 约束（m/s³），`mode=VELOCITY` 时可选 |
+| `wait_timeout` | `float` | `0.0` | 本次运动的等待预算（秒）。`0` 沿用槽位缺省（模板 15 秒） |
+| `tolerance` | `float` | `0.0` | 到位容差（米）。`0` 沿用控制器缺省 |
+:::
+
+#### move_height
+
+<ApiMetaBar kind="operation" resource="lift · queue" cancellable />
+
+运动到绝对高度。`require_homed` 为真时，目标在未回零的情况下不会被执行。
+
+```python
+move_height(
+    target: float,
+    *,
+    tolerance: float = 0.0,
+    wait_timeout: float = 0.0,
+    mode: TimingMode = TimingMode.DEFAULT,
+    velocity: float = 0.0,
+    acceleration: float = 0.0,
+    jerk: float = 0.0,
+    duration: float = 0.0,
+) -> MoveHeightOperation
+```
+
+| 特有参数 | 类型 | 必填 / 默认 | 说明 |
+|----------|------|-------------|------|
+| `target` | `float` | <ApiBadge kind="required" /> | 目标高度（米） |
+
+**返回**：`MoveHeightOperation`。请求体字段见 [`HeightMove`](#heightmove)。
+
+#### move_height_relative
+
+<ApiMetaBar kind="operation" resource="lift · queue" cancellable />
+
+相对当前高度移动。`target` 向上为正、向下为负。其余参数与 [`move_height`](#move_height) 相同。
+
+```python
+move_height_relative(
+    target: float,
+    *,
+    tolerance: float = 0.0,
+    wait_timeout: float = 0.0,
+    mode: TimingMode = TimingMode.DEFAULT,
+    velocity: float = 0.0,
+    acceleration: float = 0.0,
+    jerk: float = 0.0,
+    duration: float = 0.0,
+) -> MoveHeightRelativeOperation
+```
+
+**返回**：`MoveHeightRelativeOperation`。请求体同样是 [`HeightMove`](#heightmove)。
+
+#### move_home
+
+<ApiMetaBar kind="operation" resource="lift · queue" cancellable />
+
+执行回零。成功后 `LiftState.homed` 为真。没有 `target` 参数。
+
+```python
+move_home(
+    *,
+    tolerance: float = 0.0,
+    wait_timeout: float = 0.0,
+    mode: TimingMode = TimingMode.DEFAULT,
+    velocity: float = 0.0,
+    acceleration: float = 0.0,
+    jerk: float = 0.0,
+    duration: float = 0.0,
+) -> MoveHomeOperation
+```
+
+**返回**：`MoveHomeOperation`。请求体字段见 [`HomeMove`](#homemove)。
+
+## 数据通道
+
+打开通道即建立租约，返回 `HeightChannel`。默认 `qos_profile="latest"`，也可传 `"realtime"` 或 `"reliable"`。用 `frames()` 迭代、`next()` 取一帧、`renew()` 续租、`close()` 或 `with` 释放。通用机制见 [事件与数据通道](../usage/data/events-channels.md)。
+
+| 方法 | 通道类 | 帧 payload | 说明 |
+|------|--------|------------|------|
+| [`height`](#height) | `HeightChannel` | [`LiftState`](#liftstate) | 高度、速度、使能、回零、运动中、故障码与采样时间 |
+
+#### height
+
+<ApiMetaBar kind="channel" />
+
+```python
+height(qos_profile: str = "latest") -> HeightChannel
+```
+
+```python
+with robot.lift.height(qos_profile="latest") as ch:
+    for frame in ch.frames(poll_timeout_ms=100, timeout_ms=2000):
+        print(frame.sequence, frame.payload.height, frame.payload.moving)
+```
+
+## 事件
+
+经 `robot.lift.events` 订阅。先是本模块的 `lift_state_changed`，然后是所有槽位都有的 `fault_changed` 与 `lifecycle_changed`。
+
+:::warning 回调线程约束
+事件回调在 SDK I/O 线程执行，必须保持轻量，禁止调用任何阻塞 API（包括 `robot.lift.get_height()` 这类同步命令）。
+:::
+
+| 入口 | 事件类型 | payload | 说明 |
+|------|----------|---------|------|
+| `robot.lift.events.lift_state_changed` | `LiftStateChangedEvent` | `event.lift_state`：[`LiftEvent`](#liftevent) | 高度、使能或回零状态变化 |
+| `robot.lift.events.fault_changed` | `FaultChangedEvent` | `event.faults`：`Faults` | 故障集合变化 |
+| `robot.lift.events.lifecycle_changed` | `LifecycleChangedEvent` | `event.lifecycle`：`CapabilityLifecycleSnapshot` | 生命周期或健康度变化 |
+| `robot.lift.events.subscribe(cb)` | 通配订阅 | 原始 `Event` | 订阅该槽位全部事件 |
+
+```python
+def on_lift(event):
+    print(event.header.timestamp_us, event.lift_state.kind, event.lift_state.height)
+
+token = robot.lift.events.lift_state_changed.subscribe(on_lift)
+token.close()
+```
+
+## 数据类型与枚举
+
+本模块自己的结构在这里定义一次。`Outcome`、`Progress`、`TimingMode`、`Float64` 见 [通用类型与枚举](./types.md)。
+
+### LiftState
+
+`get_height()` 与 `height` 通道的采样。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `height` | `float` | `0.0` | 高度（米） |
+| `velocity` | `float` | `0.0` | 速度（m/s） |
+| `enabled` | `bool` | `False` | 是否已使能 |
+| `homed` | `bool` | `False` | 是否已回零 |
+| `moving` | `bool` | `False` | 是否正在运动 |
+| `fault_code` | `int` | `0` | 驱动器原始故障码；`0` 表示无故障 |
+| `stamp_ns` | `int` | `0` | 采样时刻（纳秒） |
+
+### LiftEvent
+
+`lift_state_changed` 的 payload。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `slot` | `str` | `""` | 槽位名 |
+| `kind` | `str \| None` | `None` | 事件类别 |
+| `height` | `float` | `0.0` | 事件时刻的高度（米） |
+| `enabled` | `bool` | `False` | 使能 |
+| `homed` | `bool` | `False` | 回零 |
+| `message` | `str \| None` | `None` | 附加说明 |
+
+### HeightMove
+
+`move_height` 与 `move_height_relative` 的请求体。Python 调用时由关键字参数填入，一般不必手写该对象。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `target` | `float` | `0.0` | 绝对高度，或相对增量（米） |
+| `tolerance` | `float` | `0.0` | 到位容差（米）；`0` 沿用缺省 |
+| `wait_timeout` | `float` | `0.0` | 等待预算（秒）；`0` 沿用缺省 |
+| `mode` | `TimingMode` | `DEFAULT` (`0`) | 时序模式 |
+| `velocity` | `float` | `0.0` | 速度约束（m/s） |
+| `acceleration` | `float` | `0.0` | 加速度约束（m/s²） |
+| `jerk` | `float` | `0.0` | jerk 约束（m/s³） |
+| `duration` | `float` | `0.0` | 总时长（秒） |
+
+### HomeMove
+
+`move_home` 的请求体。字段与 [`HeightMove`](#heightmove) 相同，但没有 `target`。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `tolerance` / `wait_timeout` / `mode` / `velocity` / `acceleration` / `jerk` / `duration` | 同 [`HeightMove`](#heightmove) | 同左 | 回零没有目标高度 |
+
+### Status
+
+`robot.lift.status()` 返回的轻量状态袋，并聚合进 `robot.status().lift`。没有 `fault_code` 和 `stamp_ns`。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `height` | `float` | `0.0` | 高度（米） |
+| `velocity` | `float` | `0.0` | 速度（m/s） |
+| `enabled` | `bool` | `False` | 使能 |
+| `homed` | `bool` | `False` | 回零 |
+| `moving` | `bool` | `False` | 运动中 |
+
+## 状态、故障与资源并发
+
+### 状态说明
+
+`status()` 读的是上面的轻量状态袋。要故障码和采样时间，用 [`get_height()`](#get_height) 或 [`height`](#height) 通道。槽位未绑定 adapter 时 `status()` 仍可调用，字段保持默认值；运动命令会发到平台之后失败。
+
+`LiftState.fault_code` 是驱动器原始码，`faults()` 是平台归一化后的故障集合。两者不一致时以故障袋为准。
+
+### 资源锁与并发
+
+| 资源 | 策略 | 占用成员 | 不占资源 |
+|------|------|----------|----------|
+| `lift` | `queue` | `move_height`、`move_height_relative`、`move_home` | 全部 Command，含 `servo_height`、`stop`、`set_height_zero` 与全部读写 |
+
+同一时间只有一个高度 Operation 在执行，后到的 Operation 排队。`stop()` 不进这把锁，可以用来打断当前运动。
+
+### 常见故障码
+
+`lift` 的故障码在 domain `0x03`、module `0x06` 下，整码是 `0x0306xxxx`，`xxxx` 是原因码：
+
+| 原因码 | key | 严重度 | 含义 |
+|--------|-----|--------|------|
+| `0x0001` | `communication_loss` | FAULT | 通信丢失 |
+| `0x0002` | `driver_fault` | FAULT | 驱动器故障 |
+| `0x0003` | `over_current` | FAULT | 过流 |
+| `0x0004` | `over_voltage` | FAULT | 过压 |
+| `0x0005` | `under_voltage` | FAULT | 欠压 |
+| `0x0006` | `over_temperature` | FAULT | 过温 |
+| `0x0007` | `encoder_fault` | FAULT | 编码器故障 |
+| `0x0008` | `overload_stall` | FAULT | 过载或堵转 |
+| `0x0009` | `over_speed` | FAULT | 超速 |
+| `0x000A` | `following_error` | FAULT | 跟随误差 |
+| `0x000B` | `limit_triggered` | WARN | 限位触发 |
+| `0x000C` | `sto_triggered` | FAULT | STO 触发 |
+| `0x000D` | `not_homed` | WARN | 未回零 |
+| `0x000E` | `homing_failed` | FAULT | 回零失败 |
+| `0x000F` | `stroke_out_of_range` | WARN | 超出行程 |
+| `0x0010` | `duty_cycle_cooldown` | WARN | 工作制冷却 |
+| `0x0011` | `not_enabled` | WARN | 未使能 |
+| `0x0012` | `command_rejected` | WARN | 命令被拒绝 |
+| `0x0013` | `move_timeout` | WARN | 运动超时 |
+| `0x0014` | `estop_asserted` | FAULT | 急停生效 |
+
+`not_homed` / `not_enabled` / `command_rejected` / `move_timeout` / `stroke_out_of_range` 都是 WARN：命令没有执行，修正前置条件后重发即可。FAULT 级要先处理硬件或驱动器状态。展示文本用 `Catalogs.format_fault(record)`，见 [文本目录 Catalogs](./catalogs.md) 与 [诊断码参考](./error-codes.md)。
+
+### 雷赛适配器
+
+`robot.lift.as_adapter(LiftLeadshine)` 在当前槽位绑定的是雷赛升降柱时，返回强类型视图。换用其他适配器时这些方法不存在；可移植代码只用上面的 `LiftProxy`。
+
+| 方法 | 默认超时 | 说明 |
+|------|----------|------|
+| `clear_fault(timeout_ms=2000)` | `2000 ms` | 清驱动器故障，返回 `Outcome` |
+| `get_drive_state(timeout_ms=3000)` | `3000 ms` | 读驱动器原始状态 |
+| `get_diagnostics(timeout_ms=10000)` | `10000 ms` | 读诊断信息 |
+| `probe_raw_inputs(timeout_ms=6000)` | `6000 ms` | 读原始输入，用于查接线 |
+
+```python
+from fabot.adapters import LiftLeadshine
+
+lift = robot.lift.as_adapter(LiftLeadshine)
+cleared = lift.clear_fault()
+if not cleared.success:
+    raise RuntimeError(cleared.status_message)
+```
+
+<ApiDetails summary="公共 Proxy 成员（所有能力槽位通用）">
+
+`robot.lift` 同时具备标准能力 Proxy 的公共成员，详见 [参考总览 · 统一的 Proxy 骨架](./index.md#统一的-proxy-骨架)：
+
+- **健康与生命周期**：`health() -> SlotHealth`、`lifecycle() -> CapabilityLifecycleSnapshot`、`faults() -> Faults`、`self_check(...)`、`ping(...)`
+- **标识与配置**：`slot_id`、`handle`、`has_adapter`、`as_adapter(type)`、`get_config()`、`set_config(cfg)`、`edit_config()`
+
+</ApiDetails>
+
+## 相关
+
+- [升降柱使用示例](../examples/lift.md)
+- [命令与长时操作](../usage/basics/commands-operations.md)
+- [事件与数据通道](../usage/data/events-channels.md)
+- [状态、故障与生命周期](../usage/data/status-faults.md)
+- [C++ 升降柱参考](../../cpp/reference/lift.md)

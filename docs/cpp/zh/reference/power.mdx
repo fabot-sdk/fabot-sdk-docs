@@ -1,0 +1,151 @@
+---
+title: 电源 Power
+status: draft
+description: C++ 电源能力参考：两路电源只有状态袋，经 robot.status() 的 power_1 / power_2 读取电量、电压、电流、温度与充电状态。没有 Command、Operation 与数据通道。C++ 代理没有 id()。
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# 电源 Power
+
+<ApiHeader
+  id="power"
+  slots={['robot.power_1()', 'robot.power_2()']}
+  domain="power"
+  version="1.1.0"
+  resource="无"
+  importPath="#include <fabot/capabilities/power/power_status.hpp>"
+  summary="两路电源只发布只读状态。电量、电压、电流、温度与充电状态从 robot.status() 的 power_1 与 power_2 读取。没有命令，也没有数据通道。"
+  traits={[
+    { label: '无 Command', kind: 'neutral' },
+    { label: '无 Operation', kind: 'neutral' },
+    { label: '无 Channel', kind: 'neutral' },
+    { label: '支持状态袋', kind: 'property' },
+  ]}
+/>
+
+## 核心概念与工作模型
+
+电源只发布只读状态袋，不接受控制命令。两路电源各自一份状态，互不影响：
+
+```mermaid
+flowchart LR
+    Pack["电池测量"] --> Bag["Status 状态袋"]
+    Bag --> P1["robot.status 的 power_1"]
+    Bag --> P2["robot.status 的 power_2"]
+```
+
+- **两路独立槽位**：`robot.power_1()` 与 `robot.power_2()` 是同一套代理。Python 用只读属性 `id` 区分编号（`"1"` / `"2"`）。C++ 代理没有 `id()`，用这两个访问器区分两路。
+- **读取入口是整机状态**：`robot.status()` 返回 `RobotStatus`，其中 `power_1` 与 `power_2` 的类型都是 [`Status`](#status)。单电源机型上，`power_2` 保持默认值，应视为空壳。
+- **单位是接口约定**：`energy` 是电量百分比，`current` 是安培，`voltage` 是伏特，`temperature` 是摄氏度。展示前不要换算。
+- **越界原样上报**：`energy` 的语义范围是 `0`–`100`。超出该范围按原样返回，不做截断。
+- **全默认值表示不可用**：电池不在位时，各字段停在默认值。不要把零值当成真实测量。
+- **没有资源锁**。本模块没有 Command 与 Operation。
+
+## 快速上手
+
+```cpp
+#include <iostream>
+#include <fabot/robot.hpp>
+
+int main() {
+    auto conn = fabot::Robot::connect("127.0.0.1", 7557).get();
+    if (!conn) return 1;
+    auto robot = std::move(conn.value());
+    robot.wait_ready({"power_1"});
+
+    const auto state = robot.status();
+    const auto& p1 = state.power_1;
+    if (p1.energy == 0 && p1.voltage == 0.0 && p1.current == 0.0
+        && p1.temperature == 0 && !p1.is_charging) {
+        std::cerr << "power_1 状态仍是空默认值\n";
+        return 1;
+    }
+    std::cout << p1.energy << " % " << p1.voltage << " V "
+              << p1.current << " A " << p1.temperature << " C "
+              << (p1.is_charging ? "充电中" : "未充电") << '\n';
+    return 0;
+}
+```
+
+## API 速查索引
+
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`robot.status().power_1`](#status) | <ApiBadge kind="property" /> | — | — | 第一路 [`Status`](#status)；第二路是 `power_2` |
+| [`fault_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 故障集合变化，`Result<FaultChangedEvent>` |
+| [`lifecycle_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 生命周期变化，`Result<LifecycleChangedEvent>` |
+
+## 方法
+
+本模块没有 Command，也没有 Operation。`PowerProxy` 上没有按字段拆开的读写方法。外观数据在 [`Status`](#status) 里，经 `robot.status()` 读取。
+
+## 数据通道
+
+本模块**没有数据通道**。
+
+## 事件
+
+通过 `robot.power_1().events()` 获取 `fabot::power::PowerEvents`。`power_2` 使用 `robot.power_2().events()`。返回 `fabot::client::SubscriptionToken`（析构或显式释放即退订）。
+
+:::warning 回调线程约束
+事件回调运行在 SDK I/O 线程，必须保持轻量，**禁止在回调内调用任何同步代理方法**。每个回调参数包装在 `fabot::client::Result<T>` 中，读取前先判断是否成功。
+:::
+
+| 入口 | 回调参数类型 | 说明 |
+|------|--------------|------|
+| `robot.power_1().events().fault_changed().subscribe(cb)` | `Result<fabot::power::FaultChangedEvent>` | 该路电源故障集合变化 |
+| `robot.power_1().events().lifecycle_changed().subscribe(cb)` | `Result<fabot::client::LifecycleChangedEvent>` | 该路生命周期与健康度变化 |
+| `robot.power_1().events().subscribe(cb)` | `Result<fabot::client::Event>` | 通配订阅该槽位全部事件 |
+
+## 数据类型与枚举
+
+状态袋定义在 `<fabot/capabilities/power/power_status.hpp>`，命名空间 `fabot::power`。用 `parse_status` 可以把槽位原始状态袋解析成同一结构。
+
+### Status
+
+`RobotStatus::power_1` 与 `RobotStatus::power_2` 的字段。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `energy` | `std::int32_t` | `0` | 电量（SOC），语义范围 `0`–`100`，单位 %。越界原样上报 |
+| `current` | `double` | `0.0` | 电流，单位安培（A） |
+| `voltage` | `double` | `0.0` | 电压，单位伏特（V） |
+| `temperature` | `std::int32_t` | `0` | 温度，单位摄氏度 |
+| `is_charging` | `bool` | `false` | 是否正在充电 |
+
+## 状态、故障与资源并发
+
+### 资源锁与并发
+
+| 资源 | 策略 | 占用成员 | 不占资源 |
+|------|------|----------|----------|
+| （无已声明资源） | — | — | `robot.status()` 以及公共查询 |
+
+没有 Command 与 Operation，不涉及排队或拒绝。
+
+### 错误与故障排查
+
+- **全默认值**：五个字段同时停在默认值时，把整袋视为电池不在位。
+- **单电源机型**：`power_2` 保持默认值，是空壳，不是第二条电池的零测量。
+- **槽位故障**：`robot.power_1().get_faults()` 返回 `fabot::power::Faults`。`power_2` 同理。
+
+<ApiDetails summary="公共 Proxy 成员（所有能力槽位通用）">
+
+`PowerProxy` 具备所有能力 Proxy 共有的骨架成员，详见 [C++ API 参考总览 · 统一的 Proxy 骨架](./index.md#统一的-proxy-骨架)：
+
+- **健康与生命周期**：`health()`、`get_lifecycle()`、`get_slot_status()`、`get_faults()`、`self_check()`、`ping()`
+- **句柄与配置**：`handle()`、`events()`、`get_config()`、`set_config()`
+
+槽位原始状态袋用 `get_slot_status()` 取得，再用 `fabot::power::parse_status` 解析为 [`Status`](#status)。日常读取优先用 `robot.status()`。
+
+</ApiDetails>
+
+## 相关
+
+- [C++ 电源示例](../examples/power.md)
+- [C++ API 参考总览](./index.md)
+- [与 Python 的差异](../usage/testing/migration.md)
+- [Python 电源参考](../../python/reference/power.md)

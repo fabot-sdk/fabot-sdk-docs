@@ -1,0 +1,489 @@
+---
+title: Lift
+status: draft
+description: "C++ lift reference: dual-overload Commands on LiftProxy, three request-only height Operations, HeightChannel, the lift queue, the 60 s server deadline, and fault codes."
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# Lift
+
+<ApiHeader
+  id="lift"
+  slots={['robot.lift()']}
+  domain="motion"
+  version="1.0.0"
+  resource="lift (queue)"
+  importPath="#include <fabot/capabilities/lift/lift_proxy.hpp>"
+  summary="fabot::lift::LiftProxy drives the lift. Every Command has a convenience overload and a request-struct overload. move_height, move_height_relative, and move_home take only a request struct."
+  traits={[
+    { label: '14 Commands · dual overload', kind: 'command' },
+    { label: '3 Operations', kind: 'operation' },
+    { label: '1 Channel', kind: 'channel' },
+    { label: 'get_slot_status() available', kind: 'property' },
+  ]}
+/>
+
+## Core Concepts & Working Model
+
+The lift is a single vertical axis. Reads and short writes go straight to the controller. The three height moves share one `lift` lock and run in submission order.
+
+```mermaid
+flowchart LR
+    Read["Reads and limits\nCommand · no lock"] --> Ctrl["Lift controller"]
+    Servo["servo_height / stop / set_height_zero\nCommand · no lock"] --> Ctrl
+    Motion["move_height / move_height_relative / move_home\nOperation"] --> Queue["Resource lift (queue)"]
+    Queue --> Ctrl
+    Ctrl --> Stream["height channel\nLiftState"]
+    Ctrl --> Ev["lift_state_changed"]
+```
+
+- **Units**: height in **metres**, velocity in **m/s**, acceleration in **m/s²**, jerk in **m/s³**. Move durations and `wait_timeout` are **seconds**. Command timeouts are `std::chrono::milliseconds` and are not the Operation deadline.
+- **Two clocks**: a Command `timeout` bounds that synchronous call. Transport failure and timeout throw. The three motion Operations **take only a request struct**, return a handle immediately, and have a server deadline of **60000 ms**. There is no Python `wait()`. Poll with `get()`, subscribe with `on_event`, and stop with `cancel()`.
+- **Enable**: a position command and [`move_home`](#move_home) recover faults and enable the drive. `set_enable(false)` only releases torque. On `not_enabled`, check the link and the e-stop first.
+- **Homing**: after [`move_home`](#move_home) succeeds, `LiftState.homed` is true. Absolute targets require that flag when `require_homed` is set. The flag is stored in `home.yaml` on the robot and survives power loss. It is cleared only after encoder faults `0x7321`–`0x7328`. The template stroke is `0`–`0.30` m.
+- **Timing** (`fabot::types::TimingMode`): `DEFAULT` uses the slot limits and the default duration; `DURATION` requires `duration > 0`; `VELOCITY` requires `velocity > 0`, with optional `acceleration` and `jerk`.
+- **Zero is a sentinel**: `tolerance == 0` and `wait_timeout == 0` use the slot default (15 s in the template).
+- **A servo target does not expire**: [`servo_height`](#servo_height) sends one setpoint. Call [`stop`](#stop) to end following.
+- **Overloads**: scalar convenience overloads take and return `double` or `bool`. Request overloads take `Empty`, `Float64`, or `Enable`. Both `get_height` overloads return `LiftState`.
+
+Public fields are snake_case (`fault_code`, `stamp_ns`, `wait_timeout`). Python objects also accept the camelCase aliases.
+
+## Quick Start
+
+```cpp
+#include <chrono>
+#include <iostream>
+#include <thread>
+#include <fabot/robot.hpp>
+
+using namespace std::chrono_literals;
+
+int main() {
+    auto conn = fabot::Robot::connect("127.0.0.1", 7557).get();
+    if (!conn) return 1;
+    auto robot = std::move(conn.value());
+    robot.wait_ready({"lift"});
+
+    const auto& lift = robot.lift();
+    const auto state = lift.get_height();
+    if (!state.homed) {
+        fabot::lift::HomeMove home;
+        home.wait_timeout = 30.0;
+        auto hop = lift.move_home(home);
+        for (auto snap = hop.get(); !snap.is_terminal(); snap = hop.get()) {
+            std::this_thread::sleep_for(100ms);
+        }
+        const auto done = hop.get();
+        if (!done.result || !done.result->success) {
+            std::cerr << "move_home failed\n";
+            return 1;
+        }
+    }
+
+    fabot::lift::HeightMove req;
+    req.target = 0.20;
+    req.tolerance = 0.005;
+    req.wait_timeout = 20.0;
+    auto op = lift.move_height(req);
+    for (auto snap = op.get(); !snap.is_terminal(); snap = op.get()) {
+        std::this_thread::sleep_for(100ms);
+    }
+    const auto finished = op.get();
+    if (!finished.result || !finished.result->success) {
+        std::cerr << "move_height failed\n";
+        return 1;
+    }
+    std::cout << "height=" << lift.get_height().height << '\n';
+    return 0;
+}
+```
+
+## API Quick Index
+
+### State, Enable, and Limits
+
+| Entry | Kind | Default timeout | Description |
+|-------|------|-----------------|-------------|
+| [`get_height`](#get_height) | <ApiBadge kind="command" /> | `1000 ms` | Both overloads return [`LiftState`](#liftstate) |
+| [`get_enable`](#get_enable) / [`set_enable`](#set_enable) | <ApiBadge kind="command" /> | `1000 / 3000 ms` | Convenience returns `bool`; the request overload returns [`Enable`](#enable) |
+| [Motion limits and default duration (8 commands)](#motion-limits-and-default-duration) | <ApiBadge kind="command" /> | `1000 ms` | Convenience uses `double`; the request overload uses `Float64` |
+
+### Servo, Stop, and Height Moves
+
+| Entry | Kind | Timeout / deadline | Resource | Description |
+|-------|------|--------------------|----------|-------------|
+| [`servo_height`](#servo_height) | <ApiBadge kind="command" /> | `1000 ms` | — | Convenience returns `double` |
+| [`stop`](#stop) | <ApiBadge kind="command" /> | `2000 ms` | — | Returns `fabot::types::Outcome` |
+| [`set_height_zero`](#set_height_zero) | <ApiBadge kind="command" /> | `2000 ms` | — | Mark the current position as zero |
+| [`move_height`](#move_height) | <ApiBadge kind="operation" /> | `default_timeout_ms=60000` | `lift` | [`HeightMove`](#heightmove) only |
+| [`move_height_relative`](#move_height_relative) | <ApiBadge kind="operation" /> | `default_timeout_ms=60000` | `lift` | [`HeightMove`](#heightmove); up is positive |
+| [`move_home`](#move_home) | <ApiBadge kind="operation" /> | `default_timeout_ms=60000` | `lift` | [`HomeMove`](#homemove) only |
+
+### Channel and Events
+
+| Entry | Kind | Description |
+|-------|------|-------------|
+| [`height`](#height) | <ApiBadge kind="channel" /> | `HeightChannel` via `on_frame`; payload is [`LiftState`](#liftstate) |
+| [`lift_state_changed`](#events) | <ApiBadge kind="event" /> | `Result<LiftStateChangedEvent>` |
+| [`fault_changed`](#events) / [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | Fault set and lifecycle |
+
+## Methods & Operations
+
+> Namespace `fabot::lift`, proxy `LiftProxy`, from `robot.lift()`. Every timeout is `std::chrono::milliseconds`.
+
+### State and Enable
+
+#### get_height
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="dual" />
+
+Read one height sample. Both overloads return [`LiftState`](#liftstate). The call does not take the `lift` lock.
+
+```cpp
+[[nodiscard]] ::fabot::lift::LiftState get_height(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::lift::LiftState get_height(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### get_enable
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="dual" />
+
+The convenience overload unwraps `Enable` to `bool`. The request overload returns [`Enable`](#enable).
+
+```cpp
+[[nodiscard]] bool get_enable(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::lift::Enable get_enable(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### set_enable
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="dual" />
+
+Set enable. `false` releases torque and does not move the axis. The convenience overload returns the applied `bool`.
+
+```cpp
+[[nodiscard]] bool set_enable(
+    bool enabled,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::lift::Enable set_enable(
+    const ::fabot::lift::Enable& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+:::note Enable is usually automatic
+A position command or `move_home` recovers faults and enables the drive.
+:::
+
+### Motion Limits and Default Duration
+
+These eight scalar commands share one dual-overload pattern. The default timeout is **`1000 ms`**, and none of them take the `lift` lock. Convenience overloads return the clamped `double`. Request overloads return `Float64`.
+
+```cpp
+[[nodiscard]] double get_<param>(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+[[nodiscard]] double set_<param>(
+    double value,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::types::Float64 get_<param>(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+[[nodiscard]] ::fabot::types::Float64 set_<param>(
+    const ::fabot::types::Float64& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+| Getter | Setter | Unit | Description |
+|--------|--------|------|-------------|
+| `get_velocity_limit` | `set_velocity_limit` | `m/s` | Velocity cap |
+| `get_acceleration_limit` | `set_acceleration_limit` | `m/s²` | Acceleration cap |
+| `get_jerk_limit` | `set_jerk_limit` | `m/s³` | Jerk cap |
+| `get_default_duration` | `set_default_duration` | `s` | Duration used by `TimingMode::DEFAULT` |
+
+### Servo, Stop, and Zero
+
+#### servo_height
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="dual" />
+
+Send one height target. The target is not cancelled when the RPC returns.
+
+```cpp
+[[nodiscard]] double servo_height(
+    double value,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::types::Float64 servo_height(
+    const ::fabot::types::Float64& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+:::warning The servo target does not expire on its own
+Call [`stop`](#stop) to end following.
+:::
+
+#### stop
+
+<ApiMetaBar kind="command" timeout="2000 ms" overloads="dual" />
+
+Stop the current motion. This Command stays outside the `lift` queue, so it can run while an Operation holds the lock.
+
+```cpp
+[[nodiscard]] ::fabot::types::Outcome stop(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{2000}) const;
+
+[[nodiscard]] ::fabot::types::Outcome stop(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{2000}) const;
+```
+
+#### set_height_zero
+
+<ApiMetaBar kind="command" timeout="2000 ms" overloads="dual" />
+
+Mark the current position as zero. Existing height readings shift together.
+
+```cpp
+[[nodiscard]] ::fabot::types::Outcome set_height_zero(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{2000}) const;
+
+[[nodiscard]] ::fabot::types::Outcome set_height_zero(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{2000}) const;
+```
+
+### Height Motion Operations
+
+All three Operations **take only a request struct**. There is no convenience overload and no `timeout` argument. They take `lift` (`queue`), are cancellable, and have a server deadline of **60 seconds**. Handle methods:
+
+```cpp
+const std::string& id() const noexcept;
+<Op>Snapshot get() const;   // feedback is Progress, result is Outcome
+<Op>Snapshot cancel() const;
+std::unique_ptr<OperationSubscription> on_event(std::function<void(<Op>Event)> cb) const;
+```
+
+`result` and `feedback` on the snapshot are `std::optional`. Test them before use. C++ has no Python `wait()`.
+
+:::note Shared timing fields on the request
+`mode` defaults to `TimingMode::DEFAULT`. `duration`, `velocity`, `acceleration`, `jerk`, `wait_timeout`, and `tolerance` default to `0.0`. Zero tolerance and zero wait budget mean "use the slot default". Under `DURATION` / `VELOCITY`, `duration` / `velocity` must be greater than 0.
+:::
+
+#### move_height
+
+<ApiMetaBar kind="operation" resource="lift · queue" cancellable />
+
+Move to an absolute height. When `require_homed` is set, the move does not run until the axis is homed.
+
+```cpp
+[[nodiscard]] MoveHeightOperation move_height(
+    const ::fabot::lift::HeightMove& request) const;
+```
+
+**Parameter**: [`HeightMove`](#heightmove) · **Returns**: `MoveHeightOperation`
+
+#### move_height_relative
+
+<ApiMetaBar kind="operation" resource="lift · queue" cancellable />
+
+Move by an offset. `request.target` is positive upward.
+
+```cpp
+[[nodiscard]] MoveHeightRelativeOperation move_height_relative(
+    const ::fabot::lift::HeightMove& request) const;
+```
+
+**Parameter**: [`HeightMove`](#heightmove) · **Returns**: `MoveHeightRelativeOperation`
+
+#### move_home
+
+<ApiMetaBar kind="operation" resource="lift · queue" cancellable />
+
+Home the axis. On success, `LiftState.homed` is true.
+
+```cpp
+[[nodiscard]] MoveHomeOperation move_home(
+    const ::fabot::lift::HomeMove& request) const;
+```
+
+**Parameter**: [`HomeMove`](#homemove) · **Returns**: `MoveHomeOperation`
+
+## Channels
+
+`height()` takes a lease and returns a `HeightChannel` with `id()`, `descriptor()`, `on_frame(cb)`, `renew()`, and `close()`. The default QoS is `fabot::client::QosProfile::Latest`.
+
+| Method | Channel | Frame | Description |
+|--------|---------|-------|-------------|
+| [`height`](#height) | `HeightChannel` | `HeightChannelFrame`, payload [`LiftState`](#liftstate) | Height sample stream |
+
+#### height
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] HeightChannel height(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+```cpp
+auto ch = robot.lift().height();
+auto sub = ch.on_frame([](fabot::lift::HeightChannelEvent ev) {
+    if (const auto* frame = std::get_if<fabot::lift::HeightChannelFrame>(&ev)) {
+        std::cout << frame->sequence << ' ' << frame->payload.height << '\n';
+    }
+});
+sub.reset();
+ch.close();
+```
+
+## Events
+
+`robot.lift().events()` returns `fabot::lift::LiftEvents`. The subscription token is `fabot::client::SubscriptionToken`.
+
+:::warning Callback thread
+Callbacks run on the SDK I/O thread. Keep them short, and do not call synchronous proxy methods. The callback argument is `fabot::client::Result<T>`; check it before reading the value.
+:::
+
+| Entry | Callback argument | Description |
+|-------|-------------------|-------------|
+| `events().lift_state_changed().subscribe(cb)` | `Result<LiftStateChangedEvent>` | `lift_state` is a [`LiftEvent`](#liftevent) |
+| `events().fault_changed().subscribe(cb)` | `Result<FaultChangedEvent>` | Fault set changed |
+| `events().lifecycle_changed().subscribe(cb)` | `Result<fabot::client::LifecycleChangedEvent>` | Lifecycle or health changed |
+| `events().subscribe(cb)` | `Result<fabot::client::Event>` | Wildcard subscription |
+
+## Types & Enums
+
+Structs live in `fabot::lift` (`<fabot/generated/lift_generated.h>`). `using LiftState = LiftStateT`, and the other names are the same kind of alias. Fields on these tables are values, not `unique_ptr`.
+
+### LiftState
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `height` | `double` | `0.0` | Height (metres) |
+| `velocity` | `double` | `0.0` | Velocity (m/s) |
+| `enabled` | `bool` | `false` | Enabled |
+| `homed` | `bool` | `false` | Homed |
+| `moving` | `bool` | `false` | Moving |
+| `fault_code` | `uint32_t` | `0` | Raw drive fault code; `0` means none |
+| `stamp_ns` | `uint64_t` | `0` | Sample time (nanoseconds) |
+
+### LiftEvent
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `slot` | `std::string` | `""` | Slot name |
+| `kind` | `std::string` | `""` | Event kind |
+| `height` | `double` | `0.0` | Height at the event (metres) |
+| `enabled` | `bool` | `false` | Enable bit |
+| `homed` | `bool` | `false` | Homed bit |
+| `message` | `std::string` | `""` | Extra text |
+
+### Enable
+
+Used by the request overloads of `get_enable` / `set_enable`. The convenience overloads do not expose it.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `enabled` | `bool` | `false` | Enable bit |
+
+### HeightMove
+
+The only parameter of `move_height` and `move_height_relative`.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `target` | `double` | `0.0` | Absolute height or relative offset (metres) |
+| `tolerance` | `double` | `0.0` | Arrival tolerance (metres); `0` uses the default |
+| `wait_timeout` | `double` | `0.0` | Wait budget (seconds); `0` uses the default |
+| `mode` | `fabot::types::TimingMode` | `DEFAULT` | Timing mode |
+| `velocity` | `double` | `0.0` | Velocity constraint (m/s) |
+| `acceleration` | `double` | `0.0` | Acceleration constraint (m/s²) |
+| `jerk` | `double` | `0.0` | Jerk constraint (m/s³) |
+| `duration` | `double` | `0.0` | Total duration (seconds) |
+
+### HomeMove
+
+The only parameter of `move_home`. Same timing fields as [`HeightMove`](#heightmove), without `target`.
+
+### Status
+
+Lightweight bag in `<fabot/capabilities/lift/lift_status.hpp>`. Parse `get_slot_status()` with `fabot::lift::parse_status()`. No `fault_code` and no `stamp_ns`.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `height` | `double` | `0.0` | Height (metres) |
+| `velocity` | `double` | `0.0` | Velocity (m/s) |
+| `enabled` | `bool` | `false` | Enabled |
+| `homed` | `bool` | `false` | Homed |
+| `moving` | `bool` | `false` | Moving |
+
+## Status, Faults & Concurrency
+
+### Status Bag
+
+The C++ proxy has no Python `status()`. Call `robot.lift().get_slot_status()` and pass the payload to `parse_status` to obtain [`Status`](#status). Fault code and sample time still come from `get_height()` or the `height` channel. When `LiftState.fault_code` and `get_faults()` disagree, trust the fault bag.
+
+### Resource Locking
+
+| Resource | Policy | Holders | Lock-free |
+|----------|--------|---------|-----------|
+| `lift` | `queue` | `move_height`, `move_height_relative`, `move_home` | Every Command, including `servo_height`, `stop`, and `set_height_zero` |
+
+`stop()` is outside this lock and can interrupt a running height Operation. All three Operations support `cancel()`.
+
+### Common Fault Codes
+
+The full code is `0x0306xxxx` (domain `0x03`, module `0x06`):
+
+| Reason | key | Severity | Meaning |
+|--------|-----|----------|---------|
+| `0x0001` | `communication_loss` | FAULT | Communication lost |
+| `0x0002` | `driver_fault` | FAULT | Drive fault |
+| `0x0003` | `over_current` | FAULT | Over-current |
+| `0x0004` | `over_voltage` | FAULT | Over-voltage |
+| `0x0005` | `under_voltage` | FAULT | Under-voltage |
+| `0x0006` | `over_temperature` | FAULT | Over-temperature |
+| `0x0007` | `encoder_fault` | FAULT | Encoder fault |
+| `0x0008` | `overload_stall` | FAULT | Overload or stall |
+| `0x0009` | `over_speed` | FAULT | Over-speed |
+| `0x000A` | `following_error` | FAULT | Following error |
+| `0x000B` | `limit_triggered` | WARN | Limit triggered |
+| `0x000C` | `sto_triggered` | FAULT | STO asserted |
+| `0x000D` | `not_homed` | WARN | Not homed |
+| `0x000E` | `homing_failed` | FAULT | Homing failed |
+| `0x000F` | `stroke_out_of_range` | WARN | Stroke out of range |
+| `0x0010` | `duty_cycle_cooldown` | WARN | Duty-cycle cooldown |
+| `0x0011` | `not_enabled` | WARN | Not enabled |
+| `0x0012` | `command_rejected` | WARN | Command rejected |
+| `0x0013` | `move_timeout` | WARN | Move timed out |
+| `0x0014` | `estop_asserted` | FAULT | E-stop asserted |
+
+WARN codes mean the command did not run; fix the precondition and send it again. FAULT codes need the drive handled first. `clear_fault()` is on the Python Leadshine adapter view and is not in this header. A synchronous call throws on transport failure or timeout. A domain rejection is `Outcome.success == false`.
+
+<ApiDetails summary="Shared Proxy Members (common to all capability slots)">
+
+`LiftProxy` exposes the common capability Proxy skeleton. See [C++ API Reference Overview · The Shared Proxy Skeleton](./index.md#the-shared-proxy-skeleton):
+
+- **Health and lifecycle**: `health()`, `get_lifecycle()`, `get_slot_status()`, `get_faults()`, `self_check()`, `ping()`
+- **Handle and configuration**: `handle()`, `events()`, `get_config()`, `set_config()`
+
+</ApiDetails>
+
+## See Also
+
+- [C++ Lift Example](../examples/lift.md)
+- [C++ API Reference Overview](./index.md) · [Core Types and Enums](./types.md)
+- [Differences from Python](../usage/testing/migration.md)
+- [Python Lift Reference](../../python/reference/lift.md)

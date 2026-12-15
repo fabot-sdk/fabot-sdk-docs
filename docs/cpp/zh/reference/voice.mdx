@@ -1,0 +1,555 @@
+---
+title: 语音 Voice
+status: draft
+description: C++ 语音硬件参考：VoiceProxy 的 Command 双重载、带便捷重载的三段 Operation、三条通道。listen 占用 speaker 与 microphone，播放与唤醒词配置占用 speaker，策略都是 reject。
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# 语音 Voice
+
+<ApiHeader
+  id="voice"
+  slots={['robot.voice()']}
+  domain="interaction"
+  version="1.1.0"
+  resource="speaker, microphone (reject)"
+  importPath="#include <fabot/capabilities/voice/voice_proxy.hpp>"
+  summary="fabot::voice::VoiceProxy 控制语音硬件。Command 都是便捷参数加 request 结构体两套重载。listen、play_audio、configure_wakeword 同样各有便捷重载和请求体重载。没有 Python 的 get_state。"
+  traits={[
+    { label: '8 Commands · 双重载', kind: 'command' },
+    { label: '3 Operations · 双重载', kind: 'operation' },
+    { label: '3 Channels', kind: 'channel' },
+    { label: '支持 get_slot_status()', kind: 'property' },
+  ]}
+/>
+
+## 核心概念与工作模型
+
+本模块只覆盖麦克风、扬声器和唤醒硬件。转写在 `robot.skills.voice_aiui` 技能上，见[技能与扩展](../usage/configuration/skills.md)。
+
+```mermaid
+flowchart LR
+    Ctrl["音量、静音、停止、状态\nCommand · 无锁"] --> Dev["语音设备"]
+    WakeCfg["configure_wakeword"] --> Spk["speaker · reject"]
+    Play["play_audio / begin_playback / write_audio"] --> Spk
+    Listen["listen"] --> Both["speaker + microphone · reject"]
+    Spk --> Dev
+    Both --> Dev
+    Dev --> Ch["wake / capture / playback 通道"]
+```
+
+- **音量**必须在 **[0.0, 1.0]**，超出会被拒绝。`0.0` 不是静音。`set_mute(false)` 恢复静音前的音量。
+- **唤醒词**写成小写调号拼音，空格分隔，例如 `ji4 ling2 xian1 sheng1`。`threshold` 在 **[0, 4095]**，默认 `1000`。配置写在唤醒板上，重新上电后仍在。它不切换 `wakeword_enabled`。`confirmed` 只有板子确认短语后才为真。
+- **采集**在 `wake_cue == true` 时先播提示音，再从 `capture` 通道给出 PCM：**16 kHz、单声道、有符号 16 位小端**。`session_id` 由调用方指定。
+- **播放**：`play_audio` 播 URI；推流用 `begin_playback` 加 `write_audio`，`final == true` 时这块入队后结束会话。三个 Operation 的 feedback 都是空的 `Empty`。
+- **拒绝而不是排队**。`listen` 结束前占用 `speaker` 和 `microphone`。`play_audio` 与 `configure_wakeword` 结束前占用 `speaker`。`begin_playback` 与 `write_audio` 在这次调用期间占用 `speaker`。锁忙时新调用立刻失败。
+- **两套超时**。Command 的 `timeout` 是 `std::chrono::milliseconds`。`listen` 的服务端时限是 **60000 ms**，另外两个 Operation 是 **30000 ms**。Operation 参数列表里没有 timeout。没有 Python 的 `wait()`，用 `get()` / `on_event` / `cancel()`。
+- **两份活动字段**。`VoiceStatus.activity` 是 `VoiceActivity`。`get_slot_status()` 解析出的 [`Status`](#status) 只有字符串枚举 [`Activity`](#activity)。
+- 本头文件**没有** `get_state`。请调用 `get_status`。
+
+公开字段是下划线命名。Python 对象另外接受驼峰别名。嵌套的 `outcome` 与 `status` 是 `std::unique_ptr`，解引用前先判空。
+
+## 快速上手
+
+```cpp
+#include <chrono>
+#include <iostream>
+#include <thread>
+#include <fabot/robot.hpp>
+
+using namespace std::chrono_literals;
+
+int main() {
+    auto conn = fabot::Robot::connect("127.0.0.1", 7557).get();
+    if (!conn) return 1;
+    auto robot = std::move(conn.value());
+    robot.wait_ready({"voice"});
+
+    auto applied = robot.voice().set_volume(0.4);
+    if (applied.outcome && !applied.outcome->success) {
+        std::cerr << applied.outcome->status_message << '\n';
+        return 1;
+    }
+
+    auto op = robot.voice().play_audio("file:///opt/fabot/assets/hello.wav");
+    for (auto snap = op.get(); !snap.is_terminal(); snap = op.get()) {
+        std::this_thread::sleep_for(100ms);
+    }
+    const auto done = op.get();
+    if (!done.result || !done.result->success) {
+        std::cerr << "播放失败\n";
+        return 1;
+    }
+    return 0;
+}
+```
+
+URI 由机器人主机读取。
+
+## API 速查索引
+
+### 音量、静音与状态
+
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`set_volume`](#set_volume) | <ApiBadge kind="command" /> | `3000 ms` | — | 线性增益 [0.0, 1.0] |
+| [`set_mute`](#set_mute) | <ApiBadge kind="command" /> | `1000 ms` | — | 静音或恢复静音前音量 |
+| [`stop`](#stop) | <ApiBadge kind="command" /> | `1000 ms` | — | 停止当前播放或采集 |
+| [`get_status`](#get_status) | <ApiBadge kind="command" /> | `1000 ms` | — | 返回 [`VoiceStatusApplied`](#voicestatusapplied) |
+
+### 唤醒词与采集
+
+| 入口 | 类型 | 超时 / 时限 | 资源锁 | 说明 |
+|------|------|-------------|--------|------|
+| [`set_wakeword_enabled`](#set_wakeword_enabled) | <ApiBadge kind="command" /> | `1000 ms` | — | 只切换开关 |
+| [`configure_wakeword`](#configure_wakeword) | <ApiBadge kind="operation" /> | `default_timeout_ms=30000` | `speaker` | 结果 [`WakewordApplied`](#wakewordapplied) |
+| [`listen`](#listen) | <ApiBadge kind="operation" /> | `default_timeout_ms=60000` | `speaker` + `microphone` | 结果 [`CaptureSummary`](#capturesummary) |
+| [`stop_capture`](#stop_capture) | <ApiBadge kind="command" /> | `3000 ms` | — | 未知会话当作空操作接受 |
+
+### 播放、通道与事件
+
+| 入口 | 类型 | 超时 / 时限 | 资源锁 | 说明 |
+|------|------|-------------|--------|------|
+| [`play_audio`](#play_audio) | <ApiBadge kind="operation" /> | `default_timeout_ms=30000` | `speaker` | 便捷重载直接收 URI |
+| [`begin_playback`](#begin_playback) | <ApiBadge kind="command" /> | `3000 ms` | `speaker` | 默认 16000 Hz、1 声道 |
+| [`write_audio`](#write_audio) | <ApiBadge kind="command" /> | `3000 ms` | `speaker` | `data` 为 `vector<uint8_t>` |
+| [`wake`](#wake) / [`capture`](#capture) / [`playback`](#playback) | <ApiBadge kind="channel" /> | — | — | `on_frame` |
+| [`audio_wake_word_detected`](#事件) | <ApiBadge kind="event" /> | — | — | `WakeEvent` |
+| [`fault_changed`](#事件) / [`lifecycle_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 故障集合与生命周期 |
+
+## 方法与操作
+
+> 命名空间 `fabot::voice`。Command 超时是 `std::chrono::milliseconds`。Operation 的两种重载都不接收 timeout。
+
+### 音量静音与停止
+
+#### set_volume
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::voice::VoiceStatusApplied set_volume(
+    double volume,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::voice::VoiceStatusApplied set_volume(
+    const ::fabot::voice::Volume& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+`volume` 必须在 [0.0, 1.0]。
+
+#### set_mute
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+取消静音会恢复静音前的音量。
+
+```cpp
+[[nodiscard]] ::fabot::voice::VoiceStatusApplied set_mute(
+    bool muted,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::voice::VoiceStatusApplied set_mute(
+    const ::fabot::voice::Mute& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### stop
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+不占 `speaker` / `microphone`，可以在 Operation 占锁时调用。
+
+```cpp
+[[nodiscard]] ::fabot::voice::VoiceStatusApplied stop(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::voice::VoiceStatusApplied stop(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### get_status
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+两种重载都返回 [`VoiceStatusApplied`](#voicestatusapplied)。C++ 没有 `get_state`。
+
+```cpp
+[[nodiscard]] ::fabot::voice::VoiceStatusApplied get_status(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::voice::VoiceStatusApplied get_status(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+### 唤醒词配置
+
+#### set_wakeword_enabled
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+只切换开关，不改短语。
+
+```cpp
+[[nodiscard]] ::fabot::voice::VoiceStatusApplied set_wakeword_enabled(
+    bool enabled,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::voice::VoiceStatusApplied set_wakeword_enabled(
+    const ::fabot::voice::Wakeword& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### configure_wakeword
+
+<ApiMetaBar kind="operation" resource="speaker · reject" cancellable />
+
+便捷重载与 [`WakewordConfiguration`](#wakewordconfiguration) 重载都有。占 `speaker`，服务端时限 30 秒。终态 `result` 是 `std::optional<WakewordApplied>`。
+
+```cpp
+[[nodiscard]] ConfigureWakewordOperation configure_wakeword(
+    const std::string& keyword,
+    std::int32_t threshold = 1000) const;
+
+[[nodiscard]] ConfigureWakewordOperation configure_wakeword(
+    const ::fabot::voice::WakewordConfiguration& request) const;
+```
+
+### 采集会话
+
+#### listen
+
+<ApiMetaBar kind="operation" resource="speaker + microphone · reject" cancellable />
+
+占两把锁，服务端时限 60 秒。音频在 `capture` 通道。终态 `result` 是 `std::optional<CaptureSummary>`。`outcome->success` 只在 `reason == CaptureEnd::FAILED` 时为假。
+
+```cpp
+[[nodiscard]] ListenOperation listen(
+    const std::string& session_id,
+    bool wake_cue = true,
+    double max_seconds = 0.0) const;
+
+[[nodiscard]] ListenOperation listen(
+    const ::fabot::voice::CaptureOptions& request) const;
+```
+
+`max_seconds > 0` 时作为本轮最长秒数。默认 `0.0` 不另加这条上限。
+
+#### stop_capture
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="双重载" />
+
+未知或已结束的会话会被接受，当作空操作。
+
+```cpp
+[[nodiscard]] ::fabot::voice::CaptureAccepted stop_capture(
+    const std::string& session_id,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::voice::CaptureAccepted stop_capture(
+    const ::fabot::voice::CaptureControl& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+### 音频播放
+
+#### play_audio
+
+<ApiMetaBar kind="operation" resource="speaker · reject" cancellable />
+
+便捷重载直接收 URI。服务端时限 30 秒。终态 `result` 是 `std::optional<fabot::types::Outcome>`。
+
+```cpp
+[[nodiscard]] PlayAudioOperation play_audio(const std::string& uri) const;
+
+[[nodiscard]] PlayAudioOperation play_audio(
+    const ::fabot::voice::AudioPlayback& request) const;
+```
+
+#### begin_playback
+
+<ApiMetaBar kind="command" timeout="3000 ms" resource="speaker · reject" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::voice::PlaybackAccepted begin_playback(
+    const std::string& session_id,
+    std::uint32_t sample_rate = 16000,
+    std::uint8_t channels = 1,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::voice::PlaybackAccepted begin_playback(
+    const ::fabot::voice::PlaybackOptions& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+#### write_audio
+
+<ApiMetaBar kind="command" timeout="3000 ms" resource="speaker · reject" overloads="双重载" />
+
+`data` 是 `std::vector<std::uint8_t>`，按位置传入。Python 则是关键字参数 `list[int]`。`final == true` 时这块入队后关闭会话。
+
+```cpp
+[[nodiscard]] ::fabot::voice::PlaybackAccepted write_audio(
+    const std::string& session_id,
+    std::uint64_t sequence,
+    bool final,
+    const std::vector<std::uint8_t>& data,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::voice::PlaybackAccepted write_audio(
+    const ::fabot::voice::PlaybackChunk& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+Operation 句柄统一是 `id()` / `get()` / `cancel()` / `on_event()`。快照里的 `feedback` 对这三个 Operation 都是 `std::optional<fabot::types::Empty>`。
+
+## 数据通道
+
+默认 `fabot::client::QosProfile::Latest`。通道提供 `on_frame`、`renew`、`close`。
+
+| 方法 | 通道类 | payload | 说明 |
+|------|--------|---------|------|
+| [`wake`](#wake) | `WakeChannel` | [`WakeEvent`](#wakeevent) | 唤醒命中 |
+| [`capture`](#capture) | `CaptureChannel` | [`CaptureChunk`](#capturechunk) | 采集 PCM |
+| [`playback`](#playback) | `PlaybackChannel` | [`PlaybackEvent`](#playbackevent) | 播放阶段 |
+
+#### wake
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] WakeChannel wake(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+#### capture
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] CaptureChannel capture(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+#### playback
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] PlaybackChannel playback(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+```cpp
+auto ch = robot.voice().capture();
+auto sub = ch.on_frame([](fabot::voice::CaptureChannelEvent ev) {
+    if (const auto* frame = std::get_if<fabot::voice::CaptureChannelFrame>(&ev)) {
+        std::cout << frame->payload.sequence << ' ' << frame->payload.data.size() << '\n';
+    }
+});
+sub.reset();
+ch.close();
+```
+
+## 事件
+
+`robot.voice().events()` 返回 `VoiceEvents`。先订 `audio_wake_word_detected`，再是故障和生命周期。
+
+:::warning 回调线程约束
+回调运行在 SDK I/O 线程，禁止调用同步代理方法。参数是 `Result<T>`，读取前先判断成功。
+:::
+
+| 入口 | 回调参数 | 说明 |
+|------|----------|------|
+| `events().audio_wake_word_detected().subscribe(cb)` | `Result<AudioWakeWordDetectedEvent>` | 字段 `audio_wake_word_detected` 为 [`WakeEvent`](#wakeevent) |
+| `events().fault_changed().subscribe(cb)` | `Result<FaultChangedEvent>` | 故障集合 |
+| `events().lifecycle_changed().subscribe(cb)` | `Result<fabot::client::LifecycleChangedEvent>` | 生命周期 |
+| `events().subscribe(cb)` | `Result<fabot::client::Event>` | 通配订阅 |
+
+## 数据类型与枚举
+
+定义在 `<fabot/generated/voice_generated.h>`，`using VoiceStatus = VoiceStatusT` 这一类别名同样适用下面的表。状态袋在 `<fabot/capabilities/voice/voice_status.hpp>`。
+
+### VoiceStatusApplied
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `outcome` | `std::unique_ptr<fabot::types::Outcome>` | 可能为空 |
+| `status` | `std::unique_ptr<VoiceStatus>` | 可能为空 |
+
+### VoiceStatus
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `activity` | [`VoiceActivity`](#voiceactivity) | `UNKNOWN` | 硬件平面活动 |
+| `volume` | `double` | `0.0` | 线性增益 |
+| `muted` | `bool` | `false` | 静音 |
+| `wakeword_enabled` | `bool` | `true` | 唤醒词开关 |
+
+### VoiceActivity
+
+`enum class VoiceActivity : uint8_t`。与状态袋的 [`Activity`](#activity) 不是同一枚举。
+
+| 枚举项 | 值 | 说明 |
+|--------|----|------|
+| `UNKNOWN` | `0` | 尚未观测到 |
+| `IDLE` | `1` | 空闲 |
+| `LISTENING` | `2` | 采集中 |
+| `SPEAKING` | `3` | 播放中 |
+
+### Status
+
+`parse_status()` 从 `get_slot_status()` 解析。只有活动。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `activity` | [`Activity`](#activity) | `Activity::Idle` | `idle` / `listening` / `speaking` |
+
+### Activity
+
+`enum class Activity`：`Idle`、`Listening`、`Speaking`。没有 `UNKNOWN`。
+
+### CaptureSummary
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `outcome` | `std::unique_ptr<fabot::types::Outcome>` | 空 | 仅 `FAILED` 时失败 |
+| `session_id` | `std::string` | `""` | 会话号 |
+| `voiced` | `bool` | `false` | 是否有人声 |
+| `bytes` | `uint64_t` | `0` | 字节数 |
+| `duration_ms` | `uint32_t` | `0` | 时长（毫秒） |
+| `reason` | [`CaptureEnd`](#captureend) | `UNKNOWN` | 结束原因 |
+
+### CaptureChunk
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `session_id` | `std::string` | `""` | 会话号 |
+| `sequence` | `uint64_t` | `0` | 从 0 递增 |
+| `sample_rate` | `uint32_t` | `16000` | 固定 16000 |
+| `channels` | `uint8_t` | `1` | 固定单声道 |
+| `timestamp_us` | `uint64_t` | `0` | 微秒 |
+| `data` | `std::vector<uint8_t>` | 空 | 16 kHz、单声道、s16le |
+
+### CaptureAccepted
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `outcome` | `std::unique_ptr<fabot::types::Outcome>` | 空 | 调用结果 |
+| `session_id` | `std::string` | `""` | 回显 |
+| `accepted` | `bool` | `false` | 未知会话也会被接受 |
+
+### PlaybackAccepted
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `outcome` | `std::unique_ptr<fabot::types::Outcome>` | 空 | 调用结果 |
+| `session_id` | `std::string` | `""` | 会话号 |
+| `accepted` | `bool` | `false` | 是否接受 |
+| `buffered_bytes` | `uint64_t` | `0` | 已缓冲字节 |
+
+### PlaybackEvent
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `session_id` | `std::string` | `""` | 会话号 |
+| `state` | [`PlaybackState`](#playbackstate) | `UNKNOWN` | 播放阶段 |
+| `timestamp_us` | `uint64_t` | `0` | 微秒 |
+
+### WakeEvent
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `keyword` | `std::string` | `""` | 命中的词 |
+| `timestamp_us` | `uint64_t` | `0` | 微秒 |
+
+### WakewordApplied
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `outcome` | `std::unique_ptr<fabot::types::Outcome>` | 空 | 写入完成时成功 |
+| `keyword` | `std::string` | `""` | 短语 |
+| `threshold` | `int32_t` | `1000` | 阈值 |
+| `confirmed` | `bool` | `false` | 板子确认后才为真 |
+
+### WakewordConfiguration
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `keyword` | `std::string` | `""` | 调号拼音 |
+| `threshold` | `int32_t` | `1000` | [0, 4095] |
+
+### CaptureEnd
+
+| 枚举项 | 值 | 说明 |
+|--------|----|------|
+| `UNKNOWN` | `0` | 未知 |
+| `SILENCE` | `1` | 静音结束 |
+| `MAX_DURATION` | `2` | 达到时长 |
+| `NO_SPEECH` | `3` | 无人声 |
+| `STOPPED` | `4` | 被停止 |
+| `FAILED` | `5` | 失败。只有它让 `outcome` 失败 |
+
+### PlaybackState
+
+| 枚举项 | 值 | 说明 |
+|--------|----|------|
+| `UNKNOWN` | `0` | 未知 |
+| `STARTED` | `1` | 开始 |
+| `FINISHED` | `2` | 完成 |
+| `INTERRUPTED` | `3` | 被打断 |
+| `FAILED` | `4` | 失败 |
+
+<ApiDetails summary="其余请求体字段">
+
+- `Volume`：`double volume = 0.0`
+- `Mute`：`bool muted = false`
+- `Wakeword`：`bool enabled = true`
+- `CaptureOptions`：`session_id` 空串，`wake_cue = true`，`max_seconds = 0.0`
+- `CaptureControl`：`session_id` 空串
+- `AudioPlayback`：`uri` 空串
+- `PlaybackOptions`：`session_id` 空串，`sample_rate = 16000`，`channels = 1`
+- `PlaybackChunk`：`session_id` 空串，`sequence = 0`，`final = false`，`data` 为空 `vector<uint8_t>`
+
+</ApiDetails>
+
+## 状态、故障与资源并发
+
+### 状态说明
+
+`robot.voice().get_slot_status()` 经 `fabot::voice::parse_status()` 得到 [`Status`](#status)。音量和静音只在 `get_status()` 里。
+
+### 资源锁与并发
+
+| 资源 | 策略 | 占用成员 | 不占资源 |
+|------|------|----------|----------|
+| `speaker` | `reject` | `listen`、`play_audio`、`configure_wakeword`、`begin_playback`、`write_audio` | `set_volume`、`set_mute`、`stop`、`get_status`、`set_wakeword_enabled`、`stop_capture` |
+| `microphone` | `reject` | `listen` | 其余成员 |
+
+锁忙时新调用立刻失败，不排队。`stop()` 不占锁。
+
+### 错误与故障排查
+
+音量越界、短语非法、阈值越界会被拒绝。采集中再播放，或播放中再采集，会因 `reject` 失败。传输失败或超时抛异常。业务拒绝看 `outcome->success`。`robot.voice().get_faults()` 返回故障袋。
+
+<ApiDetails summary="公共 Proxy 成员（所有能力槽位通用）">
+
+`VoiceProxy` 具备所有能力 Proxy 共有的骨架成员，详见 [C++ API 参考总览 · 统一的 Proxy 骨架](./index.md#统一的-proxy-骨架)：
+
+- **健康与生命周期**：`health()`、`get_lifecycle()`、`get_slot_status()`、`get_faults()`、`self_check()`、`ping()`
+- **句柄与配置**：`handle()`、`events()`、`get_config()`、`set_config()`
+
+</ApiDetails>
+
+## 相关
+
+- [C++ 语音示例](../examples/voice.md)
+- [C++ API 参考总览](./index.md) · [核心类型与枚举](./types.md)
+- [与 Python 的差异](../usage/testing/migration.md)
+- [Python 语音参考](../../python/reference/voice.md)

@@ -1,0 +1,324 @@
+---
+title: CameraSync
+status: draft
+description: "C++ CameraSync reference: command overloads, SyncedFrameSetWire results, two channels, the status bag, and the absence of a resource lock."
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# CameraSync
+
+<ApiHeader
+  id="fabot_camera_sync"
+  slots={['robot.skills().camera_sync()']}
+  domain="perception"
+  version="1.1.0"
+  importPath="#include <fabot/skills.hpp>"
+  summary="fabot::skills_impl::CameraSync extends FabotCameraSyncProxy and aligns multi-camera frames by timestamp. Capture and the frame channel return the wire type SyncedFrameSetWire."
+  traits={[
+    { label: '2 Commands · overloads', kind: 'command' },
+    { label: 'No Operations', kind: 'neutral' },
+    { label: '2 Channels', kind: 'channel' },
+    { label: 'Has get_slot_status()', kind: 'property' },
+  ]}
+/>
+
+## Core Concepts & Sync Model
+
+`robot.skills().camera_sync()` returns `fabot::skills_impl::CameraSync`. Commands live on `fabot::fabot_camera_sync::FabotCameraSyncProxy` (`kSkillId` is `fabot_camera_sync`). Each Command has a convenience overload and a request-struct overload.
+
+```mermaid
+flowchart LR
+    Cams["Camera slots"] --> Group["Sync group"]
+    Meta["get_sync_groups / sync_groups"] --> Group
+    Group --> Once["capture_synced"]
+    Group --> Stream["synced_frames"]
+    Once --> Wire["SyncedFrameSetWire"]
+    Stream --> Wire
+```
+
+- **No Operation and no resource lock.**
+- **Wire result.** [`capture_synced`](#capture_synced) and [`synced_frames`](#synced_frames) carry [`SyncedFrameSetWire`](#syncedframesetwire). Members hold a `carrier` and there is no expanded `frames` list. The Python client expands the same result into a `SyncedFrameSet` of image frames.
+- **Transport.** The convenience overload calls `prepare_frame_transport`: an empty `client_boot_id` is filled with the local boot id, and `AUTO` becomes `INLINE_REQUIRED` when this host should not use shared memory. That overload does not retry after a failure.
+- **Two timeouts.** Request field `timeout_ms` defaults to `5000` and is how long to wait for the set. Command timeout `timeout` defaults to `10000 ms` and bounds the RPC.
+- **Pointers.** `groups`, `members`, `frame`, and `carrier` are `std::unique_ptr`. Test them before use.
+
+## Quick Start
+
+```cpp
+#include <iostream>
+#include <fabot/robot.hpp>
+
+int main() {
+    auto conn = fabot::Robot::connect("127.0.0.1", 7557).get();
+    if (!conn) return 1;
+    auto robot = std::move(conn.value());
+
+    auto& sync = robot.skills().camera_sync();
+    const auto groups = sync.get_sync_groups();
+    if (groups.groups.empty() || !groups.groups.front()) return 1;
+
+    const auto frames = sync.capture_synced(groups.groups.front()->id);
+    std::cout << frames.group_id << " complete=" << frames.complete
+              << " members=" << frames.members.size() << '\n';
+    return 0;
+}
+```
+
+## API Quick Index
+
+| Entry | Kind | Default timeout | Resource | Description |
+|------|------|----------|--------|------|
+| [`get_sync_groups`](#get_sync_groups) | <ApiBadge kind="command" /> | `1000 ms` | — | Read a `SyncGroupList` |
+| [`capture_synced`](#capture_synced) | <ApiBadge kind="command" /> | command `10000 ms` | — | Capture a `SyncedFrameSetWire`; in-request wait defaults to `5000 ms` |
+| [`sync_groups`](#sync_groups) | <ApiBadge kind="channel" /> | — | — | Group list; `info()` only |
+| [`synced_frames`](#synced_frames) | <ApiBadge kind="channel" /> | — | — | Frame stream of `SyncedFrameSetWire` |
+| [`fault_changed`](#events) | <ApiBadge kind="event" /> | — | — | Fault set changed |
+| [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | — | Lifecycle changed |
+
+Headers: `<fabot/skills.hpp>` and `<fabot/capabilities/fabot_camera_sync/fabot_camera_sync_proxy.hpp>`.
+
+## Methods
+
+> Namespace `fabot::fabot_camera_sync`. Timeout arguments are `std::chrono::milliseconds`. Transport and timeout failures throw.
+
+### get_sync_groups
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2" />
+
+Reads the sync-group list.
+
+```cpp
+[[nodiscard]] ::fabot::camera_sync::SyncGroupList get_sync_groups(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::camera_sync::SyncGroupList get_sync_groups(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+**Returns** [`SyncGroupList`](#syncgrouplist). Each `groups` element is `std::unique_ptr<SyncGroupT>`.
+
+### capture_synced
+
+<ApiMetaBar kind="command" timeout="10000 ms" overloads="2" />
+
+Captures one synced set. The first five convenience arguments fill [`SyncedCaptureOptions`](#syncedcaptureoptions); the last argument is the command timeout.
+
+```cpp
+[[nodiscard]] ::fabot::camera_sync::SyncedFrameSetWire capture_synced(
+    const std::string& group_id = "",
+    bool wait_for_fresh = true,
+    std::uint32_t timeout_ms = 5000,
+    ::fabot::camera::FrameTransportHint transport_hint = ::fabot::camera::FrameTransportHint::AUTO,
+    const std::string& client_boot_id = "",
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
+
+[[nodiscard]] ::fabot::camera_sync::SyncedFrameSetWire capture_synced(
+    const ::fabot::camera_sync::SyncedCaptureOptions& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
+```
+
+**Parameters**
+
+| Parameter | Type | Required / default | Description |
+|------|------|-------------|------|
+| `group_id` | `const std::string&` | `""` | Group id; empty selects the default group |
+| `wait_for_fresh` | `bool` | `true` | Wait for a new set |
+| `timeout_ms` | `std::uint32_t` | `5000` | In-request wait, in milliseconds |
+| `transport_hint` | `FrameTransportHint` | `AUTO` | See [`FrameTransportHint`](#frametransporthint) |
+| `client_boot_id` | `const std::string&` | `""` | Filled with the local boot id when empty on the convenience overload |
+| `request` | `const SyncedCaptureOptions&` | <ApiBadge kind="required" /> | Request-struct overload |
+| `timeout` | `std::chrono::milliseconds` | `10000 ms` | Command timeout |
+
+**Returns** [`SyncedFrameSetWire`](#syncedframesetwire)
+
+## Channels
+
+`qos` defaults to `fabot::client::QosProfile::Latest`. `sync_groups` emits no frames. `synced_frames` delivers `std::variant<SyncedFramesChannelFrame, OperationError>` through its frame callback. `renew()` and `close()` manage the lease.
+
+### sync_groups
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] SyncGroupsChannel sync_groups(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+`SyncGroupsChannel` provides `id()`, `descriptor()`, `info()`, `renew()`, and `close()`. `info()` returns a [`SyncGroupList`](#syncgrouplist).
+
+```cpp
+const auto info = robot.skills().camera_sync().sync_groups().info();
+std::cout << info.active_group_count << ' ' << info.ptp_locked << '\n';
+```
+
+### synced_frames
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] SyncedFramesChannel synced_frames(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+`SyncedFramesChannelFrame` holds `channel_id`, `sequence`, `timestamp_us`, and `payload` ([`SyncedFrameSetWire`](#syncedframesetwire)).
+
+```cpp
+auto channel = robot.skills().camera_sync().synced_frames();
+auto sub = channel.on_frame([](fabot::fabot_camera_sync::SyncedFramesChannelEvent event) {
+    if (const auto* frame = std::get_if<fabot::fabot_camera_sync::SyncedFramesChannelFrame>(&event)) {
+        std::cout << frame->payload.sequence << '\n';
+    }
+});
+```
+
+## Events
+
+There are no skill-specific events. `events()` returns `FabotCameraSyncEvents` with `fault_changed` and `lifecycle_changed`.
+
+:::warning Callback thread
+Callbacks run on the SDK I/O thread. Do not call blocking APIs such as `capture_synced` from a callback.
+:::
+
+| Entry | Description |
+|------|------|
+| `events().fault_changed` | Fault set changed |
+| `events().lifecycle_changed` | Lifecycle or health changed |
+
+## Types & Enums
+
+Types live in `fabot::camera_sync`. The transport hint lives in `fabot::camera`. Object fields use snake_case.
+
+### SyncGroupList
+
+| Field | Type | Default | Description |
+|------|------|------|------|
+| `groups` | `std::vector<std::unique_ptr<SyncGroupT>>` | empty | Sync groups |
+| `clock_domain` | `std::string` | `""` | Clock domain |
+| `clock_epoch_id` | `std::string` | `""` | Clock epoch |
+| `ptp_locked` | `bool` | `false` | PTP lock |
+| `active_group_count` | `std::uint32_t` | `0` | Active groups |
+| `region_overrun_total` | `std::uint64_t` | `0` | Frame-region overrun count |
+
+### SyncGroup
+
+| Field | Type | Default | Description |
+|------|------|------|------|
+| `id` | `std::string` | `""` | Group id |
+| `inputs` | `std::vector<std::unique_ptr<SyncGroupInputT>>` | empty | Inputs |
+| `tolerance_ms` | `std::uint32_t` | `0` | Spread inside the group, in milliseconds |
+| `max_wait_ms` | `std::uint32_t` | `0` | Longest assemble wait |
+| `queue_depth` | `std::uint32_t` | `0` | Buffer depth per input |
+| `missing_policy` | [`MissingPolicy`](#missingpolicy) | `DROP_SET` | Missing-member policy |
+| `emitted_sets` | `std::uint64_t` | `0` | Sets emitted |
+| `dropped_sets` | `std::uint64_t` | `0` | Sets dropped |
+
+`SyncGroupInputT` has `slot` (`std::string`), `stream` ([`StreamKind`](#streamkind), default `UNKNOWN`), and `fps` (`std::uint32_t`, default `0`).
+
+### SyncedFrameSetWire
+
+What `capture_synced` returns and what `synced_frames` carries.
+
+| Field | Type | Default | Description |
+|------|------|------|------|
+| `group_id` | `std::string` | `""` | Group id |
+| `sequence` | `std::uint64_t` | `0` | Sequence |
+| `target_stamp_ns` | `std::uint64_t` | `0` | Alignment target, in nanoseconds |
+| `clock_domain` / `clock_epoch_id` | `std::string` | `""` | Clock domain and epoch |
+| `ptp_locked` | `bool` | `false` | Aligned while PTP was locked |
+| `tolerance_ns` | `std::uint64_t` | `0` | Applied tolerance, in nanoseconds |
+| `max_uncertainty_ns` | `std::uint64_t` | `0` | Largest uncertainty, in nanoseconds |
+| `expires_at_ns` | `std::uint64_t` | `0` | Expiry, in nanoseconds |
+| `complete` | `bool` | `false` | Every member matched |
+| `sync_status` | [`TemporalSyncStatus`](#temporalsyncstatus) | `UNKNOWN` | Temporal sync state |
+| `members` | `std::vector<std::unique_ptr<SyncedMemberWireT>>` | empty | Wire members |
+
+### SyncedMemberWire
+
+| Field | Type | Default | Description |
+|------|------|------|------|
+| `slot` | `std::string` | `""` | Camera slot |
+| `stream` | `StreamKind` | `UNKNOWN` | Stream kind |
+| `match_status` | [`MemberMatchStatus`](#membermatchstatus) | `UNKNOWN` | Match result |
+| `delta_ns` | `std::int64_t` | `0` | Offset from the target time |
+| `timestamp_uncertainty_ns` | `std::uint64_t` | `0` | Timestamp uncertainty |
+| `sync_epoch` | `std::uint64_t` | `0` | Sync epoch |
+| `carrier` | `std::unique_ptr<fabot::camera::FrameCarrierT>` | `nullptr` | Frame carrier; test before use |
+
+The object API also defines `SyncedFrameSetT` / `SyncedMemberT`, whose member holds `frame` (`ImageFrameT`) and has neither `carrier` nor `sync_epoch`. This proxy's capture and channel do not return that pair.
+
+### SyncedCaptureOptions
+
+| Field | Type | Default | Description |
+|------|------|------|------|
+| `group_id` | `std::string` | `""` | Group id |
+| `wait_for_fresh` | `bool` | `true` | Wait for a fresh set |
+| `timeout_ms` | `std::uint32_t` | `5000` | Assemble wait |
+| `transport_hint` | `FrameTransportHint` | `AUTO` | Transport preference |
+| `client_boot_id` | `std::string` | `""` | Client boot id |
+
+### Status
+
+`get_slot_status()` returns the raw bag. Decode it with `fabot::fabot_camera_sync::parse_status`.
+
+| Field | Type | Default | Description |
+|------|------|------|------|
+| `clock_domain` | `std::string` | `"host_monotonic"` | At most 128 bytes |
+| `clock_epoch_id` | `std::string` | `"host_monotonic"` | At most 128 bytes |
+| `ptp_locked` | `bool` | `false` | PTP lock |
+| `active_group_count` | `std::uint32_t` | `0` | Active groups |
+| `region_overrun_total` | `std::uint64_t` | `0` | Frame-region overruns |
+
+### MissingPolicy
+
+`UNKNOWN = 0`, `DROP_SET = 1`, `EMIT_PARTIAL = 2`, `REUSE_LATEST = 3`.
+
+### StreamKind
+
+`UNKNOWN = 0`, `COLOR = 1`, `DEPTH = 2`, `REGISTERED_DEPTH = 3`, `INFRARED = 4`, `INFRARED_LEFT = 5`, `INFRARED_RIGHT = 6`, `CONFIDENCE = 7`.
+
+### MemberMatchStatus
+
+`UNKNOWN = 0`, `MATCHED = 1`, `REUSED = 2`, `MISSING = 3`.
+
+### TemporalSyncStatus
+
+`UNKNOWN = 0`, `HARDWARE_SYNCED = 1`, `SOFTWARE_MATCHED = 2`, `PARTIAL = 3`, `TIMEOUT = 4`, `INVALID_CLOCK = 5`.
+
+### FrameTransportHint
+
+`fabot::camera::FrameTransportHint`: `AUTO = 0`, `SHM_ONLY = 1`, `INLINE_REQUIRED = 2`.
+
+<ApiDetails summary="Config type CameraSyncConfig">
+
+`get_config()` / `set_config(cfg)` are declared on `fabot::skills_impl::CameraSync` and use `fabot::skills::camera_sync::CameraSyncConfig`. `set_config` returns `void` and has no domain filter. Domains are `alignment` and `frame_region`.
+
+</ApiDetails>
+
+## Status, Faults & Concurrency
+
+There is no skill-specific fault catalog. `get_faults()` returns `Faults`. `get_slot_status()` plus `parse_status` yields [`Status`](#status).
+
+### Resource Locking
+
+| Resource | Policy | Held by | Lock-free |
+|------|------|----------|----------|
+| — | — | none | `get_sync_groups`, `capture_synced`, both channels |
+
+<ApiDetails summary="Shared proxy members (health, lifecycle, and config)">
+
+- **Health and lifecycle**: `health()`, `get_lifecycle()`, `get_slot_status()`, `get_faults()`, `self_check()`, `ping()`
+- **Handle**: `handle()`, `events()`
+- **Configuration**: `get_config()`, `set_config(cfg)` on the handle type; `set_config` returns `void`
+
+</ApiDetails>
+
+## See Also
+
+- [Skills overview](./index.md)
+- [Camera](../camera.md)
+- [Commands & Operations](../../usage/basics/commands-operations.md)
+- [Python CameraSync](../../../python/reference/skills/camera_sync.md)

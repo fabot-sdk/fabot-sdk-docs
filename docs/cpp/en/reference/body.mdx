@@ -1,0 +1,538 @@
+---
+title: Body
+status: draft
+description: C++ torso reference. BodyProxy Commands have dual overloads. Six motion Operations take request objects. WaistPose is x / z / phi, and BodyMode selects the constraint. Motion Operations take resource body (queue) with a 60-second default deadline.
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# Body
+
+<ApiHeader
+  id="body"
+  slots={['robot.body()']}
+  domain="motion"
+  version="1.1.0"
+  resource="body (queue)"
+  importPath="#include <fabot/capabilities/body/body_proxy.hpp>"
+  summary="fabot::body::BodyProxy covers torso joints, the degenerate waist pose, and velocity servo. Commands have convenience and request overloads. Six motion Operations take a request, use resource body (queue), and have default_timeout_ms 60000."
+  traits={[
+    { label: '24 Commands · Dual Overloads', kind: 'command' },
+    { label: '6 Operations · Request Objects', kind: 'operation' },
+    { label: '2 Channels', kind: 'channel' },
+  ]}
+/>
+
+## Core Concepts & Working Model
+
+`robot.body()` drives the waist. Joint targets are the four torso degrees of freedom. Planar tasks use `WaistPose`: `x` is forward reach (m), `z` is lift (m), and `phi` is pitch (rad). A full `Pose3d` is optional.
+
+```mermaid
+flowchart LR
+    Read["State, mode, and limits\nCommand (dual overload) · no lock"] --> Ctrl["Torso controller"]
+    Servo["Waist servo\nservo_pose / servo_waist_twist\nCommand · no lock"] --> Ctrl
+    Motion["Joint and waist motion\nmove_*\nOperation (request)"] --> Queue["Resource body (queue, 60 s)"]
+    Queue --> Ctrl
+    Ctrl --> Streams["Typed channels\njoint / pose"]
+```
+
+- **Constraint mode**: `BodyMode` selects how the torso joins whole-body control. `FREE` is a redundant degree of freedom. `RELATIVE` holds an upright or relative orientation. `TRACKING` follows a 6D pose. `LOCK` freezes the current joints and pose. `HEAD_COUPLED` moves with the head. `CUSTOM_LOCK` locks degrees of freedom with a custom axis mask. The header has no separate function that writes that mask.
+- **Velocity servo**: `lift`, `turn`, and `pitch` on `WaistTwist` are normalized ratios in [-1, 1]. Positive means up, turn left, and pitch forward.
+- **Frames and units**: an empty `frame_id` uses `base_link`. An empty `end_frame` uses the active TCP, or the flange when no tool is mounted. Command timeouts are `std::chrono::milliseconds`. Motion duration fields are seconds.
+- **Arrival thresholds**: [`ArrivalThresholds`](#arrivalthresholds) stores only `joint_tolerance` and `wait_timeout`. Pose requests can still carry `position_tolerance` / `orientation_tolerance`. `0` keeps the default.
+- **Call shape**: Operations take a request only. `move_waist` and `move_waist_relative` both take `WaistMove`. `move_pose` and `move_pose_relative` both take `PoseMove`. Nested targets are `std::unique_ptr`; check them before use. Handles expose `id()`, `get()`, `cancel()`, and `on_event(...)`.
+- **Resource**: the six `move_*` calls take `body` with policy `queue`. `default_timeout_ms` is **60000**. Queries, mode, limits, and both servos do not take the lock.
+
+## Quick Start
+
+```cpp
+#include <chrono>
+#include <iostream>
+#include <memory>
+#include <thread>
+#include <fabot/robot.hpp>
+
+using namespace std::chrono_literals;
+
+int main() {
+    auto conn = fabot::Robot::connect("127.0.0.1", 7557).get();
+    if (!conn) return 1;
+    auto robot = std::move(conn.value());
+    robot.wait_ready({"body"});
+
+    fabot::body::WaistMove req;
+    req.target = std::make_unique<fabot::body::WaistPose>();
+    req.target->x = 0.05;
+    req.target->z = 0.10;
+    req.target->phi = 0.0;
+    req.mode = fabot::types::TimingMode::DURATION;
+    req.duration = 3.0;
+
+    auto op = robot.body().move_waist(req);
+    for (auto snap = op.get(); !snap.is_terminal(); snap = op.get()) {
+        std::this_thread::sleep_for(100ms);
+    }
+    const auto final_snap = op.get();
+    const auto pose = robot.body().get_pose();
+    if (final_snap.result) {
+        std::cout << "success=" << final_snap.result->success
+                  << " z=" << pose.z << '\n';
+    }
+    return 0;
+}
+```
+
+## API Quick Index
+
+### State & Mode
+
+| Entry | Kind | Default timeout | Description |
+|-------|------|-----------------|-------------|
+| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | Torso joints as `JointState` |
+| [`get_pose`](#get_pose) | <ApiBadge kind="command" /> | `1000 ms` | Torso pose as `Pose3d` |
+| [`get_mode`](#get_mode) / [`set_mode`](#set_mode) | <ApiBadge kind="command" /> | `1000 ms` | Convenience returns `BodyMode`; request overload returns `Mode` |
+
+### Limits & Arrival Thresholds
+
+| Entry | Kind | Default timeout | Description |
+|-------|------|-----------------|-------------|
+| [Motion limits and default duration (16 commands)](#motion-limits--default-duration) | <ApiBadge kind="command" /> | `1000 ms` | Convenience returns `double`; request overload returns `Float64` |
+| [`get_arrival_thresholds`](#get_arrival_thresholds) / [`set_arrival_thresholds`](#set_arrival_thresholds) | <ApiBadge kind="command" /> | `1000 ms` | Joint tolerance and extra wait only (memory only) |
+
+### Real-time Servo
+
+| Entry | Kind | Default timeout | Description |
+|-------|------|-----------------|-------------|
+| [`servo_waist_twist`](#servo_waist_twist) | <ApiBadge kind="command" /> | `1000 ms` | Lift / turn / pitch speed ratios |
+| [`servo_pose`](#servo_pose) | <ApiBadge kind="command" /> | `1000 ms` | Component overload or a `Pose3d` request |
+
+### Motion, Channels & Events
+
+| Entry | Kind | Request | Resource | Description |
+|-------|------|---------|----------|-------------|
+| [`move_joint`](#move_joint) | <ApiBadge kind="operation" /> | [`JointMove`](#jointmove) | `body` | Default deadline 60 s |
+| [`move_joint_path`](#move_joint_path) | <ApiBadge kind="operation" /> | [`JointPath`](#jointpath) | `body` | At least 2 waypoints; 60 s |
+| [`move_waist`](#move_waist) | <ApiBadge kind="operation" /> | [`WaistMove`](#waistmove) | `body` | Absolute waist pose; 60 s |
+| [`move_waist_relative`](#move_waist_relative) | <ApiBadge kind="operation" /> | [`WaistMove`](#waistmove) | `body` | Waist increment; 60 s |
+| [`move_pose`](#move_pose) | <ApiBadge kind="operation" /> | [`PoseMove`](#posemove) | `body` | Absolute end pose; 60 s |
+| [`move_pose_relative`](#move_pose_relative) | <ApiBadge kind="operation" /> | [`PoseMove`](#posemove) | `body` | End increment; 60 s |
+| [`joint`](#joint) / [`pose`](#pose) | <ApiBadge kind="channel" /> | `JointState` / `Pose3d` | — | Two channels |
+| [`fault_changed`](#events) / [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | platform events | — | Faults and lifecycle |
+
+## Methods & Operations
+
+> Namespace `fabot::body`, class `BodyProxy`. Types are declared in `<fabot/generated/body_generated.h>`.
+
+### State & Mode
+
+#### get_joint
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+```cpp
+[[nodiscard]] ::fabot::types::JointState get_joint(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::types::JointState get_joint(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### get_pose
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+```cpp
+[[nodiscard]] ::fabot::types::Pose3d get_pose(
+    const std::string& frame_id = "",
+    const std::string& end_frame = "",
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::types::Pose3d get_pose(
+    const ::fabot::types::PoseQuery& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `frame_id` | `const std::string&` | `""` | Reference frame. Empty uses `base_link` |
+| `end_frame` | `const std::string&` | `""` | Controlled end. Empty uses the TCP or the flange |
+| `timeout` | `std::chrono::milliseconds` | `1000 ms` | Call timeout |
+
+#### get_mode
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+The convenience overload returns the enum. The request overload returns [`Mode`](#mode).
+
+```cpp
+[[nodiscard]] ::fabot::body::BodyMode get_mode(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::body::Mode get_mode(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### set_mode
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+```cpp
+[[nodiscard]] ::fabot::body::BodyMode set_mode(
+    ::fabot::body::BodyMode mode,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::body::Mode set_mode(
+    const ::fabot::body::Mode& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+### Motion Limits & Default Duration
+
+All 16 scalar commands have both overloads. Every default timeout is **1000 ms**. The convenience overload returns `double`. The request overload returns `Float64`.
+
+```cpp
+[[nodiscard]] double get_<param>(std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+[[nodiscard]] double set_<param>(double value, std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+[[nodiscard]] ::fabot::types::Float64 get_<param>(const ::fabot::types::Empty&, std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+[[nodiscard]] ::fabot::types::Float64 set_<param>(const ::fabot::types::Float64&, std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+| Getter | Setter | Unit | Description |
+|--------|--------|------|-------------|
+| `get_joint_velocity_limit` | `set_joint_velocity_limit` | `rad/s` | Joint angular speed cap |
+| `get_linear_velocity_limit` | `set_linear_velocity_limit` | `m/s` | Linear speed cap |
+| `get_angular_velocity_limit` | `set_angular_velocity_limit` | `rad/s` | Angular speed cap |
+| `get_joint_acceleration_limit` | `set_joint_acceleration_limit` | `rad/s²` | Joint angular acceleration cap |
+| `get_linear_acceleration_limit` | `set_linear_acceleration_limit` | `m/s²` | Linear acceleration cap |
+| `get_angular_acceleration_limit` | `set_angular_acceleration_limit` | `rad/s²` | Angular acceleration cap |
+| `get_joint_jerk_limit` | `set_joint_jerk_limit` | `rad/s³` | Joint jerk cap |
+| `get_default_duration` | `set_default_duration` | `s` | Duration used by `TimingMode::DEFAULT` |
+
+```cpp
+const double applied = robot.body().set_joint_velocity_limit(0.5);
+```
+
+### Arrival Thresholds
+
+#### get_arrival_thresholds
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+```cpp
+[[nodiscard]] ::fabot::body::ArrivalThresholds get_arrival_thresholds(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::body::ArrivalThresholds get_arrival_thresholds(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### set_arrival_thresholds
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+Replace the joint tolerance and the extra wait, and return the applied values. The write stays in memory. There is no pose-tolerance argument.
+
+```cpp
+[[nodiscard]] ::fabot::body::ArrivalThresholds set_arrival_thresholds(
+    double joint_tolerance = 0.02,
+    double wait_timeout = 5.0,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::body::ArrivalThresholds set_arrival_thresholds(
+    const ::fabot::body::ArrivalThresholds& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+### Real-time Servo
+
+:::warning Servo safety
+A servo sends one target and does not enter the `body` queue. Stop tracking by sending zero speed or switching back to a trajectory. See [Concurrency and Safety](../usage/basics/concurrency-and-safety.md).
+:::
+
+#### servo_waist_twist
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+`lift`, `turn`, and `pitch` lie in [-1, 1].
+
+```cpp
+[[nodiscard]] ::fabot::body::WaistTwist servo_waist_twist(
+    double lift,
+    double turn,
+    double pitch,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::body::WaistTwist servo_waist_twist(
+    const ::fabot::body::WaistTwist& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### servo_pose
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+```cpp
+[[nodiscard]] ::fabot::types::Pose3d servo_pose(
+    double x, double y, double z,
+    double qx = 0.0, double qy = 0.0, double qz = 0.0, double qw = 1.0,
+    const std::string& frame_id = "",
+    std::uint64_t stamp_ns = 0,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::types::Pose3d servo_pose(
+    const ::fabot::types::Pose3d& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+### Motion Operations
+
+The six Operations take a request only, take `body` (`queue`), and have `default_timeout_ms` 60000. Handles:
+
+```cpp
+const std::string& id() const noexcept;
+<Op>Snapshot get() const;     // feedback is Progress, result is Outcome
+<Op>Snapshot cancel() const;
+std::unique_ptr<OperationSubscription> on_event(std::function<void(<Op>Event)> cb) const;
+```
+
+:::note Shared motion timing fields (all 6 requests)
+`mode` defaults to `TimingMode::DEFAULT`. `duration`, `wait_timeout`, `velocity`, `acceleration`, and `jerk` default to `0.0`. `DURATION` requires `duration > 0`. `VELOCITY` requires `velocity > 0`. Struct tables below do not repeat these six fields.
+:::
+
+#### move_joint
+
+<ApiMetaBar kind="operation" resource="body · queue" cancellable />
+
+The target is the torso's four joint angles.
+
+```cpp
+[[nodiscard]] MoveJointOperation move_joint(const ::fabot::body::JointMove& request) const;
+```
+
+**Parameter**: [`JointMove`](#jointmove) · **Returns**: `MoveJointOperation`
+
+#### move_joint_path
+
+<ApiMetaBar kind="operation" resource="body · queue" cancellable />
+
+Provide at least two waypoints. The current joints connect to the first waypoint.
+
+```cpp
+[[nodiscard]] MoveJointPathOperation move_joint_path(const ::fabot::body::JointPath& request) const;
+```
+
+**Parameter**: [`JointPath`](#jointpath) · **Returns**: `MoveJointPathOperation`
+
+#### move_waist
+
+<ApiMetaBar kind="operation" resource="body · queue" cancellable />
+
+Absolute waist pose: `x` reach, `z` lift, `phi` pitch.
+
+```cpp
+[[nodiscard]] MoveWaistOperation move_waist(const ::fabot::body::WaistMove& request) const;
+```
+
+**Parameter**: [`WaistMove`](#waistmove) · **Returns**: `MoveWaistOperation`
+
+#### move_waist_relative
+
+<ApiMetaBar kind="operation" resource="body · queue" cancellable />
+
+`request.target` is an increment from the current waist pose. The request type matches `move_waist`.
+
+```cpp
+[[nodiscard]] MoveWaistRelativeOperation move_waist_relative(
+    const ::fabot::body::WaistMove& request) const;
+```
+
+**Parameter**: [`WaistMove`](#waistmove) · **Returns**: `MoveWaistRelativeOperation`
+
+#### move_pose
+
+<ApiMetaBar kind="operation" resource="body · queue" cancellable />
+
+```cpp
+[[nodiscard]] MovePoseOperation move_pose(const ::fabot::body::PoseMove& request) const;
+```
+
+**Parameter**: [`PoseMove`](#posemove) · **Returns**: `MovePoseOperation`
+
+#### move_pose_relative
+
+<ApiMetaBar kind="operation" resource="body · queue" cancellable />
+
+`request.target` is an increment from the current end pose. The request type matches `move_pose`.
+
+```cpp
+[[nodiscard]] MovePoseRelativeOperation move_pose_relative(
+    const ::fabot::body::PoseMove& request) const;
+```
+
+**Parameter**: [`PoseMove`](#posemove) · **Returns**: `MovePoseRelativeOperation`
+
+## Channels
+
+The default is `qos = fabot::client::QosProfile::Latest`. `on_frame` receives `std::variant<Frame, OperationError>`.
+
+| Method | Channel class | Frame | Payload |
+|--------|---------------|-------|---------|
+| [`joint`](#joint) | `JointChannel` | `JointChannelFrame` | `fabot::types::JointState` |
+| [`pose`](#pose) | `PoseChannel` | `PoseChannelFrame` | `fabot::types::Pose3d` |
+
+#### joint
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] JointChannel joint(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+#### pose
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] PoseChannel pose(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+```cpp
+auto ch = robot.body().joint();
+auto sub = ch.on_frame([](fabot::body::JointChannelEvent ev) {
+    if (const auto* frame = std::get_if<fabot::body::JointChannelFrame>(&ev)) {
+        if (!frame->payload.positions.empty()) {
+            std::cout << frame->sequence << " q0=" << frame->payload.positions[0] << '\n';
+        }
+    }
+});
+sub.reset();
+ch.close();
+```
+
+## Events
+
+`robot.body().events()` returns `fabot::body::BodyEvents`. There are no module-specific events.
+
+:::warning Callback thread
+Callbacks run on the SDK I/O thread. Keep them short and do not call blocking proxy methods. Check `Result<T>` before reading the payload.
+:::
+
+| Entry | Callback argument | Description |
+|-------|-------------------|-------------|
+| `events().fault_changed().subscribe(cb)` | `Result<fabot::body::FaultChangedEvent>` | Fault set changed |
+| `events().lifecycle_changed().subscribe(cb)` | `Result<fabot::client::LifecycleChangedEvent>` | Lifecycle or health changed |
+| `events().subscribe(cb)` | `Result<fabot::client::Event>` | Every event on this slot |
+
+## Types & Enums
+
+### BodyMode
+
+| Value | Number | Description |
+|-------|--------|-------------|
+| `FREE` | `0` | Torso moves as a redundant degree of freedom for the arms |
+| `RELATIVE` | `1` | Hold an upright or relative orientation |
+| `TRACKING` | `2` | Track a 6D torso pose |
+| `LOCK` | `3` | Lock the current joints and pose |
+| `HEAD_COUPLED` | `4` | Move together with the head |
+| `CUSTOM_LOCK` | `5` | Lock degrees of freedom with a custom axis mask |
+
+### Mode
+
+Request-overload wrapper. Field `mode`, default `BodyMode::FREE`.
+
+### WaistPose
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `x` | `double` | `0.0` | Forward reach, metres |
+| `z` | `double` | `0.0` | Lift, metres |
+| `phi` | `double` | `0.0` | Pitch, radians |
+
+### WaistTwist
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `lift` | `double` | `0.0` | Lift ratio in [-1, 1]. Positive is up |
+| `turn` | `double` | `0.0` | Yaw ratio in [-1, 1]. Positive turns left |
+| `pitch` | `double` | `0.0` | Pitch ratio in [-1, 1]. Positive pitches forward |
+
+### ArrivalThresholds
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `joint_tolerance` | `double` | `0.02` | Joint tolerance (rad) |
+| `wait_timeout` | `double` | `5.0` | Extra arrival wait (s) |
+
+There are no pose-tolerance fields.
+
+### JointMove
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `target` | `std::unique_ptr<fabot::types::JointPositions>` | null | Four-DoF joint target |
+| `tolerance` | `double` | `0.0` | Joint tolerance. `0` uses the default |
+| `mode` / `duration` / `wait_timeout` / `velocity` / `acceleration` / `jerk` | see above | `DEFAULT` / `0.0` | Shared timing fields |
+
+### JointPath
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `waypoints` | `std::vector<std::unique_ptr<fabot::types::JointPositions>>` | empty | At least 2 waypoints |
+| `tolerance` | `double` | `0.0` | Final joint tolerance |
+| `mode` / `duration` / `wait_timeout` / `velocity` / `acceleration` / `jerk` | see above | `DEFAULT` / `0.0` | Shared timing fields |
+
+### WaistMove
+
+Shared by `move_waist` and `move_waist_relative`. On the relative call, `target` is an increment.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `target` | `std::unique_ptr<WaistPose>` | null | Absolute or incremental waist pose |
+| `position_tolerance` / `orientation_tolerance` | `double` | `0.0` | `0` uses the default |
+| `mode` / `duration` / `wait_timeout` / `velocity` / `acceleration` / `jerk` | see above | `DEFAULT` / `0.0` | Shared timing fields |
+
+### PoseMove
+
+Shared by `move_pose` and `move_pose_relative`. On the relative call, `target` is an increment.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `target` | `std::unique_ptr<fabot::types::Pose3d>` | null | Absolute or incremental pose |
+| `end_frame` | `std::string` | `""` | Controlled end |
+| `position_tolerance` / `orientation_tolerance` | `double` | `0.0` | `0` uses the default |
+| `mode` / `duration` / `wait_timeout` / `velocity` / `acceleration` / `jerk` | see above | `DEFAULT` / `0.0` | Shared timing fields |
+
+## Status, Faults & Concurrency
+
+This module has no status bag. Read kinematics with `get_joint()` / `get_pose()` or the channels. Read health with `health()` / `get_lifecycle()` / `get_faults()`.
+
+### Resource Locking
+
+| Resource | Policy | Default deadline | Holders | Unlocked |
+|----------|--------|------------------|---------|----------|
+| `body` | `queue` | `60000 ms` | All 6 `move_*` Operations | Queries, mode, limits, arrival thresholds, both servos |
+
+Motions on the lock run in submission order. Handles accept `cancel()`. Typical failures: `duration <= 0` under `DURATION`, `velocity <= 0` under `VELOCITY`, or fewer than 2 waypoints.
+
+<ApiDetails summary="Shared Proxy members (common to every capability slot)">
+
+`BodyProxy` includes the standard skeleton. See [C++ API Reference Overview · The Shared Proxy Skeleton](./index.md#the-shared-proxy-skeleton):
+
+- **Health and lifecycle**: `health()`, `get_lifecycle()`, `get_slot_status()`, `get_faults()`, `self_check()`, `ping()`
+- **Handle and configuration**: `handle()`, `events()`, `get_config()`, `set_config()`
+
+</ApiDetails>
+
+## See Also
+
+- [C++ Body Example](../examples/body.md)
+- [C++ API Reference Overview](./index.md) · [Core Types and Enums](./types.md)
+- [Differences from Python](../usage/testing/migration.md)
+- [Python Body Reference](../../python/reference/body.md)

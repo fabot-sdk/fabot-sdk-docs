@@ -1,0 +1,973 @@
+---
+title: 相机 Camera
+status: draft
+description: "C++ 相机能力参考：CameraProxy 上会话、抓帧、标定与成像命令的双重载，12 路通道，以及状态袋、故障和 camera_device 队列。"
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# 相机 Camera
+
+<ApiHeader
+  id="camera"
+  slots={['robot.head_camera()', 'robot.chest_camera()', 'robot.waist_camera()', 'robot.left_wrist_camera()', 'robot.right_wrist_camera()']}
+  domain="perception"
+  version="1.1.0"
+  resource="camera_device (queue)"
+  importPath="#include <fabot/capabilities/camera/camera_proxy.hpp>"
+  summary="fabot::camera::CameraProxy 提供彩色、深度、配准深度、红外、置信度、点云与 IMU，以及标定、成像和一次多流抓帧。五个槽位同一套 API，各自独立。命令都有便捷重载和 request 结构体重载。"
+  traits={[
+    { label: '8 Commands · 双重载', kind: 'command' },
+    { label: '无 Operation', kind: 'neutral' },
+    { label: '12 Channels', kind: 'channel' },
+    { label: '支持 get_slot_status()', kind: 'property' },
+  ]}
+/>
+
+## 核心概念与工作模型
+
+`robot.head_camera()`、`chest_camera()`、`waist_camera()`、`left_wrist_camera()`、`right_wrist_camera()` 各持有自己的会话和 `camera_device` 队列，可以同时出流。同一槽位上的 `open`、`close`、`set_imaging` 按提交顺序排队。
+
+能力激活后设备通常已经在出流。要改分辨率、配准、多流时间配对或 IMU 时再调用 `open`。`close` 停止该槽位的全部流。
+
+```mermaid
+flowchart LR
+    Session["会话\nopen / close / get_state"] --> Streams["流\ncolor · depth · infrared · imu"]
+    Streams --> Grab["抓帧 capture\nFrameSet"]
+    Streams --> Live["通道\non_frame"]
+    Calib["标定与成像"] --> Session
+```
+
+- **会话、流、抓帧是三层**。`open` / `close` / `get_state` 管会话。流是正在输出的彩色、深度、红外、IMU。`capture` 取回一帧 `FrameSet`。图像通道用 `on_frame` 持续接收。
+- **空间配准和时间配对是两件事**。`registration_mode` 决定是否产出配准到彩色的深度。`enable_stream_sync` 决定 `FrameSet.sync_status`。`depth` 始终是原始深度光学系；配准深度只在 `registered_depth` 和 `FrameSet.registered_depth`。
+- **传输**。`FrameTransportHint::AUTO` 在本机可以映射共享内存时优先走共享内存，否则改为内联。从共享内存读出像素失败时，只要当前提示还不是 `INLINE_REQUIRED`，客户端会改成内联并重试一次。`SHM_ONLY` 只请求共享内存，但读出失败时同样会走这一次内联重试。`INLINE_REQUIRED` 把像素放进响应体。空的 `client_boot_id` 会在发送前填上本机启动标识。调用方看到的 `ImageFrame::data` 已经是像素字节。
+- **错误模型**。同步传输或超时抛出异常。这些命令的返回值不是带 `outcome` 的包装体。缺流时 `FrameSet` 里对应的 `std::unique_ptr` 为空，或 `data` 为空。解引用前先判断。
+- **单位**。`stamp_ns` 等为纳秒，`0` 表示最新。曝光为微秒。`temperature_c` 为摄氏度。深度为米。`depth_scale` 为米 / LSB。IMU 线加速度为米/秒²，角速度为弧度/秒。
+- **超时类型**都是 `std::chrono::milliseconds`。`capture` 有两个时间：请求里的 `timeout_ms`（默认 8000）和调用超时 `timeout`（默认 10000 ms）。
+
+`SessionState` 是会话命令的返回体。`get_slot_status()` 再经 `parse_status` 得到的 [`Status`](#status) 是另一份状态袋。
+
+## 快速上手
+
+```cpp
+#include <chrono>
+#include <iostream>
+#include <vector>
+#include <fabot/robot.hpp>
+
+using namespace std::chrono_literals;
+
+int main() {
+    auto conn = fabot::Robot::connect("127.0.0.1", 7557).get();
+    if (!conn) return 1;
+    auto robot = std::move(conn.value());
+    robot.wait_ready({"head_camera"});
+
+    auto& cam = robot.head_camera();
+    fabot::camera::SessionConfig cfg;
+    auto state = cam.open(cfg);
+    if (state.state != fabot::camera::DeviceState::STREAMING) {
+        std::cerr << state.status_message << '\n';
+        return 1;
+    }
+
+    std::vector<fabot::camera::StreamKind> streams{
+        fabot::camera::StreamKind::COLOR,
+        fabot::camera::StreamKind::DEPTH,
+    };
+    auto frames = cam.capture(streams);
+    if (!frames.color || frames.color->data.empty()) {
+        std::cerr << "empty color frame seq=" << frames.sequence << '\n';
+    } else {
+        std::cout << frames.sequence << ' '
+                  << frames.color->width << 'x' << frames.color->height
+                  << " bytes=" << frames.color->data.size() << '\n';
+    }
+
+    cam.close();
+    return 0;
+}
+```
+
+## API 速查索引
+
+### 会话
+
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`get_info`](#get_info) | <ApiBadge kind="command" /> | `1000 ms` | — | 设备身份、支持的流与 profile |
+| [`get_state`](#get_state) | <ApiBadge kind="command" /> | `1000 ms` | — | 当前会话快照 |
+| [`open`](#open) | <ApiBadge kind="command" /> | `5000 ms` | `camera_device` | 按 profile 打开或重开会话 |
+| [`close`](#close) | <ApiBadge kind="command" /> | `3000 ms` | `camera_device` | 关闭会话并停止全部流 |
+
+### 成像与标定
+
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`get_calibration`](#get_calibration) | <ApiBadge kind="command" /> | `1000 ms` | — | 内参、外参与深度量程 |
+| [`get_imaging`](#get_imaging) | <ApiBadge kind="command" /> | `1000 ms` | — | 读取曝光、白平衡、发射器 |
+| [`set_imaging`](#set_imaging) | <ApiBadge kind="command" /> | `2000 ms` | `camera_device` | 写入成像参数并返回生效状态 |
+
+### 抓帧
+
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`capture`](#capture) | <ApiBadge kind="command" /> | `10000 ms` | — | 抓取一帧 `FrameSet`。请求内等待默认 8000 ms，调用超时默认 10000 ms |
+
+### 通道与事件
+
+| 入口 | 类型 | 说明 |
+|------|------|------|
+| [`frameset`](#frameset) | <ApiBadge kind="channel" /> | 多流成帧，payload 为 `FrameSet` |
+| [`color`](#color) / [`depth`](#depth) / [`registered_depth`](#registered_depth) | <ApiBadge kind="channel" /> | 彩色、原始深度、配准深度 |
+| [`infrared`](#infrared) / [`infrared_left`](#infrared_left) / [`infrared_right`](#infrared_right) / [`confidence`](#confidence) | <ApiBadge kind="channel" /> | 红外与置信度 |
+| [`points`](#points) / [`imu`](#imu) | <ApiBadge kind="channel" /> | 点云与 IMU |
+| [`rtsp`](#rtsp) / [`webrtc`](#webrtc) | <ApiBadge kind="channel" /> | 预览端点，`info()` 返回 `MediaEndpoint` |
+| [`camera_session_changed`](#事件) / [`camera_calibration_changed`](#事件) / [`camera_device_connection_changed`](#事件) | <ApiBadge kind="event" /> | 会话、标定、设备连断 |
+
+## 方法
+
+> 命名空间 `fabot::camera`，代理 `CameraProxy`。每个 Command 都有便捷重载和 request 结构体重载。嵌套 `std::unique_ptr` 解引用前必须判空。标定入口是 `get_calibration`。
+
+### 会话
+
+#### get_info
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+读取厂商、型号、序列号、连接方式和设备声明支持的流。
+
+```cpp
+[[nodiscard]] ::fabot::camera::DeviceInfo get_info(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::camera::DeviceInfo get_info(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+**返回**：[`DeviceInfo`](#deviceinfo)
+
+#### get_state
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+读取当前会话：开关、同步角色、配准、标定代际、活跃流与温度。
+
+```cpp
+[[nodiscard]] ::fabot::camera::SessionState get_state(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::camera::SessionState get_state(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+**返回**：[`SessionState`](#sessionstate)
+
+#### open
+
+<ApiMetaBar kind="command" timeout="5000 ms" resource="camera_device · queue" overloads="双重载" />
+
+打开或重开会话。便捷重载的 `profiles` 没有缺省值，传入的 vector 会写入请求；空 vector 就是空列表。`open({})` 会在两个重载之间产生歧义，请传入具名 `SessionConfig`，或传入类型写明的 `std::vector<std::unique_ptr<StreamProfile>>`。
+
+```cpp
+[[nodiscard]] ::fabot::camera::SessionState open(
+    std::vector<std::unique_ptr<::fabot::camera::StreamProfile>> profiles,
+    bool enable_stream_sync = true,
+    ::fabot::camera::RegistrationMode registration_mode =
+        ::fabot::camera::RegistrationMode::NONE,
+    bool enable_imu = false,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+
+[[nodiscard]] ::fabot::camera::SessionState open(
+    const ::fabot::camera::SessionConfig& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `profiles` | `std::vector<std::unique_ptr<StreamProfile>>` | <ApiBadge kind="required" /> | 要打开的流配置；空 vector 会原样写入 |
+| `enable_stream_sync` | `bool` | `true` | 是否做多流时间配对 |
+| `registration_mode` | `RegistrationMode` | `NONE` | 像素配准 |
+| `enable_imu` | `bool` | `false` | 是否打开 IMU |
+| `request` | `const SessionConfig&` | <ApiBadge kind="required" /> | 请求体重载，字段见 [`SessionConfig`](#sessionconfig) |
+| `timeout` | `std::chrono::milliseconds` | `5000 ms` | 调用超时 |
+
+**返回**：[`SessionState`](#sessionstate)
+
+#### close
+
+<ApiMetaBar kind="command" timeout="3000 ms" resource="camera_device · queue" overloads="双重载" />
+
+关闭会话并停止该槽位全部流。
+
+```cpp
+[[nodiscard]] ::fabot::camera::SessionState close(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::camera::SessionState close(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+**返回**：[`SessionState`](#sessionstate)
+
+### 成像与标定
+
+:::note 成像哨兵
+便捷重载的 `color`、`depth`、`ae_strategy` 都没有缺省值。控制体里的 `KEEP` 和 `-1` 是结构体缺省哨兵，表示该字段不指定新值。`ImagingState::ae_strategy` 的结构体缺省是 `STANDARD`，`ImagingPatch::ae_strategy` 的缺省是 `KEEP`。
+:::
+
+#### get_calibration
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+读取内参、深度到彩色 / 左右红外 / IMU 到彩色的外参、双目基线、深度换算系数和有效深度范围。`generation` 变化后应重新读取。
+
+```cpp
+[[nodiscard]] ::fabot::camera::CameraCalibration get_calibration(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::camera::CameraCalibration get_calibration(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+**返回**：[`CameraCalibration`](#cameracalibration)。内参与外参指针可能为空。
+
+#### get_imaging
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+读取当前彩色、深度成像参数和自动曝光策略。
+
+```cpp
+[[nodiscard]] ::fabot::camera::ImagingState get_imaging(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::camera::ImagingState get_imaging(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+**返回**：[`ImagingState`](#imagingstate)
+
+#### set_imaging
+
+<ApiMetaBar kind="command" timeout="2000 ms" resource="camera_device · queue" overloads="双重载" />
+
+写入成像参数并返回生效后的状态。
+
+```cpp
+[[nodiscard]] ::fabot::camera::ImagingState set_imaging(
+    const ::fabot::camera::ColorImagingControl& color,
+    const ::fabot::camera::DepthImagingControl& depth,
+    ::fabot::camera::AutoExposureStrategy ae_strategy,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{2000}) const;
+
+[[nodiscard]] ::fabot::camera::ImagingState set_imaging(
+    const ::fabot::camera::ImagingPatch& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{2000}) const;
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `color` | `const ColorImagingControl&` | <ApiBadge kind="required" /> | 彩色曝光、白平衡、工频 |
+| `depth` | `const DepthImagingControl&` | <ApiBadge kind="required" /> | 深度曝光、发射器、LDP |
+| `ae_strategy` | `AutoExposureStrategy` | <ApiBadge kind="required" /> | 自动曝光策略 |
+| `request` | `const ImagingPatch&` | <ApiBadge kind="required" /> | 请求体重载 |
+| `timeout` | `std::chrono::milliseconds` | `2000 ms` | 调用超时 |
+
+**返回**：[`ImagingState`](#imagingstate)
+
+```cpp
+fabot::camera::ColorImagingControl color;
+color.exposure = std::make_unique<fabot::camera::SensorExposureControl>();
+color.exposure->exposure_us = 8000;
+fabot::camera::DepthImagingControl depth;
+auto applied = cam.set_imaging(
+    color, depth, fabot::camera::AutoExposureStrategy::MOTION_PRIORITY);
+```
+
+### 抓帧
+
+#### capture
+
+<ApiMetaBar kind="command" timeout="10000 ms" overloads="双重载" />
+
+抓取一帧多流集合。不占用 `camera_device`。`streams` 没有缺省值，传入的列表会原样写入请求。空的花括号会同时匹配两个重载，请使用具名 `std::vector<StreamKind>` 或具名 `CaptureOptions`。
+
+```cpp
+[[nodiscard]] ::fabot::camera::FrameSet capture(
+    const std::vector<::fabot::camera::StreamKind>& streams,
+    bool wait_for_fresh = true,
+    std::uint32_t max_age_ms = 500,
+    std::uint32_t timeout_ms = 8000,
+    ::fabot::camera::FrameTransportHint transport_hint =
+        ::fabot::camera::FrameTransportHint::AUTO,
+    const std::string& client_boot_id = "",
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
+
+[[nodiscard]] ::fabot::camera::FrameSet capture(
+    const ::fabot::camera::CaptureOptions& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `streams` | `const std::vector<StreamKind>&` | <ApiBadge kind="required" /> | 要抓的流 |
+| `wait_for_fresh` | `bool` | `true` | 是否等待新帧 |
+| `max_age_ms` | `std::uint32_t` | `500` | 可接受的缓存帧年龄（毫秒） |
+| `timeout_ms` | `std::uint32_t` | `8000` | 写入请求的抓帧等待（毫秒） |
+| `transport_hint` | `FrameTransportHint` | `AUTO` | 共享内存或内联 |
+| `client_boot_id` | `const std::string&` | `""` | 空串会在发送前填上本机启动标识 |
+| `request` | `const CaptureOptions&` | <ApiBadge kind="required" /> | 请求体重载 |
+| `timeout` | `std::chrono::milliseconds` | `10000 ms` | 本次调用超时，独立于 `timeout_ms` |
+
+**返回**：[`FrameSet`](#type-frameset)。缺流的 `unique_ptr` 为空。
+
+## 数据通道
+
+打开通道即建立租约。图像、点云、IMU 和 `frameset` 提供 `id()`、`descriptor()`、`on_frame(cb)`、`renew()`、`close()`。回调参数是 `std::variant<Frame, OperationError>`。`rtsp` / `webrtc` 没有 `on_frame`，用 `info()` 读取端点。默认 `qos = fabot::client::QosProfile::Latest`。
+
+帧信封只定义一次：`channel_id`（`std::string`）、`sequence`（`std::uint64_t`）、`timestamp_us`（`std::uint64_t`）、`payload`（下表类型，按值存放）。
+
+| 方法 | 通道类 | payload | 说明 |
+|------|--------|---------|------|
+| [`frameset`](#frameset) | `FramesetChannel` | [`FrameSet`](#type-frameset) | 同一时刻的多流快照 |
+| [`color`](#color) | `ColorChannel` | [`ImageFrame`](#imageframe) | 彩色 |
+| [`depth`](#depth) | `DepthChannel` | [`ImageFrame`](#imageframe) | 原始深度光学系 |
+| [`registered_depth`](#registered_depth) | `RegisteredDepthChannel` | [`ImageFrame`](#imageframe) | 配准到彩色的深度 |
+| [`infrared`](#infrared) | `InfraredChannel` | [`ImageFrame`](#imageframe) | 红外 |
+| [`infrared_left`](#infrared_left) | `InfraredLeftChannel` | [`ImageFrame`](#imageframe) | 左红外 |
+| [`infrared_right`](#infrared_right) | `InfraredRightChannel` | [`ImageFrame`](#imageframe) | 右红外 |
+| [`confidence`](#confidence) | `ConfidenceChannel` | [`ImageFrame`](#imageframe) | 置信度 |
+| [`points`](#points) | `PointsChannel` | [`PointCloud`](#pointcloud) | 点云 |
+| [`imu`](#imu) | `ImuChannel` | [`ImuSample`](#imusample) | IMU |
+| [`rtsp`](#rtsp) | `RtspChannel` | [`MediaEndpoint`](#mediaendpoint) | `info()`，无帧回调 |
+| [`webrtc`](#webrtc) | `WebrtcChannel` | [`MediaEndpoint`](#mediaendpoint) | `info()`，无帧回调 |
+
+#### frameset
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] FramesetChannel frameset(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+`FramesetChannelFrame::payload` 为 [`FrameSet`](#type-frameset)。这一路直接解码 `FrameSet`，之后不会再从共享内存把像素补进 `data`。
+
+#### color
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] ColorChannel color(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+```cpp
+auto ch = robot.head_camera().color();
+auto sub = ch.on_frame([](fabot::camera::ColorChannelEvent ev) {
+    if (const auto* frame = std::get_if<fabot::camera::ColorChannelFrame>(&ev)) {
+        std::cout << frame->sequence << ' ' << frame->payload.width << '\n';
+    }
+});
+sub.reset();
+ch.close();
+```
+
+其余图像通道把事件类型换成自己的 `*ChannelEvent` / `*ChannelFrame`，payload 仍是 [`ImageFrame`](#imageframe)。`points` 的 payload 是 [`PointCloud`](#pointcloud)，`imu` 的 payload 是 [`ImuSample`](#imusample)，`frameset` 的 payload 是 [`FrameSet`](#type-frameset)。
+
+#### depth
+
+<ApiMetaBar kind="channel" />
+
+原始深度，坐标系与彩色不同。
+
+```cpp
+[[nodiscard]] DepthChannel depth(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+#### registered_depth
+
+<ApiMetaBar kind="channel" />
+
+配准到彩色的深度。未开启配准时这一路可能为空。
+
+```cpp
+[[nodiscard]] RegisteredDepthChannel registered_depth(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+#### infrared
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] InfraredChannel infrared(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+#### infrared_left
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] InfraredLeftChannel infrared_left(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+#### infrared_right
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] InfraredRightChannel infrared_right(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+#### confidence
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] ConfidenceChannel confidence(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+#### points
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] PointsChannel points(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+payload 为 [`PointCloud`](#pointcloud)。
+
+#### imu
+
+<ApiMetaBar kind="channel" />
+
+需要会话里 `enable_imu == true` 才会有采样。
+
+```cpp
+[[nodiscard]] ImuChannel imu(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+payload 为 [`ImuSample`](#imusample)。
+
+#### rtsp
+
+<ApiMetaBar kind="channel" />
+
+RTSP 预览端点。没有 `on_frame`。
+
+```cpp
+[[nodiscard]] RtspChannel rtsp(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+```cpp
+auto endpoint = robot.head_camera().rtsp().info();
+std::cout << endpoint.uri << ' ' << endpoint.width << '\n';
+```
+
+**`info()`**：[`MediaEndpoint`](#mediaendpoint)
+
+#### webrtc
+
+<ApiMetaBar kind="channel" />
+
+WebRTC 预览端点。读取方式与 [`rtsp`](#rtsp) 相同。
+
+```cpp
+[[nodiscard]] WebrtcChannel webrtc(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+## 事件
+
+通过 `robot.head_camera().events()` 取得 `fabot::camera::CameraEvents`。`subscribe` 返回 `fabot::client::SubscriptionToken`。回调参数是 `fabot::client::Result<T>`，读取载荷前先判断成功。
+
+:::warning 回调线程约束
+事件回调运行在 SDK I/O 线程，必须保持轻量，禁止调用任何阻塞代理方法。
+:::
+
+| 入口 | 回调参数 | 载荷 | 说明 |
+|------|----------|------|------|
+| `events().camera_session_changed().subscribe(cb)` | `Result<CameraSessionChangedEvent>` | `camera_session`：[`SessionState`](#sessionstate) | 会话状态变化 |
+| `events().camera_calibration_changed().subscribe(cb)` | `Result<CameraCalibrationChangedEvent>` | `camera_calibration`：[`CameraCalibration`](#cameracalibration) | 标定更新 |
+| `events().camera_device_connection_changed().subscribe(cb)` | `Result<CameraDeviceConnectionChangedEvent>` | `camera_device_connection`：[`DeviceConnectionEvent`](#deviceconnectionevent) | 设备连接或断开 |
+| `events().fault_changed().subscribe(cb)` | `Result<FaultChangedEvent>` | `faults`：`Faults` | 故障集合变化 |
+| `events().lifecycle_changed().subscribe(cb)` | `Result<LifecycleChangedEvent>` | 生命周期快照 | 生命周期或健康度变化 |
+| `events().subscribe(cb)` | `Result<fabot::client::Event>` | 原始事件 | 该槽位的全部事件 |
+
+## 数据类型与枚举
+
+类型在命名空间 `fabot::camera`，由 `camera_proxy.hpp` 带入的生成头提供。下面是空对象的初值。`std::string` 缺省为空串。指针缺省为空。
+
+### 会话与设备
+
+#### SessionState
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `slot` | `std::string` | `""` | 槽位 id |
+| `state` | [`DeviceState`](#devicestate) | `UNKNOWN` | 会话状态 |
+| `sync_mode` | [`HardwareSyncMode`](#hardwaresyncmode) | `STANDALONE` | 硬件同步角色 |
+| `registration_mode` | [`RegistrationMode`](#registrationmode) | `NONE` | 像素配准 |
+| `enable_stream_sync` | `bool` | `true` | 多流时间配对 |
+| `calibration_generation` | `std::uint64_t` | `0` | 标定代际 |
+| `active_streams` | `std::vector<std::unique_ptr<ActiveStreamStatus>>` | 空 | 当前活跃流 |
+| `awaiting_external_trigger` | `bool` | `false` | 是否在等外部触发 |
+| `temperature_c` | `float` | `0` | 摄氏度 |
+| `status_message` | `std::string` | `""` | 状态说明 |
+
+#### ActiveStreamStatus
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `profile` | `std::unique_ptr<StreamProfile>` | 空 | 该流的配置 |
+| `measured_fps` | `float` | `0` | 实测帧率 |
+| `delivered_frames` | `std::uint64_t` | `0` | 已交付帧数 |
+| `dropped_frames` | `std::uint64_t` | `0` | 丢弃帧数 |
+| `last_stamp_ns` | `std::uint64_t` | `0` | 最近一帧时间戳（纳秒） |
+
+#### DeviceInfo
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `slot` | `std::string` | `""` | 槽位 id |
+| `vendor` | `std::string` | `""` | 厂商 |
+| `model` | `std::string` | `""` | 型号 |
+| `serial_number` | `std::string` | `""` | 序列号 |
+| `firmware_version` | `std::string` | `""` | 固件版本 |
+| `connection_type` | [`ConnectionType`](#connectiontype) | `UNKNOWN` | 物理连接 |
+| `supported_streams` | `std::vector<StreamKind>` | 空 | 支持的流 |
+| `supported_profiles` | `std::vector<std::unique_ptr<StreamProfile>>` | 空 | 支持的 profile |
+| `supports_hardware_registration` | `bool` | `false` | 硬件配准 |
+| `supports_software_registration` | `bool` | `false` | 软件配准 |
+| `supports_hardware_sync` | `bool` | `false` | 硬件同步 |
+| `supports_software_trigger` | `bool` | `false` | 软件触发 |
+| `has_imu` | `bool` | `false` | 是否带 IMU |
+| `has_emitter` | `bool` | `false` | 是否带红外发射器 |
+
+#### StreamProfile
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `stream` | [`StreamKind`](#streamkind) | `UNKNOWN` | 流类型 |
+| `width` | `std::uint32_t` | `0` | 宽（像素） |
+| `height` | `std::uint32_t` | `0` | 高（像素） |
+| `fps` | `std::uint32_t` | `0` | 帧率 |
+| `format` | [`PixelFormat`](#pixelformat) | `UNKNOWN` | 像素格式 |
+
+#### DeviceConnectionEvent
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `slot` | `std::string` | `""` | 槽位 id |
+| `connected` | `bool` | `false` | 当前是否已连接 |
+| `serial_number` | `std::string` | `""` | 序列号 |
+| `state` | [`DeviceState`](#devicestate) | `UNKNOWN` | 连接变化时的设备状态 |
+| `timestamp_ns` | `std::uint64_t` | `0` | 时间戳（纳秒） |
+
+#### SessionConfig
+
+`open` 的请求体。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `profiles` | `std::vector<std::unique_ptr<StreamProfile>>` | 空 | 流配置；空列表会原样发送 |
+| `enable_stream_sync` | `bool` | `true` | 多流时间配对 |
+| `registration_mode` | [`RegistrationMode`](#registrationmode) | `NONE` | 像素配准 |
+| `enable_imu` | `bool` | `false` | 是否打开 IMU |
+
+### 标定
+
+#### CameraCalibration
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `slot` | `std::string` | `""` | 槽位 id |
+| `generation` | `std::uint64_t` | `0` | 标定代际 |
+| `depth_scale` | `float` | `0.001` | 米 / LSB |
+| `min_depth_m` | `float` | `0.02` | 有效深度下限（米） |
+| `max_depth_m` | `float` | `10` | 有效深度上限（米） |
+| `color` | `std::unique_ptr<OpticalIntrinsics>` | 空 | 彩色内参 |
+| `depth` | `std::unique_ptr<OpticalIntrinsics>` | 空 | 原始深度内参 |
+| `registered_depth` | `std::unique_ptr<OpticalIntrinsics>` | 空 | 配准深度内参 |
+| `infrared` | `std::unique_ptr<OpticalIntrinsics>` | 空 | 红外内参 |
+| `infrared_left` | `std::unique_ptr<OpticalIntrinsics>` | 空 | 左红外内参 |
+| `infrared_right` | `std::unique_ptr<OpticalIntrinsics>` | 空 | 右红外内参 |
+| `depth_to_color` | `std::unique_ptr<fabot::types::Transform3d>` | 空 | 深度光学系到彩色光学系 |
+| `infrared_left_to_right` | `std::unique_ptr<fabot::types::Transform3d>` | 空 | 左红外到右红外 |
+| `imu_to_color` | `std::unique_ptr<fabot::types::Transform3d>` | 空 | IMU 到彩色光学系 |
+| `stereo_baseline` | `std::unique_ptr<StereoBaseline>` | 空 | 双目基线 |
+
+#### OpticalIntrinsics
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `stream` | [`StreamKind`](#streamkind) | `UNKNOWN` | 所属流 |
+| `registered_to` | [`StreamKind`](#streamkind) | `UNKNOWN` | 配准目标 |
+| `frame_id` | `std::string` | `""` | 光学坐标系名 |
+| `width` | `std::uint32_t` | `0` | 宽（像素） |
+| `height` | `std::uint32_t` | `0` | 高（像素） |
+| `fx` / `fy` / `cx` / `cy` | `float` | `0` | 焦距与主点（像素） |
+| `distortion_model` | [`DistortionModel`](#distortionmodel) | `UNKNOWN` | 畸变模型 |
+| `distortion` | `std::vector<float>` | 空 | 畸变系数 |
+| `rectification_matrix` | `std::vector<float>` | 空 | 校正矩阵，按行展开 |
+| `projection_matrix` | `std::vector<float>` | 空 | 投影矩阵，按行展开 |
+| `binning_x` | `std::uint32_t` | `1` | 水平合并 |
+| `binning_y` | `std::uint32_t` | `1` | 垂直合并 |
+| `roi` | `std::unique_ptr<RegionOfInterest>` | 空 | 感兴趣区域 |
+
+#### RegionOfInterest
+
+`x_offset`、`y_offset`、`width`、`height` 都是 `std::uint32_t`，缺省 `0`。`do_rectify` 缺省 `false`。
+
+#### StereoBaseline
+
+`baseline_m` 与 `reference_plane_distance_m` 都是 `float`，缺省 `0`，单位米。
+
+### 成像控制
+
+#### ImagingState
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `slot` | `std::string` | `""` | 槽位 id |
+| `color` | `std::unique_ptr<ColorImagingControl>` | 空 | 彩色成像 |
+| `depth` | `std::unique_ptr<DepthImagingControl>` | 空 | 深度成像 |
+| `ae_strategy` | [`AutoExposureStrategy`](#autoexposurestrategy) | `STANDARD` | 自动曝光策略 |
+
+#### ImagingPatch
+
+`set_imaging` 的请求体。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `color` | `std::unique_ptr<ColorImagingControl>` | 空 | 彩色成像 |
+| `depth` | `std::unique_ptr<DepthImagingControl>` | 空 | 深度成像 |
+| `ae_strategy` | [`AutoExposureStrategy`](#autoexposurestrategy) | `KEEP` | 缺省表示不指定新策略 |
+
+#### ColorImagingControl
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `exposure` | `std::unique_ptr<SensorExposureControl>` | 空 | 曝光与增益 |
+| `white_balance_mode` | [`WhiteBalanceMode`](#whitebalancemode) | `KEEP` | 白平衡模式 |
+| `white_balance_k` | `std::int32_t` | `-1` | 色温（K）；`-1` 表示不指定 |
+| `power_line_frequency` | [`PowerLineFrequency`](#powerlinefrequency) | `KEEP` | 工频抗闪 |
+
+#### DepthImagingControl
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `exposure` | `std::unique_ptr<SensorExposureControl>` | 空 | 曝光与增益 |
+| `emitter` | [`TriState`](#tristate) | `KEEP` | 红外发射器 |
+| `emitter_power` | `std::int32_t` | `-1` | 发射器功率；`-1` 表示不指定 |
+| `ldp` | [`TriState`](#tristate) | `KEEP` | 激光近距保护 |
+
+#### SensorExposureControl
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `mode` | [`ExposureMode`](#exposuremode) | `KEEP` | 自动或手动 |
+| `exposure_us` | `std::int32_t` | `-1` | 曝光（微秒）；`-1` 表示不指定 |
+| `gain` | `std::int32_t` | `-1` | 增益；`-1` 表示不指定 |
+| `ae_max_exposure_us` | `std::int32_t` | `-1` | 自动曝光上限（微秒） |
+| `target_brightness` | `std::int32_t` | `-1` | 目标亮度 |
+| `roi` | `std::unique_ptr<ExposureRoi>` | 空 | 测光区域 |
+
+#### ExposureRoi
+
+`left`、`top`、`right`、`bottom` 都是 `std::int32_t`，缺省 `-1`。
+
+### 帧与抓帧选项
+
+<a id="type-frameset"></a>
+
+#### FrameSet
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `slot` | `std::string` | `""` | 槽位 id |
+| `sequence` | `std::uint64_t` | `0` | 序号 |
+| `stamp_ns` | `std::uint64_t` | `0` | 纳秒；`0` 表示最新 |
+| `clock_domain` | `std::string` | `""` | 时基 |
+| `sync_status` | [`SyncStatus`](#syncstatus) | `UNKNOWN` | 多流时间配对 |
+| `calibration_generation` | `std::uint64_t` | `0` | 标定代际 |
+| `color` | `std::unique_ptr<ImageFrame>` | 空 | 彩色 |
+| `depth` | `std::unique_ptr<ImageFrame>` | 空 | 原始深度 |
+| `registered_depth` | `std::unique_ptr<ImageFrame>` | 空 | 配准深度 |
+| `infrared` | `std::unique_ptr<ImageFrame>` | 空 | 红外 |
+| `infrared_left` | `std::unique_ptr<ImageFrame>` | 空 | 左红外 |
+| `infrared_right` | `std::unique_ptr<ImageFrame>` | 空 | 右红外 |
+| `confidence` | `std::unique_ptr<ImageFrame>` | 空 | 置信度 |
+
+#### ImageFrame
+
+`data` 是 `std::vector<std::uint8_t>`，行优先。`capture` 以及 `color`、`depth`、`registered_depth`、红外和 `confidence` 通道会把共享内存或内联字节写入 `data`。`frameset` 通道直接解码 `FrameSet`，不再做这一步。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `slot` | `std::string` | `""` | 槽位 id |
+| `stream` | [`StreamKind`](#streamkind) | `UNKNOWN` | 流类型 |
+| `registered_to` | [`StreamKind`](#streamkind) | `UNKNOWN` | 配准目标 |
+| `sequence` | `std::uint64_t` | `0` | 序号 |
+| `frame_id` | `std::string` | `""` | 光学坐标系 |
+| `stamp_ns` | `std::uint64_t` | `0` | 纳秒；`0` 表示最新 |
+| `clock_domain` | `std::string` | `""` | 时基 |
+| `clock_quality` | [`ClockQuality`](#clockquality) | `UNKNOWN` | 时戳质量 |
+| `sensor_stamp_ns` | `std::uint64_t` | `0` | 传感器时刻（纳秒） |
+| `host_receive_stamp_ns` | `std::uint64_t` | `0` | 主机接收时刻（纳秒） |
+| `exposure_duration_us` | `std::uint32_t` | `0` | 曝光（微秒） |
+| `trigger_id` | `std::uint64_t` | `0` | 触发序号 |
+| `calibration_generation` | `std::uint64_t` | `0` | 标定代际 |
+| `width` / `height` | `std::uint32_t` | `0` | 宽高（像素） |
+| `format` | [`PixelFormat`](#pixelformat) | `UNKNOWN` | 像素格式 |
+| `step` | `std::uint32_t` | `0` | 每行字节数 |
+| `is_bigendian` | `bool` | `false` | 是否大端 |
+| `depth_scale` | `float` | `0` | 米 / LSB |
+| `data` | `std::vector<std::uint8_t>` | 空 | 像素字节 |
+
+#### CaptureOptions
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `streams` | `std::vector<StreamKind>` | 空 | 要抓的流 |
+| `wait_for_fresh` | `bool` | `true` | 是否等待新帧 |
+| `max_age_ms` | `std::uint32_t` | `500` | 缓存帧最大年龄（毫秒） |
+| `timeout_ms` | `std::uint32_t` | `8000` | 抓帧等待（毫秒），不是调用超时 |
+| `transport_hint` | [`FrameTransportHint`](#frametransporthint) | `AUTO` | 传输方式 |
+| `client_boot_id` | `std::string` | `""` | 客户端启动标识 |
+
+#### PointCloud
+
+`positions` 是 `std::vector<float>`，`colors` 是 `std::vector<std::uint8_t>`。类型没有再规定坐标步长或颜色通道顺序。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `slot` | `std::string` | `""` | 槽位 id |
+| `sequence` | `std::uint64_t` | `0` | 序号 |
+| `source_sequence` | `std::uint64_t` | `0` | 源帧序号 |
+| `frame_id` | `std::string` | `""` | 坐标系 |
+| `stamp_ns` | `std::uint64_t` | `0` | 纳秒 |
+| `clock_domain` | `std::string` | `""` | 时基 |
+| `clock_quality` | [`ClockQuality`](#clockquality) | `UNKNOWN` | 时戳质量 |
+| `calibration_generation` | `std::uint64_t` | `0` | 标定代际 |
+| `decimation` | `std::uint32_t` | `1` | 抽样步长 |
+| `positions` | `std::vector<float>` | 空 | 坐标 |
+| `colors` | `std::vector<std::uint8_t>` | 空 | 颜色字节 |
+
+#### ImuSample
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `slot` | `std::string` | `""` | 槽位 id |
+| `sequence` | `std::uint64_t` | `0` | 序号 |
+| `frame_id` | `std::string` | `""` | 坐标系 |
+| `stamp_ns` | `std::uint64_t` | `0` | 纳秒 |
+| `clock_domain` | `std::string` | `""` | 时基 |
+| `clock_quality` | [`ClockQuality`](#clockquality) | `UNKNOWN` | 时戳质量 |
+| `sensor_stamp_ns` | `std::uint64_t` | `0` | 传感器时刻（纳秒） |
+| `linear_acceleration` | `std::unique_ptr<fabot::types::Vector3d>` | 空 | 线加速度（米/秒²） |
+| `angular_velocity` | `std::unique_ptr<fabot::types::Vector3d>` | 空 | 角速度（弧度/秒） |
+| `temperature_c` | `float` | `0` | 摄氏度 |
+
+#### MediaEndpoint
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `slot` | `std::string` | `""` | 槽位 id |
+| `uri` | `std::string` | `""` | 预览地址 |
+| `protocol` | [`MediaProtocol`](#mediaprotocol) | `UNKNOWN` | 协议 |
+| `codec` | [`VideoCodec`](#videocodec) | `H264` | 编码 |
+| `width` / `height` / `fps` | `std::uint32_t` | `0` | 宽、高、帧率 |
+| `bitrate_bps` | `std::uint32_t` | `0` | 码率（比特/秒） |
+| `lease_id` | `std::string` | `""` | 租约 id |
+| `pipeline_generation` | `std::uint64_t` | `0` | 管线代际；变化后需要重新协商 |
+
+### 枚举
+
+#### StreamKind
+
+| 成员 | 值 | 说明 |
+|------|----|------|
+| `UNKNOWN` | `0` | 未指定 |
+| `COLOR` | `1` | 彩色 |
+| `DEPTH` | `2` | 原始深度 |
+| `REGISTERED_DEPTH` | `3` | 配准到彩色的深度 |
+| `INFRARED` | `4` | 红外 |
+| `INFRARED_LEFT` | `5` | 左红外 |
+| `INFRARED_RIGHT` | `6` | 右红外 |
+| `CONFIDENCE` | `7` | 置信度 |
+| `THERMAL` | `8` | 热成像。枚举有此值，本能力没有对应通道方法 |
+
+#### DeviceState
+
+`UNKNOWN` = `0`，`DISCONNECTED` = `1`，`IDLE` = `2`，`STREAMING` = `3`，`FAULT` = `4`。
+
+#### HardwareSyncMode
+
+`UNKNOWN` = `0`，`STANDALONE` = `1`（结构体缺省），`PRIMARY` = `2`，`SECONDARY` = `3`，`HARDWARE_TRIGGER` = `4`，`SOFTWARE_TRIGGER` = `5`。没有单独的触发命令。是否在等触发看 `SessionState::awaiting_external_trigger`。
+
+#### RegistrationMode
+
+`NONE` = `0`，`HARDWARE` = `1`，`SOFTWARE` = `2`。
+
+#### SyncStatus
+
+`UNKNOWN` = `0`，`UNSYNCHRONIZED` = `1`，`APPROXIMATE` = `2`，`SYNCHRONIZED` = `3`，`HARDWARE_LOCKED` = `4`。
+
+#### FrameTransportHint
+
+`AUTO` = `0`：能用共享内存则优先共享内存，否则内联；读出失败再重试一次内联。`SHM_ONLY` = `1`：请求只走共享内存；读出失败时仍会改成内联并重试一次。`INLINE_REQUIRED` = `2`：像素在响应体内。
+
+#### PixelFormat
+
+| 成员 | 值 | 成员 | 值 |
+|------|----|------|----|
+| `UNKNOWN` | `0` | `YUV422_YUYV` | `9` |
+| `RGB8` | `1` | `YUV422_UYVY` | `10` |
+| `BGR8` | `2` | `NV12` | `11` |
+| `RGBA8` | `3` | `BAYER_RGGB8` | `12` |
+| `BGRA8` | `4` | `BAYER_BGGR8` | `13` |
+| `MONO8` | `5` | `BAYER_GBRG8` | `14` |
+| `MONO16` | `6` | `BAYER_GRBG8` | `15` |
+| `DEPTH_U16` | `7` | `JPEG` | `16` |
+| `DEPTH_F32` | `8` | `PNG` | `17` |
+
+#### ClockQuality
+
+`UNKNOWN` = `0`，`HARDWARE_PTP` = `1`，`SDK_GLOBAL_FIT` = `2`，`HOST_FALLBACK` = `3`，`SENSOR_RAW` = `4`。
+
+#### ConnectionType
+
+`UNKNOWN` = `0`，`USB2` = `1`，`USB3` = `2`，`GMSL2` = `3`，`ETHERNET` = `4`，`MIPI_CSI` = `5`，`VIRTUAL` = `6`。
+
+#### AutoExposureStrategy
+
+`KEEP` = `0`（`ImagingPatch` 缺省），`STANDARD` = `1`（`ImagingState` 缺省），`MOTION_PRIORITY` = `2`。
+
+#### ExposureMode
+
+`KEEP` = `0`，`AUTO` = `1`，`MANUAL` = `2`。
+
+#### WhiteBalanceMode
+
+`KEEP` = `0`，`AUTO` = `1`，`MANUAL` = `2`。
+
+#### PowerLineFrequency
+
+`KEEP` = `0`，`DISABLED` = `1`，`HZ_50` = `2`，`HZ_60` = `3`，`AUTO` = `4`。
+
+#### TriState
+
+`KEEP` = `0`，`DISABLED` = `1`，`ENABLED` = `2`。
+
+#### DistortionModel
+
+`UNKNOWN` = `0`，`NONE` = `1`，`PLUMB_BOB` = `2`，`RATIONAL_POLYNOMIAL` = `3`，`INVERSE_BROWN_CONRADY` = `4`，`KANNALA_BRANDT4` = `5`，`OMNIDIRECTIONAL` = `6`。
+
+#### MediaProtocol
+
+`UNKNOWN` = `0`，`RTSP` = `1`，`WEBRTC_WHEP` = `2`。
+
+#### VideoCodec
+
+`UNKNOWN` = `0`，`H264` = `1`，`H265` = `2`，`AV1` = `3`，`MJPEG` = `4`。`MediaEndpoint::codec` 缺省为 `H264`。
+
+### 状态袋
+
+需要 `#include <fabot/capabilities/camera/camera_status.hpp>`。`get_slot_status()` 返回 `fabot::client::StatusBag`。把 `payload.data` 里的状态文本交给 `fabot::camera::parse_status`。文本为空时得到一份缺省 `Status`。
+
+#### Status
+
+与 [`SessionState`](#sessionstate) 不是同一个类型。字段是枚举，不是字符串。编码进状态袋的文本列在说明里。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `state` | [`State`](#state) | `Disconnected` | 文本 `disconnected` / `idle` / `streaming` / `fault` |
+| `sync_mode` | [`SyncMode`](#syncmode) | `Standalone` | 文本 `standalone` / `primary` / `secondary` / `hardware_trigger` / `software_trigger` |
+| `registration_mode` | [`StatusRegistrationMode`](#statusregistrationmode) | `None` | 文本 `none` / `hardware` / `software` |
+| `color_active` | `bool` | `false` | 彩色是否在出 |
+| `depth_active` | `bool` | `false` | 深度是否在出 |
+| `infrared_active` | `bool` | `false` | 红外是否在出 |
+| `imu_active` | `bool` | `false` | IMU 是否在出 |
+| `calibration_generation` | `std::uint64_t` | `0` | 标定代际 |
+| `temperature_c` | `double` | `0` | 摄氏度 |
+
+#### State
+
+`Disconnected`、`Idle`、`Streaming`、`Fault`。对应文本为 `disconnected`、`idle`、`streaming`、`fault`。
+
+#### SyncMode
+
+`Standalone`、`Primary`、`Secondary`、`HardwareTrigger`、`SoftwareTrigger`。
+
+#### StatusRegistrationMode
+
+`None`、`Hardware`、`Software`。
+
+#### FaultRecord
+
+`get_faults()` 返回 `Faults`：`revision`（`std::uint64_t`）和 `records`。每条 `FaultRecord` 为 `code`（`std::uint32_t`）、`source`、`state`（`std::uint8_t`）、`severity`（`std::uint8_t`）、`timestamp_us`（`std::uint64_t`）。`code == 0` 的记录不会留在 `records` 里。
+
+<ApiDetails summary="本模块引用的公共类型">
+
+- 几何：`fabot::types::Transform3d`、`fabot::types::Vector3d`
+- 调用：`fabot::types::Empty`、`fabot::client::QosProfile`、`fabot::client::Result`、`fabot::client::StatusBag`
+- 生命周期：`fabot::client::CapabilityLifecycleSnapshot`、`fabot::client::SlotHealth`
+
+见 [通用类型](./types.md)。
+
+</ApiDetails>
+
+## 状态、故障与资源并发
+
+### 状态说明
+
+会话细节用 [`get_state()`](#get_state)。轻量状态袋用 `get_slot_status()` 加 [`parse_status`](#状态袋)，得到 [`Status`](#status)。状态文本为空时，`parse_status` 返回缺省值，不抛异常。
+
+### 资源锁与并发
+
+| 资源 | 策略 | 占用成员 | 不占资源 |
+|------|------|----------|----------|
+| `camera_device` | `queue` | `open`、`close`、`set_imaging` | `get_info`、`get_state`、`capture`、`get_calibration`、`get_imaging`、全部通道 |
+
+五个槽位各有自己的队列。同一槽位上的占用命令按提交顺序排队。
+
+### 常见情况
+
+- **帧是空的**：对应 `unique_ptr` 为空，或 `ImageFrame::data` 为空。
+- **调用失败**：传输或超时抛出异常。会话未出流时看 `SessionState::state` 和 `status_message`。
+- **标定过期**：`calibration_generation` 变化后重新 `get_calibration()`。
+- **故障袋**：`get_faults()` 返回 [`Faults`](#faultrecord)。
+
+<ApiDetails summary="公共 Proxy 成员（所有能力槽位通用）">
+
+`CameraProxy` 还有这些骨架成员，详见 [C++ API 参考总览 · 统一的 Proxy 骨架](./index.md#统一的-proxy-骨架)：
+
+- **健康与生命周期**：`health()`、`get_lifecycle()`、`get_slot_status()`、`get_faults()`、`self_check()`、`ping()`
+- **句柄**：`handle()`、`events()`
+
+</ApiDetails>
+
+## 相关
+
+- [C++ 相机示例](../examples/camera.md)
+- [命令与错误模型](../usage/basics/commands-operations.md)
+- [通用类型](./types.md)
+- [Python 相机参考](../../python/reference/camera.md)

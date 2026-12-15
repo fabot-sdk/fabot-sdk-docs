@@ -1,0 +1,659 @@
+---
+title: Chassis
+status: draft
+description: "C++ chassis reference: 24 Commands with convenience and request overloads, 3 navigation Operations that also take a convenience argument list, 3 Channels, MANUAL / AUTONOMOUS behavior, and the chassis resource queue (180-second default limit)."
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# Chassis
+
+<ApiHeader
+  id="chassis"
+  slots={['robot.chassis()']}
+  domain="motion"
+  version="1.1.0"
+  resource="chassis (queue)"
+  importPath="#include <fabot/capabilities/chassis/chassis_proxy.hpp>"
+  summary="fabot::chassis::ChassisProxy controls the planar chassis. Every Command has a convenience overload and a request overload. The three navigation Operations have both as well. Channels push frames through on_frame."
+  traits={[
+    { label: '24 Commands · dual overloads', kind: 'command' },
+    { label: '3 Operations · convenience + request', kind: 'operation' },
+    { label: '3 Channels', kind: 'channel' },
+  ]}
+/>
+
+## Core Concepts & Working Model
+
+Calls on `robot.chassis()` fall into three layers. State reads, mode changes, and velocity servo are synchronous Commands and do not take `chassis`. The three navigation calls are long-running Operations. They share the `chassis` lock with policy `queue` and a default limit of **180 seconds** (180000 ms).
+
+```mermaid
+flowchart LR
+    Read["Pose and state reads\nCommand dual overloads · no lock"] --> Ctrl["Chassis controller"]
+    Servo["Velocity servo and brake\nservo_twist / stop\nCommand · no lock"] --> Ctrl
+    Nav["Navigation\nmove_pose / move_pose_relative / move_station\nOperation"] --> Queue["Resource lock chassis · queue"]
+    Queue --> Ctrl
+    Ctrl --> Streams["Channels\npose / twist / stage"]
+```
+
+- **Mode and planning**:
+  - `ChassisMode::MANUAL` allows `servo_twist` and body-relative motion (`move_pose_relative`). `servo_twist` is allowed only in `MANUAL`.
+  - `ChassisMode::AUTONOMOUS` allows map navigation (`move_pose`, `move_station`).
+  - `NavigationMode` only selects the planner. It does not change `ChassisMode`.
+- **Frames and units**: position is meters, heading is radians, linear velocity is m/s, angular velocity is rad/s, linear acceleration is m/s², and angular acceleration is rad/s². An empty `frame_id` selects the slot default. This proxy has no `base_frame` / `map_frame` / `odom_frame` properties; frame names live on `Pose2d` / `Twist2d`.
+- **Timeouts**: Command timeouts are `std::chrono::milliseconds`. The Operation default limit is 180 seconds. `wait_timeout` is the navigation wait budget in seconds; `0` keeps the default policy.
+- **Stage and brake**: `ChassisStage` is read-only. `set_pause(true)` does not drop handles. `stop()` is a platform brake and does not cancel an in-flight Operation.
+- **Overloads**: every Command has a convenience overload (returning `double`, `bool`, an enum, or `std::vector`) and a request overload (returning `Float64`, `Mode`, `Parking`, and the other wrappers). The three navigation Operations **also have a convenience overload beside the request overload**. Handles expose `id()` / `get()` / `cancel()` / `on_event()` and no blocking wait. Nested objects are `std::unique_ptr`; test them before use.
+
+## Quick Start
+
+```cpp
+#include <chrono>
+#include <iostream>
+#include <memory>
+#include <thread>
+#include <fabot/robot.hpp>
+
+using namespace std::chrono_literals;
+
+int main() {
+    auto conn = fabot::Robot::connect("127.0.0.1", 7557).get();
+    if (!conn) return 1;
+    auto robot = std::move(conn.value());
+    robot.wait_ready({"chassis"});
+
+    const auto& chassis = robot.chassis();
+    chassis.set_mode(fabot::chassis::ChassisMode::AUTONOMOUS);
+    const auto pose = chassis.get_pose();
+    std::cout << "x=" << pose.x << " y=" << pose.y << "\n";
+
+    fabot::chassis::PoseMove req;
+    req.target = std::make_unique<fabot::types::Pose2d>();
+    req.target->x = pose.x + 1.0;
+    req.target->y = pose.y;
+    req.target->theta = pose.theta;
+    req.mode = fabot::chassis::NavigationMode::POINT_TO_POINT;
+    req.position_tolerance = 0.05;
+    req.orientation_tolerance = 0.1;
+
+    auto op = chassis.move_pose(req);
+    for (auto snap = op.get(); !snap.is_terminal(); snap = op.get()) {
+        std::this_thread::sleep_for(200ms);
+    }
+    const auto done = op.get();
+    if (!done.result || !done.result->success) return 1;
+    std::cout << done.result->status_message << '\n';
+    return 0;
+}
+```
+
+## API Quick Index
+
+### Pose & Odometry
+
+| Entry | Kind | Default timeout | Summary |
+|-------|------|-----------------|---------|
+| [`get_pose`](#get_pose) | <ApiBadge kind="command" /> | `3000 ms` | Map-frame pose `Pose2d` |
+| [`set_pose`](#set_pose) | <ApiBadge kind="command" /> | `5000 ms` | Reset the map-frame pose |
+| [`get_twist`](#get_twist) | <ApiBadge kind="command" /> | `3000 ms` | Planar velocity `Twist2d` |
+| [`get_odometer`](#get_odometer) | <ApiBadge kind="command" /> | `3000 ms` | Accumulated odometry `Odometer` |
+| [`get_stage`](#get_stage) | <ApiBadge kind="command" /> | `3000 ms` | Read-only stage; convenience overload returns `ChassisStage` |
+| [`get_station`](#get_station) | <ApiBadge kind="command" /> | `5000 ms` | Station list; no `get_stations` alias |
+
+### Mode, Parking, Lock & Pause
+
+| Entry | Kind | Default timeout | Summary |
+|-------|------|-----------------|---------|
+| [`get_mode`](#get_mode) / [`set_mode`](#set_mode) | <ApiBadge kind="command" /> | `3000 ms` | `ChassisMode` |
+| [`get_parking`](#get_parking) / [`set_parking`](#set_parking) | <ApiBadge kind="command" /> | `3000 ms` | Parking latch |
+| [`get_lock`](#get_lock) / [`set_lock`](#set_lock) | <ApiBadge kind="command" /> | `3000 ms` | Degree-of-freedom lock |
+| [`get_pause`](#get_pause) / [`set_pause`](#set_pause) | <ApiBadge kind="command" /> | `3000 ms` | Pause or resume in-flight navigation |
+
+### Speed & Acceleration Limits
+
+| Entry | Kind | Default timeout | Summary |
+|-------|------|-----------------|---------|
+| [Speed & acceleration limits (8 accessors)](#speed--acceleration-limits) | <ApiBadge kind="command" /> | `3000 ms` | Linear / angular velocity and acceleration caps |
+
+### Navigation & Servo
+
+| Entry | Kind | Default timeout / limit | Resource | Summary |
+|-------|------|-------------------------|----------|---------|
+| [`servo_twist`](#servo_twist) | <ApiBadge kind="command" /> | `2000 ms` | — | Velocity servo, `MANUAL` only |
+| [`stop`](#stop) | <ApiBadge kind="command" /> | `5000 ms` | — | Platform brake; does not cancel handles |
+| [`move_pose`](#move_pose) | <ApiBadge kind="operation" /> | `180 s` | `chassis` | Absolute map-frame pose |
+| [`move_pose_relative`](#move_pose_relative) | <ApiBadge kind="operation" /> | `180 s` | `chassis` | Body-frame relative motion |
+| [`move_station`](#move_station) | <ApiBadge kind="operation" /> | `180 s` | `chassis` | Station navigation; `station_id` is `int32_t` |
+| [`pose`](#pose) / [`twist`](#twist) / [`stage`](#stage) | <ApiBadge kind="channel" /> | — | — | Pose, velocity, and stage streams |
+| [`fault_changed`](#events) / [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | — | Fault set and lifecycle |
+
+## Methods & Operations
+
+> Namespace `fabot::chassis`, proxy `ChassisProxy`. Each Command lists the convenience overload and the request overload. Nested objects are `std::unique_ptr`; test them before dereference.
+
+### Pose, Twist & Odometer
+
+#### get_pose
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="2 overloads" />
+
+Read the map-frame pose. Both overloads return `Pose2d`.
+
+```cpp
+[[nodiscard]] ::fabot::types::Pose2d get_pose(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+[[nodiscard]] ::fabot::types::Pose2d get_pose(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+#### set_pose
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="2 overloads" />
+
+Reset the map-frame pose and return the applied pose.
+
+```cpp
+[[nodiscard]] ::fabot::types::Pose2d set_pose(
+    double x, double y, double theta = 0.0, const std::string& frame_id = "",
+    std::uint64_t stamp_ns = 0,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+[[nodiscard]] ::fabot::types::Pose2d set_pose(
+    const ::fabot::types::Pose2d& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+#### get_twist
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="2 overloads" />
+
+Read the current planar velocity. Both overloads return `Twist2d`.
+
+```cpp
+[[nodiscard]] ::fabot::types::Twist2d get_twist(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+[[nodiscard]] ::fabot::types::Twist2d get_twist(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+#### get_odometer
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="2 overloads" />
+
+Read accumulated odometry. Other fields are meaningless when `available == false`. Both overloads return [`Odometer`](#odometer).
+
+```cpp
+[[nodiscard]] ::fabot::chassis::Odometer get_odometer(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+[[nodiscard]] ::fabot::chassis::Odometer get_odometer(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+#### get_stage
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="2 overloads" />
+
+Read the motion stage. The convenience overload returns [`ChassisStage`](#chassisstage). The request overload returns the [`Stage`](#stage) wrapper. There is no setter.
+
+```cpp
+[[nodiscard]] ::fabot::chassis::ChassisStage get_stage(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+[[nodiscard]] ::fabot::chassis::Stage get_stage(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+#### get_station
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="2 overloads" />
+
+Read map stations. The convenience overload returns `std::vector<std::unique_ptr<StationInfo>>`. The request overload returns [`Stations`](#command-wrapper-types). This proxy has no `get_stations`. Test each element before use.
+
+```cpp
+[[nodiscard]] std::vector<std::unique_ptr<::fabot::chassis::StationInfo>> get_station(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+[[nodiscard]] ::fabot::chassis::Stations get_station(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+### Mode & Motion Switches
+
+Convenience overloads of the three boolean switches return `bool`. Request overloads return the wrapper. Each `set_*` returns the applied value.
+
+#### get_mode
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="2 overloads" />
+
+```cpp
+[[nodiscard]] ::fabot::chassis::ChassisMode get_mode(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+[[nodiscard]] ::fabot::chassis::Mode get_mode(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+#### set_mode
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="2 overloads" />
+
+Switch `MANUAL` / `AUTONOMOUS` and return the applied mode.
+
+```cpp
+[[nodiscard]] ::fabot::chassis::ChassisMode set_mode(
+    ::fabot::chassis::ChassisMode mode,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+[[nodiscard]] ::fabot::chassis::Mode set_mode(
+    const ::fabot::chassis::Mode& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+#### get_parking
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="2 overloads" />
+
+Read whether parking is latched.
+
+```cpp
+[[nodiscard]] bool get_parking(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+[[nodiscard]] ::fabot::chassis::Parking get_parking(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+#### set_parking
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="2 overloads" />
+
+`parked == true` latches parking.
+
+```cpp
+[[nodiscard]] bool set_parking(
+    bool parked,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+[[nodiscard]] ::fabot::chassis::Parking set_parking(
+    const ::fabot::chassis::Parking& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+#### get_lock
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="2 overloads" />
+
+Read whether the chassis degree of freedom is locked.
+
+```cpp
+[[nodiscard]] bool get_lock(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+[[nodiscard]] ::fabot::chassis::Lock get_lock(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+#### set_lock
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="2 overloads" />
+
+`locked == true` locks that degree of freedom.
+
+```cpp
+[[nodiscard]] bool set_lock(
+    bool locked,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+[[nodiscard]] ::fabot::chassis::Lock set_lock(
+    const ::fabot::chassis::Lock& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+#### get_pause
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="2 overloads" />
+
+Read whether in-flight navigation is paused.
+
+```cpp
+[[nodiscard]] bool get_pause(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+[[nodiscard]] ::fabot::chassis::Pause get_pause(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+#### set_pause
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="2 overloads" />
+
+Pause or resume in-flight navigation. `paused == true` only pauses; it does not drop `move_*` handles.
+
+```cpp
+[[nodiscard]] bool set_pause(
+    bool paused,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+[[nodiscard]] ::fabot::chassis::Pause set_pause(
+    const ::fabot::chassis::Pause& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+### Speed & Acceleration Limits
+
+Eight scalar accessors share one dual-overload pattern. The default timeout is **`3000 ms`**. Convenience overloads pass `double` and return the applied value. Request overloads take `Empty` or `Float64` and return `Float64`.
+
+```cpp
+[[nodiscard]] double get_<limit>(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+[[nodiscard]] ::fabot::types::Float64 get_<limit>(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+[[nodiscard]] double set_<limit>(
+    double value,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+[[nodiscard]] ::fabot::types::Float64 set_<limit>(
+    const ::fabot::types::Float64& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+| Read | Write | Unit | Summary |
+|------|-------|------|---------|
+| `get_linear_velocity_limit` | `set_linear_velocity_limit` | `m/s` | Linear velocity cap |
+| `get_angular_velocity_limit` | `set_angular_velocity_limit` | `rad/s` | Angular velocity cap |
+| `get_linear_acceleration_limit` | `set_linear_acceleration_limit` | `m/s²` | Linear acceleration cap |
+| `get_angular_acceleration_limit` | `set_angular_acceleration_limit` | `rad/s²` | Angular acceleration cap |
+
+### Servo & Brake
+
+:::warning Servo and brake
+`servo_twist` sends one velocity target and does not create an Operation. Stop tracking with a zero twist or with `stop()`. `stop()` does not depend on the last velocity target and does not cancel an in-flight navigation handle.
+:::
+
+#### servo_twist
+
+<ApiMetaBar kind="command" timeout="2000 ms" overloads="2 overloads" />
+
+Allowed only in `ChassisMode::MANUAL`.
+
+```cpp
+[[nodiscard]] ::fabot::types::Twist2d servo_twist(
+    double vx, double vy, double vtheta = 0.0, const std::string& frame_id = "",
+    std::uint64_t stamp_ns = 0,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{2000}) const;
+[[nodiscard]] ::fabot::types::Twist2d servo_twist(
+    const ::fabot::types::Twist2d& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{2000}) const;
+```
+
+#### stop
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="2 overloads" />
+
+Platform brake. Returns `Outcome`.
+
+```cpp
+[[nodiscard]] ::fabot::types::Outcome stop(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+[[nodiscard]] ::fabot::types::Outcome stop(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+### Navigation Operations
+
+Each Operation returns a handle immediately, takes `chassis` (`queue`), and has a default limit of 180 seconds. Handle methods:
+
+```cpp
+const std::string& id() const noexcept;
+<Op>Snapshot get() const;     // state / feedback / result / error / is_terminal()
+<Op>Snapshot cancel() const;
+std::unique_ptr<OperationSubscription> on_event(std::function<void(<Op>Event)> cb) const;
+```
+
+`feedback` is `std::optional<Progress>` and `result` is `std::optional<Outcome>`. Test them before use. These handles have no blocking wait.
+
+Each navigation method has a convenience overload and a request overload. `wait_timeout` is seconds; `0` keeps the default wait policy.
+
+#### move_pose
+
+<ApiMetaBar kind="operation" timeout="180 s" resource="chassis · queue" cancellable overloads="2 overloads" />
+
+Absolute map-frame navigation. `AUTONOMOUS` allows it. The request type is [`PoseMove`](#posemove).
+
+```cpp
+[[nodiscard]] MovePoseOperation move_pose(
+    const ::fabot::types::Pose2d& target,
+    ::fabot::chassis::NavigationMode mode = ::fabot::chassis::NavigationMode::AUTONOMOUS,
+    double position_tolerance = 0.0,
+    double orientation_tolerance = 0.0,
+    double wait_timeout = 0.0) const;
+[[nodiscard]] MovePoseOperation move_pose(
+    const ::fabot::chassis::PoseMove& request) const;
+```
+
+#### move_pose_relative
+
+<ApiMetaBar kind="operation" timeout="180 s" resource="chassis · queue" cancellable overloads="2 overloads" />
+
+Body-frame relative motion. `target.x` / `y` / `theta` are `dx` / `dy` / `dyaw`. There is no `mode` parameter. `MANUAL` allows it. The request type is [`RelativePoseMove`](#relativeposemove).
+
+```cpp
+[[nodiscard]] MovePoseRelativeOperation move_pose_relative(
+    const ::fabot::types::Pose2d& target,
+    double position_tolerance = 0.0,
+    double orientation_tolerance = 0.0,
+    double wait_timeout = 0.0) const;
+[[nodiscard]] MovePoseRelativeOperation move_pose_relative(
+    const ::fabot::chassis::RelativePoseMove& request) const;
+```
+
+#### move_station
+
+<ApiMetaBar kind="operation" timeout="180 s" resource="chassis · queue" cancellable overloads="2 overloads" />
+
+Navigate to a station. `station_id` is `std::int32_t`, taken from `StationInfo::id` on `get_station()`. The request type is [`StationMove`](#stationmove).
+
+```cpp
+[[nodiscard]] MoveStationOperation move_station(
+    std::int32_t station_id,
+    ::fabot::chassis::NavigationMode mode = ::fabot::chassis::NavigationMode::AUTONOMOUS,
+    double wait_timeout = 0.0) const;
+[[nodiscard]] MoveStationOperation move_station(
+    const ::fabot::chassis::StationMove& request) const;
+```
+
+## Channels
+
+Opening a channel returns a typed handle: `id()`, `descriptor()`, `on_frame(cb)`, `renew()`, `close()`. The default is `qos = fabot::client::QosProfile::Latest`. The callback argument is `std::variant<Frame, OperationError>`. Check the active alternative before reading the payload.
+
+| Method | Channel class | Frame and payload | Summary |
+|--------|---------------|-------------------|---------|
+| [`pose`](#pose) | `PoseChannel` | `PoseChannelFrame` (`Pose2d`) | Map-frame pose |
+| [`twist`](#twist) | `TwistChannel` | `TwistChannelFrame` (`Twist2d`) | Planar velocity |
+| [`stage`](#stage) | `StageChannel` | `StageChannelFrame` ([`Stage`](#stage)) | Motion stage |
+
+#### pose
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] PoseChannel pose(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+#### twist
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] TwistChannel twist(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+#### stage
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] StageChannel stage(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+```cpp
+auto ch = robot.chassis().pose();
+auto sub = ch.on_frame([](fabot::chassis::PoseChannelEvent ev) {
+    if (const auto* frame = std::get_if<fabot::chassis::PoseChannelFrame>(&ev)) {
+        std::cout << frame->sequence << " x=" << frame->payload.x << '\n';
+    }
+});
+sub.reset();
+ch.close();
+```
+
+## Events
+
+`robot.chassis().events()` returns `fabot::chassis::ChassisEvents`. Subscription returns `fabot::client::SubscriptionToken`. This module adds no extra events.
+
+:::warning Callback thread
+Callbacks run on the SDK I/O thread. Keep them short and do not call blocking proxy methods. Check `Result<T>` before reading the payload.
+:::
+
+| Entry | Callback argument | Summary |
+|-------|-------------------|---------|
+| `events().fault_changed().subscribe(cb)` | `Result<fabot::chassis::FaultChangedEvent>` | Fault set changed |
+| `events().lifecycle_changed().subscribe(cb)` | `Result<fabot::client::LifecycleChangedEvent>` | Lifecycle or health changed |
+| `events().subscribe(cb)` | `Result<fabot::client::Event>` | Wildcard subscription |
+
+## Types & Enums
+
+Structs live in `fabot::chassis` (`<fabot/generated/chassis_generated.h>`). Fields use snake_case.
+
+### ChassisMode
+
+| Member | Value | Summary |
+|--------|-------|---------|
+| `MANUAL` | `0` | Manual: allows `servo_twist` and body-relative motion |
+| `AUTONOMOUS` | `1` | Autonomous: allows map navigation |
+
+### NavigationMode
+
+| Member | Value | Summary |
+|--------|-------|---------|
+| `AUTONOMOUS` | `0` | Autonomous planning; default of the convenience overloads |
+| `LINE_FOLLOW` | `1` | Line following |
+| `POINT_TO_POINT` | `2` | Point to point |
+
+### ChassisStage
+
+| Member | Value | Summary |
+|--------|-------|---------|
+| `IDLE` | `0` | Idle |
+| `MOVING` | `1` | Moving |
+| `PAUSED` | `2` | Paused |
+| `FAULTED` | `3` | Faulted |
+
+### Odometer
+
+| Field | Type | Default | Summary |
+|-------|------|---------|---------|
+| `x` / `y` | `double` | `0.0` | Accumulated forward / lateral distance, meters |
+| `w` | `double` | `0.0` | Accumulated yaw, radians |
+| `available` | `bool` | `false` | Other fields are meaningless when `false` |
+
+### StationInfo
+
+| Field | Type | Default | Summary |
+|-------|------|---------|---------|
+| `id` | `int32_t` | `0` | Station id |
+| `name` | `std::string` | `""` | Station name |
+| `pose` | `std::unique_ptr<fabot::types::Pose2d>` | `nullptr` | Station pose; null when omitted |
+
+### Stage
+
+Payload of the `stage` channel, and the return type of the `get_stage` request overload.
+
+| Field | Type | Default | Summary |
+|-------|------|---------|---------|
+| `stage` | `ChassisStage` | `IDLE` | Motion stage |
+
+### PoseMove
+
+Request for `move_pose`.
+
+| Field | Type | Default | Summary |
+|-------|------|---------|---------|
+| `target` | `std::unique_ptr<fabot::types::Pose2d>` | `nullptr` | Map-frame goal; construct it and test for null |
+| `mode` | `NavigationMode` | `AUTONOMOUS` | Planner |
+| `position_tolerance` | `double` | `0.0` | Position tolerance, meters; `0` keeps the default |
+| `orientation_tolerance` | `double` | `0.0` | Heading tolerance; `0` keeps the default |
+| `wait_timeout` | `double` | `0.0` | Wait budget for this navigation, seconds |
+
+### RelativePoseMove
+
+Request for `move_pose_relative`. There is no `mode` field.
+
+| Field | Type | Default | Summary |
+|-------|------|---------|---------|
+| `target` | `std::unique_ptr<fabot::types::Pose2d>` | `nullptr` | Relative displacement |
+| `position_tolerance` / `orientation_tolerance` | `double` | `0.0` | Same as [`PoseMove`](#posemove) |
+| `wait_timeout` | `double` | `0.0` | Wait budget, seconds |
+
+### StationMove
+
+Request for `move_station`.
+
+| Field | Type | Default | Summary |
+|-------|------|---------|---------|
+| `station_id` | `int32_t` | `0` | Station id |
+| `mode` | `NavigationMode` | `AUTONOMOUS` | Planner |
+| `wait_timeout` | `double` | `0.0` | Wait budget, seconds |
+
+### Command Wrapper Types
+
+Convenience overloads already unwrap these. Request overloads return the wrappers.
+
+| Type | Field | Default | Convenience return |
+|------|-------|---------|--------------------|
+| `Mode` | `mode: ChassisMode` | `MANUAL` | `ChassisMode` |
+| `Parking` | `parked: bool` | `false` | `bool` |
+| `Lock` | `locked: bool` | `false` | `bool` |
+| `Pause` | `paused: bool` | `false` | `bool` |
+| `Stations` | `stations: vector<unique_ptr<StationInfo>>` | empty | The same `vector` |
+
+## Status, Faults & Concurrency
+
+### Status Notes
+
+This module has no status bag. Read kinematics with `get_pose()` / `get_twist()` / Channels, and health or faults with `health()` / `get_lifecycle()` / `get_faults()`.
+
+### Resource Locking
+
+| Resource | Policy | Holders | Not locked |
+|----------|--------|---------|------------|
+| `chassis` | `queue` | The three `move_*` Operations | Every Command and all three Channels |
+
+A member takes the lock only when its resource list is non-empty. Navigation queues in submission order and supports `op.cancel()`. Command resource lists are empty, so they do not take `chassis`.
+
+### Common Errors & Faults
+
+- **Mode mismatch**: `servo_twist` is allowed only in `MANUAL`. Map navigation belongs to `AUTONOMOUS`; body-relative motion belongs to `MANUAL`.
+- **Brake versus cancel**: `stop()` does not finish a handle. End navigation with `op.cancel()`. `set_pause(true)` only pauses.
+- **Null pointers and odometry**: do not dereference a null `StationInfo::pose` or `PoseMove::target`. When `Odometer::available == false`, do not close a loop on `x` / `y` / `w`.
+- **Fault bag**: `get_faults()` returns `Faults`. See [Error Codes](./error-codes.md) for readable text.
+
+<ApiDetails summary="Shared Proxy Members (common to all capability slots)">
+
+`ChassisProxy` exposes the standard capability Proxy skeleton documented in [C++ API Reference Overview · The Shared Proxy Skeleton](./index.md#the-shared-proxy-skeleton):
+
+- **Health & lifecycle**: `health()`, `get_lifecycle()`, `get_slot_status()`, `get_faults()`, `self_check()`, `ping()`
+- **Handle & configuration**: `handle()`, `events()`, `get_config()`, `set_config()`
+
+</ApiDetails>
+
+## See Also
+
+- [C++ Chassis Example](../examples/chassis.md)
+- [C++ API Reference Overview](./index.md) · [Core Types & Enums](./types.md)
+- [Differences from Python](../usage/testing/migration.md)
+- [Python Chassis Reference](../../python/reference/chassis.md)

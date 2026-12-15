@@ -1,0 +1,324 @@
+---
+title: 多相机同步 CameraSync
+status: draft
+description: C++ 多相机同步技能参考：CameraSync 的 Command 双重载、SyncedFrameSetWire 返回、两条通道、状态袋与资源说明。
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# 多相机同步 CameraSync
+
+<ApiHeader
+  id="fabot_camera_sync"
+  slots={['robot.skills().camera_sync()']}
+  domain="perception"
+  version="1.1.0"
+  importPath="#include <fabot/skills.hpp>"
+  summary="fabot::skills_impl::CameraSync 继承 FabotCameraSyncProxy，按时间戳把多路相机帧配成一组。抓取与帧通道返回线类型 SyncedFrameSetWire。"
+  traits={[
+    { label: '2 Commands · 双重载', kind: 'command' },
+    { label: '无 Operation', kind: 'neutral' },
+    { label: '2 Channels', kind: 'channel' },
+    { label: '支持 get_slot_status()', kind: 'property' },
+  ]}
+/>
+
+## 核心概念与工作模型
+
+`robot.skills().camera_sync()` 返回 `fabot::skills_impl::CameraSync`。命令实现在 `fabot::fabot_camera_sync::FabotCameraSyncProxy`（`kSkillId` 为 `fabot_camera_sync`）。每个 Command 都有便捷参数重载和 request 结构体重载。
+
+```mermaid
+flowchart LR
+    Cams["多路相机槽位"] --> Group["同步组"]
+    Meta["get_sync_groups / sync_groups"] --> Group
+    Group --> Once["capture_synced"]
+    Group --> Stream["synced_frames"]
+    Once --> Wire["SyncedFrameSetWire"]
+    Stream --> Wire
+```
+
+- **没有 Operation，也不占用资源锁。**
+- **返回线类型。** [`capture_synced`](#capture_synced) 与 [`synced_frames`](#synced_frames) 的载荷是 [`SyncedFrameSetWire`](#syncedframesetwire)，成员带 `carrier`，没有展开后的 `frames` 列表。Python 客户端会把同一份结果展开成带图像帧的 `SyncedFrameSet`。
+- **传输。** 便捷重载会调用 `prepare_frame_transport`：空的 `client_boot_id` 填本机启动标识；本机不宜使用共享内存时，`AUTO` 会改成 `INLINE_REQUIRED`。该重载不会在失败后再自动重试一次。
+- **两套超时。** 请求字段 `timeout_ms` 默认 `5000`，表示凑齐这组帧的等待。命令超时 `timeout` 默认 `10000 ms`，是这次 RPC 的截止时间。
+- **指针。** `groups`、`members`、`frame`、`carrier` 是 `std::unique_ptr`，使用前判空。
+
+## 快速上手
+
+```cpp
+#include <iostream>
+#include <fabot/robot.hpp>
+
+int main() {
+    auto conn = fabot::Robot::connect("127.0.0.1", 7557).get();
+    if (!conn) return 1;
+    auto robot = std::move(conn.value());
+
+    auto& sync = robot.skills().camera_sync();
+    const auto groups = sync.get_sync_groups();
+    if (groups.groups.empty() || !groups.groups.front()) return 1;
+
+    const auto frames = sync.capture_synced(groups.groups.front()->id);
+    std::cout << frames.group_id << " complete=" << frames.complete
+              << " members=" << frames.members.size() << '\n';
+    return 0;
+}
+```
+
+## API 速查索引
+
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`get_sync_groups`](#get_sync_groups) | <ApiBadge kind="command" /> | `1000 ms` | — | 读取 `SyncGroupList` |
+| [`capture_synced`](#capture_synced) | <ApiBadge kind="command" /> | 命令 `10000 ms` | — | 抓取 `SyncedFrameSetWire`；请求内等待默认 `5000 ms` |
+| [`sync_groups`](#sync_groups) | <ApiBadge kind="channel" /> | — | — | 组清单，只有 `info()` |
+| [`synced_frames`](#synced_frames) | <ApiBadge kind="channel" /> | — | — | 帧集流，载荷为 `SyncedFrameSetWire` |
+| [`fault_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 故障集合变化 |
+| [`lifecycle_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 生命周期变化 |
+
+头文件：`<fabot/skills.hpp>`、`<fabot/capabilities/fabot_camera_sync/fabot_camera_sync_proxy.hpp>`。
+
+## 方法
+
+> 命名空间 `fabot::fabot_camera_sync`。超时参数类型为 `std::chrono::milliseconds`。传输或超时错误抛异常。
+
+### get_sync_groups
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+读取同步组清单。
+
+```cpp
+[[nodiscard]] ::fabot::camera_sync::SyncGroupList get_sync_groups(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::camera_sync::SyncGroupList get_sync_groups(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+**返回**：[`SyncGroupList`](#syncgrouplist)。`groups` 的元素是 `std::unique_ptr<SyncGroupT>`。
+
+### capture_synced
+
+<ApiMetaBar kind="command" timeout="10000 ms" overloads="双重载" />
+
+抓取一组同步帧。便捷重载的前五个参数写入 [`SyncedCaptureOptions`](#syncedcaptureoptions)，最后一个参数是命令超时。
+
+```cpp
+[[nodiscard]] ::fabot::camera_sync::SyncedFrameSetWire capture_synced(
+    const std::string& group_id = "",
+    bool wait_for_fresh = true,
+    std::uint32_t timeout_ms = 5000,
+    ::fabot::camera::FrameTransportHint transport_hint = ::fabot::camera::FrameTransportHint::AUTO,
+    const std::string& client_boot_id = "",
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
+
+[[nodiscard]] ::fabot::camera_sync::SyncedFrameSetWire capture_synced(
+    const ::fabot::camera_sync::SyncedCaptureOptions& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
+```
+
+**参数**
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `group_id` | `const std::string&` | `""` | 同步组 id；空串用缺省组 |
+| `wait_for_fresh` | `bool` | `true` | 是否等待一组新帧 |
+| `timeout_ms` | `std::uint32_t` | `5000` | 请求内的凑帧等待（毫秒） |
+| `transport_hint` | `FrameTransportHint` | `AUTO` | 见 [`FrameTransportHint`](#frametransporthint) |
+| `client_boot_id` | `const std::string&` | `""` | 空串时便捷重载填本机启动标识 |
+| `request` | `const SyncedCaptureOptions&` | <ApiBadge kind="required" /> | 请求体重载 |
+| `timeout` | `std::chrono::milliseconds` | `10000 ms` | 本次命令超时 |
+
+**返回**：[`SyncedFrameSetWire`](#syncedframesetwire)
+
+## 数据通道
+
+`qos` 默认 `fabot::client::QosProfile::Latest`。`sync_groups` 不产生帧。`synced_frames` 用帧回调读取 `std::variant<SyncedFramesChannelFrame, OperationError>`，并用 `renew()` / `close()` 管理租约。
+
+### sync_groups
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] SyncGroupsChannel sync_groups(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+`SyncGroupsChannel` 提供 `id()`、`descriptor()`、`info()`、`renew()`、`close()`。`info()` 返回 [`SyncGroupList`](#syncgrouplist)。
+
+```cpp
+const auto info = robot.skills().camera_sync().sync_groups().info();
+std::cout << info.active_group_count << ' ' << info.ptp_locked << '\n';
+```
+
+### synced_frames
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] SyncedFramesChannel synced_frames(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+`SyncedFramesChannelFrame` 的字段是 `channel_id`、`sequence`、`timestamp_us` 和 `payload`（[`SyncedFrameSetWire`](#syncedframesetwire)）。
+
+```cpp
+auto channel = robot.skills().camera_sync().synced_frames();
+auto sub = channel.on_frame([](fabot::fabot_camera_sync::SyncedFramesChannelEvent event) {
+    if (const auto* frame = std::get_if<fabot::fabot_camera_sync::SyncedFramesChannelFrame>(&event)) {
+        std::cout << frame->payload.sequence << '\n';
+    }
+});
+```
+
+## 事件
+
+没有专属业务事件。`events()` 返回 `FabotCameraSyncEvents`，包含 `fault_changed` 与 `lifecycle_changed`。
+
+:::warning 回调线程约束
+事件回调在 SDK I/O 线程执行，禁止在回调里调用 `capture_synced` 等阻塞接口。
+:::
+
+| 入口 | 说明 |
+|------|------|
+| `events().fault_changed` | 故障集合变化 |
+| `events().lifecycle_changed` | 生命周期或健康度变化 |
+
+## 数据类型与枚举
+
+类型位于 `fabot::camera_sync`，传输提示位于 `fabot::camera`。对象字段是下划线命名。
+
+### SyncGroupList
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `groups` | `std::vector<std::unique_ptr<SyncGroupT>>` | 空 | 同步组 |
+| `clock_domain` | `std::string` | `""` | 时钟域 |
+| `clock_epoch_id` | `std::string` | `""` | 时钟纪元 |
+| `ptp_locked` | `bool` | `false` | PTP 是否锁定 |
+| `active_group_count` | `std::uint32_t` | `0` | 活跃组数 |
+| `region_overrun_total` | `std::uint64_t` | `0` | 帧区超限累计 |
+
+### SyncGroup
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `id` | `std::string` | `""` | 组 id |
+| `inputs` | `std::vector<std::unique_ptr<SyncGroupInputT>>` | 空 | 输入 |
+| `tolerance_ms` | `std::uint32_t` | `0` | 组内容差（毫秒） |
+| `max_wait_ms` | `std::uint32_t` | `0` | 凑齐一组的最长等待 |
+| `queue_depth` | `std::uint32_t` | `0` | 每路缓冲深度 |
+| `missing_policy` | [`MissingPolicy`](#missingpolicy) | `DROP_SET` | 缺成员策略 |
+| `emitted_sets` | `std::uint64_t` | `0` | 已发出帧集 |
+| `dropped_sets` | `std::uint64_t` | `0` | 已丢弃帧集 |
+
+`SyncGroupInputT`：`slot`（`std::string`）、`stream`（[`StreamKind`](#streamkind)，默认 `UNKNOWN`）、`fps`（`std::uint32_t`，默认 `0`）。
+
+### SyncedFrameSetWire
+
+`capture_synced` 与 `synced_frames` 的实际返回 / 载荷。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `group_id` | `std::string` | `""` | 组 id |
+| `sequence` | `std::uint64_t` | `0` | 序号 |
+| `target_stamp_ns` | `std::uint64_t` | `0` | 对齐目标时刻（纳秒） |
+| `clock_domain` / `clock_epoch_id` | `std::string` | `""` | 时基与纪元 |
+| `ptp_locked` | `bool` | `false` | 是否在 PTP 锁定下对齐 |
+| `tolerance_ns` | `std::uint64_t` | `0` | 生效容差（纳秒） |
+| `max_uncertainty_ns` | `std::uint64_t` | `0` | 最大不确定度（纳秒） |
+| `expires_at_ns` | `std::uint64_t` | `0` | 过期时刻（纳秒） |
+| `complete` | `bool` | `false` | 成员是否齐全 |
+| `sync_status` | [`TemporalSyncStatus`](#temporalsyncstatus) | `UNKNOWN` | 时间同步状态 |
+| `members` | `std::vector<std::unique_ptr<SyncedMemberWireT>>` | 空 | 线成员 |
+
+### SyncedMemberWire
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `slot` | `std::string` | `""` | 相机槽位 |
+| `stream` | `StreamKind` | `UNKNOWN` | 流种类 |
+| `match_status` | [`MemberMatchStatus`](#membermatchstatus) | `UNKNOWN` | 匹配结果 |
+| `delta_ns` | `std::int64_t` | `0` | 相对目标时刻的偏差 |
+| `timestamp_uncertainty_ns` | `std::uint64_t` | `0` | 时戳不确定度 |
+| `sync_epoch` | `std::uint64_t` | `0` | 同步纪元 |
+| `carrier` | `std::unique_ptr<fabot::camera::FrameCarrierT>` | `nullptr` | 帧载体，使用前判空 |
+
+对象 API 里另有 `SyncedFrameSetT` / `SyncedMemberT`：成员带 `frame`（`ImageFrameT`），没有 `carrier` 与 `sync_epoch`。本代理的抓取和通道不返回这一对类型。
+
+### SyncedCaptureOptions
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `group_id` | `std::string` | `""` | 组 id |
+| `wait_for_fresh` | `bool` | `true` | 等待新帧 |
+| `timeout_ms` | `std::uint32_t` | `5000` | 凑帧等待 |
+| `transport_hint` | `FrameTransportHint` | `AUTO` | 传输偏好 |
+| `client_boot_id` | `std::string` | `""` | 客户端启动标识 |
+
+### Status
+
+`get_slot_status()` 返回原始状态袋，用 `fabot::fabot_camera_sync::parse_status` 解成下面的结构。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `clock_domain` | `std::string` | `"host_monotonic"` | 最长 128 字节 |
+| `clock_epoch_id` | `std::string` | `"host_monotonic"` | 最长 128 字节 |
+| `ptp_locked` | `bool` | `false` | PTP 锁定 |
+| `active_group_count` | `std::uint32_t` | `0` | 活跃组数 |
+| `region_overrun_total` | `std::uint64_t` | `0` | 帧区超限累计 |
+
+### MissingPolicy
+
+`UNKNOWN = 0`，`DROP_SET = 1`，`EMIT_PARTIAL = 2`，`REUSE_LATEST = 3`。
+
+### StreamKind
+
+`UNKNOWN = 0`，`COLOR = 1`，`DEPTH = 2`，`REGISTERED_DEPTH = 3`，`INFRARED = 4`，`INFRARED_LEFT = 5`，`INFRARED_RIGHT = 6`，`CONFIDENCE = 7`。
+
+### MemberMatchStatus
+
+`UNKNOWN = 0`，`MATCHED = 1`，`REUSED = 2`，`MISSING = 3`。
+
+### TemporalSyncStatus
+
+`UNKNOWN = 0`，`HARDWARE_SYNCED = 1`，`SOFTWARE_MATCHED = 2`，`PARTIAL = 3`，`TIMEOUT = 4`，`INVALID_CLOCK = 5`。
+
+### FrameTransportHint
+
+`fabot::camera::FrameTransportHint`：`AUTO = 0`，`SHM_ONLY = 1`，`INLINE_REQUIRED = 2`。
+
+<ApiDetails summary="配置类型 CameraSyncConfig">
+
+`get_config()` / `set_config(cfg)` 定义在 `fabot::skills_impl::CameraSync` 上，类型为 `fabot::skills::camera_sync::CameraSyncConfig`。`set_config` 返回 `void`，没有按域过滤的参数。配置域是 `alignment` 与 `frame_region`。
+
+</ApiDetails>
+
+## 状态、故障与资源并发
+
+没有专属故障码表。`get_faults()` 返回 `Faults`，`get_slot_status()` 配合 `parse_status` 读取 [`Status`](#status)。
+
+### 资源锁与并发
+
+| 资源 | 策略 | 占用成员 | 不占资源 |
+|------|------|----------|----------|
+| — | — | 无 | `get_sync_groups`、`capture_synced`、两条通道 |
+
+<ApiDetails summary="公共 Proxy 成员（健康、生命周期与配置）">
+
+- **健康与生命周期**：`health()`、`get_lifecycle()`、`get_slot_status()`、`get_faults()`、`self_check()`、`ping()`
+- **句柄**：`handle()`、`events()`
+- **配置**：`get_config()`、`set_config(cfg)`（句柄类型上的重载，返回 `void`）
+
+</ApiDetails>
+
+## 相关
+
+- [技能概览](./index.md)
+- [相机 Camera](../camera.md)
+- [命令与长时操作](../../usage/basics/commands-operations.md)
+- [Python 多相机同步](../../../python/reference/skills/camera_sync.md)

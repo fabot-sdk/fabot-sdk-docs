@@ -1,0 +1,151 @@
+---
+title: Power
+status: draft
+description: "Power reference: battery level, voltage, current, temperature, and charging state. Slots robot.power_1 and robot.power_2 share one read-only status bag and stay independent. No Commands, Operations, or data channels. id is the rail index."
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# Power
+
+<ApiHeader
+  id="power"
+  slots={['robot.power_1', 'robot.power_2']}
+  domain="power"
+  version="1.1.0"
+  resource="none"
+  importPath="from fabot.capabilities.power import Status"
+  summary="Reads battery level, voltage, current, temperature, and charging state for two power rails. The rails share one API and are independent slots. There are no commands and no data channels."
+  traits={[
+    { label: 'No Commands', kind: 'neutral' },
+    { label: 'No Operations', kind: 'neutral' },
+    { label: 'No Channels', kind: 'neutral' },
+    { label: 'Has status()', kind: 'property' },
+  ]}
+/>
+
+## Core Concepts & Working Model
+
+Power only publishes a read-only status bag. It accepts no control commands. Each rail has its own bag:
+
+```mermaid
+flowchart LR
+    Pack["battery measurement"] --> Bag["Status bag"]
+    Bag --> P1["robot.power_1.status"]
+    Bag --> P2["robot.power_2.status"]
+    Bag --> Agg["robot.status aggregate"]
+```
+
+- **Two independent slots.** `robot.power_1` and `robot.power_2` share one API. On a single-battery robot, `power_2` stays at the defaults. Treat that bag as an empty shell, not as a real zero measurement.
+- **Units are fixed by the API.** `energy` is state of charge in percent, `current` is amperes, `voltage` is volts, and `temperature` is degrees Celsius. Do not rescale them for display.
+- **Out-of-range values are reported as-is.** The semantic range of `energy` is `0`–`100`. A value outside that range is an upstream anomaly and is returned unchanged.
+- **All defaults means unavailable.** When the battery is absent, disconnected, or not seated, every field stays at its default (`0` / `0.0` / `False`). Treat the whole bag as unavailable.
+- **No resource lock.** There is no Command and no Operation, so nothing queues or is rejected for a lock.
+- **An empty bag raises.** `status()` raises `RuntimeError` when the slot has not published a status yet.
+
+## Quick Start
+
+```python
+from fabot import Robot
+
+with Robot.connect() as robot:
+    robot.wait_ready(["power_1"])
+    st = robot.power_1.status()
+    if (
+        st.energy == 0
+        and st.voltage == 0.0
+        and st.current == 0.0
+        and st.temperature == 0
+        and not st.is_charging
+    ):
+        raise RuntimeError("power_1 status is still the empty default")
+    print(robot.power_1.id, st.energy, st.voltage, st.current, st.is_charging)
+```
+
+## API Quick Index
+
+| Entry | Kind | Default timeout | Resource | Summary |
+|-------|------|-----------------|----------|---------|
+| [`id`](#proxy-properties) | <ApiBadge kind="property" /> | — | — | Read-only rail index: `"1"` on `power_1`, `"2"` on `power_2` |
+| [`status()`](#status) | <ApiBadge kind="property" /> | — | — | Read this rail's [`Status`](#status) bag |
+| [`fault_changed`](#events) | <ApiBadge kind="event" /> | — | — | Fault set changed; payload is `Faults` |
+| [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | — | Lifecycle changed; payload is `CapabilityLifecycleSnapshot` |
+
+## Proxy Properties
+
+| Property | Type | Description |
+|----------|------|-------------|
+| `id` | `str` | Read-only rail index. `robot.power_1.id` is `"1"` and `robot.power_2.id` is `"2"` |
+
+## Methods
+
+This module has no Commands and no Operations. Battery level, voltage, current, temperature, and charging state are read only through `status()`. Fields are defined on [`Status`](#status).
+
+## Channels
+
+This module **has no data channels**. See [Events and Channels](../usage/data/events-channels.md).
+
+## Events
+
+There are no module-specific events. The two platform events are per slot: `robot.power_1.events` and `robot.power_2.events` are independent.
+
+:::warning Callback thread
+Event callbacks run on the SDK I/O thread. Keep them short and **do not call blocking APIs** (including `robot.power_1.status()`).
+:::
+
+| Entry | Event type | Payload | Summary |
+|-------|------------|---------|---------|
+| `robot.power_1.events.fault_changed` | `FaultChangedEvent` | `event.faults`: `Faults` | This rail's fault set changed |
+| `robot.power_1.events.lifecycle_changed` | `LifecycleChangedEvent` | `event.lifecycle`: `CapabilityLifecycleSnapshot` | This rail's lifecycle or health changed |
+| `robot.power_1.events.subscribe(cb)` | Wildcard | Raw `Event` | Every event on this slot |
+
+Replace `power_1` with `power_2` for the second rail.
+
+## Types & Enums
+
+This module has no request structs. The status bag is defined once here.
+
+### Status
+
+Read-only bag returned by `robot.power_1.status()` and `robot.power_2.status()`. The matching fields on the robot-wide `robot.status()` aggregate use the same shape.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `energy` | `int` | `0` | State of charge. Semantic range `0`–`100`, unit percent. Out-of-range values are returned unchanged |
+| `current` | `float` | `0.0` | Current in amperes (A) |
+| `voltage` | `float` | `0.0` | Voltage in volts (V) |
+| `temperature` | `int` | `0` | Temperature in degrees Celsius |
+| `is_charging` | `bool` | `False` | Whether the rail is charging |
+
+## Status, Faults & Concurrency
+
+### Resource Locking
+
+| Resource | Policy | Members acquiring it | Lock-free |
+|----------|--------|----------------------|-----------|
+| (none declared) | — | — | `id`, `status()`, and the shared queries |
+
+There is no Command and no Operation, so nothing queues or is rejected for a lock.
+
+### Errors & Faults
+
+- **Empty bag**: `status()` raises `RuntimeError` when the slot has not published a status yet.
+- **All defaults**: when `energy`, `current`, `voltage`, `temperature`, and `is_charging` are all still at their defaults, treat the bag as battery-absent. Do not read the zeros as a real measurement.
+- **Slot faults**: `robot.power_1.faults()` returns `Faults`. Format a record with `Catalogs.format_fault(record)`. See [Catalogs](./catalogs.md) and [Error Codes](./error-codes.md).
+
+<ApiDetails summary="Shared Proxy members (common to every capability slot)">
+
+`robot.power_1` and `robot.power_2` also expose the standard capability Proxy skeleton. See [Reference Overview · Common Proxy Surface](./index.md#common-proxy-surface):
+
+- **Health and lifecycle**: `health() -> SlotHealth`, `lifecycle() -> CapabilityLifecycleSnapshot`, `faults() -> Faults`, `self_check(...)`, `ping(...)`
+- **Identity and configuration**: `slot_id`, `handle`, `has_adapter`, `as_adapter(type)`, `get_config()`, `set_config(cfg)`, `edit_config()`
+
+</ApiDetails>
+
+## See Also
+
+- [Power Example](../examples/power.md)
+- [Status, Faults, and Lifecycle](../usage/data/status-faults.md)
+- [C++ Power Reference](../../cpp/reference/power.md)

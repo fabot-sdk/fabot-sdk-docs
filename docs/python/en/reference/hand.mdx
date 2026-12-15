@@ -1,0 +1,551 @@
+---
+title: Hand
+status: draft
+description: "Dexterous-hand reference: left and right share one API as independent slots. Opening 0 is the closed configuration and 1 is open, in controller joint order. 17 Commands, 3 Operations, 3 Channels; motion Operations take the hand resource (queue). Default arrival wait is 10 s; velocity and force writes time out at 8000 ms."
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# Hand
+
+<ApiHeader
+  id="hand"
+  slots={['robot.left_hand', 'robot.right_hand']}
+  domain="motion"
+  version="1.1.0"
+  resource="hand (queue)"
+  importPath="from fabot.capabilities.hand import ArrivalThresholds, ArrivalThresholdsApplied, FingerTactile, HandTactile"
+  summary="Dexterous hand: per-joint opening and joint angles, velocity and force limits, five-finger tactile arrays, opening and joint servo, 3 motion Operations, and 3 state Channels. Left and right use the same API with independent queues."
+  traits={[
+    { label: '17 Commands', kind: 'command' },
+    { label: '3 Operations', kind: 'operation' },
+    { label: '3 Channels', kind: 'channel' },
+    { label: '1 side property', kind: 'property' },
+  ]}
+/>
+
+## Core Concepts & Working Model
+
+`robot.left_hand` and `robot.right_hand` are two instances of the same API. Each holds its own `hand` resource with policy `queue`. The hands can move at the same time. Long-running motions on one hand run in submission order. Queries, limits, and servo do not take that resource:
+
+```mermaid
+flowchart LR
+    Read["Opening, joints, and tactile\nCommand · no lock"] --> Ctrl["Hand controller"]
+    Servo["Servo\nservo_opening / servo_joint\nCommand · no lock"] --> Ctrl
+    Motion["Opening / joint motion\nmove_opening / move_joint\nOperation"] --> Queue["Resource lock hand (queue)"]
+    Queue --> Ctrl
+    Ctrl --> Streams["Channels\nopening / joint / tactile"]
+```
+
+- **Opening and joint angles**: both arrays follow the hand controller `joints` order. Opening `0` is that joint's closed configuration and `1` is the open configuration. `move_opening` linearly interpolates each joint from the current opening to the goal. Joint angles are **radians**.
+- **Limits**: velocity and force limits are arrays with one entry per joint. Acceleration, jerk, and the default duration are single scalars. `set_velocity_limit` / `set_force_limit` default to **8000 ms**; the matching reads default to **1000 ms**.
+- **Tactile**: `HandTactile` is organized as thumb, index, middle, ring, and pinky. Each finger is a [`FingerTactile`](#fingertactile) (`rows` / `cols` / `values` / `total_force`). A finger object may be empty.
+- **Controller state machine**: `move_opening`, `move_joint`, and `move_joint_path` accept `OCS2` or `MOVEJ`. The adapter enters `MOVEJ` through `HOLD` by itself. `motion.set_mode` is not required first.
+- **Timing**: `TimingMode.DEFAULT` (integer `0`) uses the slot limits and `get_default_duration()`. `DURATION` runs for `duration` (must be `> 0`). `VELOCITY` solves a time-optimal lower bound from `velocity` (must be `> 0`). Opening velocity is in opening-units per second; joint velocity is rad/s.
+- **Arrival wait**: `wait_timeout` on `set_arrival_thresholds` defaults to **10 seconds** (the head default is 5 seconds). The write is kept in memory only.
+
+## Quick Start
+
+```python
+from fabot import Robot
+from fabot.types import TimingMode
+
+with Robot.connect() as robot:
+    robot.wait_ready(["left_hand"])
+    hand = robot.left_hand
+
+    opening = hand.get_opening()
+    if not opening:
+        raise RuntimeError("opening vector is empty")
+    op = hand.move_opening(
+        [1.0] * len(opening),  # 1 = open configuration
+        mode=TimingMode.DURATION,
+        duration=1.5,
+    )
+    result = op.wait(timeout=15.0)
+    if result is None or not result.success:
+        message = result.status_message if result is not None else "move_opening timed out"
+        raise RuntimeError(message)
+
+    tactile = hand.get_tactile()
+    thumb_force = tactile.thumb.total_force if tactile.thumb is not None else None
+    print(hand.side, result.success, thumb_force)
+```
+
+`robot.right_hand` uses the same calls, reports `side == "right"`, and takes its own `hand` queue.
+
+## API Quick Index
+
+### State & Sensors
+
+| Entry | Kind | Default timeout | Summary |
+|-------|------|-----------------|---------|
+| [`get_opening`](#get_opening) | <ApiBadge kind="command" /> | `1000 ms` | Read per-joint opening (`0` closed / `1` open) |
+| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | Read joint position, velocity, and effort (alias `get_joints`) |
+| [`get_tactile`](#get_tactile) | <ApiBadge kind="command" /> | `1000 ms` | Read the five-finger tactile arrays |
+
+### Limits, Thresholds & Servo
+
+| Entry | Kind | Default timeout | Summary |
+|-------|------|-----------------|---------|
+| [Per-joint velocity and force](#per-joint-velocity-and-force) | <ApiBadge kind="command" /> | read `1000 ms` / write `8000 ms` | `get`/`set_velocity_limit` and `get`/`set_force_limit` |
+| [Scalar limits and default duration](#scalar-limits-and-default-duration) | <ApiBadge kind="command" /> | `1000 ms` | Acceleration, jerk, and default motion duration |
+| [`get_arrival_thresholds`](#get_arrival_thresholds) / [`set_arrival_thresholds`](#set_arrival_thresholds) | <ApiBadge kind="command" /> | `1000 ms` | Read or replace arrival tolerance; write default `wait_timeout` is `10 s` |
+| [`servo_opening`](#servo_opening) | <ApiBadge kind="command" /> | `1000 ms` | Send one opening-servo target |
+| [`servo_joint`](#servo_joint) | <ApiBadge kind="command" /> | `1000 ms` | Send one joint-servo target |
+
+### Motion Operations, Channels & Events
+
+These three Operations have an empty `deadline_ms` and no default deadline.
+
+| Entry | Kind | Resource | Summary |
+|-------|------|----------|---------|
+| [`move_opening`](#move_opening) | <ApiBadge kind="operation" /> | `hand` | Opening motion; per-joint interpolation toward open or closed |
+| [`move_joint`](#move_joint) | <ApiBadge kind="operation" /> | `hand` | Joint motion in radians |
+| [`move_joint_path`](#move_joint_path) | <ApiBadge kind="operation" /> | `hand` | Joint waypoint path (at least 2 waypoints) |
+| [`opening`](#opening) / [`joint`](#joint) / [`tactile`](#tactile) | <ApiBadge kind="channel" /> | — | Opening, joint, and tactile streams |
+| [`fault_changed`](#events) / [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | Fault-set and lifecycle changes |
+
+## Proxy Properties
+
+| Property | Type | Description |
+|----------|------|-------------|
+| `side` | `str` | Read-only side. `robot.left_hand.side` is `"left"`; `robot.right_hand.side` is `"right"` |
+
+## Methods & Operations
+
+> Signatures below are authoritative for names and defaults. Parameters before `*` accept positional or keyword arguments; those after `*` are keyword-only. Struct fields use `snake_case` (such as `joint_tolerance` and `total_force`). Generated objects also accept the camelCase alias (such as `totalForce`). The rest of this page uses snake_case only.
+
+### State & Sensor Reads
+
+#### get_opening
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Read the per-joint opening. The proxy unwraps `Doubles` to `list[float]`. Order matches the controller `joints`. `0` is closed and `1` is open.
+
+```python
+get_opening(*, timeout_ms: int = 1000) -> list[float]
+```
+
+#### get_joint
+
+<ApiMetaBar kind="command" timeout="1000 ms" alias="get_joints" />
+
+Read the current joint sample: position (radians), velocity, effort, and timestamp. `get_joints` is an alias of this method.
+
+```python
+get_joint(*, timeout_ms: int = 1000) -> JointState
+```
+
+**Returns**: [`JointState`](./types.md) (`positions` / `velocities` / `efforts` / `stamp_ns`)
+
+#### get_tactile
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Read the five-finger tactile arrays and each finger's total contact force.
+
+```python
+get_tactile(*, timeout_ms: int = 1000) -> HandTactile
+```
+
+**Returns**: [`HandTactile`](#handtactile)
+
+```python
+tactile = robot.right_hand.get_tactile()
+if tactile.thumb is not None:
+    print(tactile.thumb.total_force, tactile.index.total_force if tactile.index else None)
+```
+
+### Per-Joint Velocity and Force
+
+Velocity and force limits are arrays with one value per joint and share one signature shape. Reads default to **`1000 ms`**. Writes default to **`8000 ms`**. The proxy unwraps `Doubles` to `list[float]`. A write returns the **applied** array. Neither call takes the `hand` resource.
+
+```python
+get_velocity_limit(*, timeout_ms: int = 1000) -> list[float]
+set_velocity_limit(values: list[float], *, timeout_ms: int = 8000) -> list[float]
+get_force_limit(*, timeout_ms: int = 1000) -> list[float]
+set_force_limit(values: list[float], *, timeout_ms: int = 8000) -> list[float]
+```
+
+| Read | Write | Default timeout | Description |
+|------|-------|-----------------|-------------|
+| `get_velocity_limit` | `set_velocity_limit` | `1000 / 8000 ms` | Per-joint velocity limit |
+| `get_force_limit` | `set_force_limit` | `1000 / 8000 ms` | Per-joint force limit |
+
+Pass `timeout_ms` explicitly for a shorter or longer wait.
+
+```python
+current = robot.left_hand.get_velocity_limit()
+applied = robot.left_hand.set_velocity_limit(current)
+```
+
+### Scalar Limits and Default Duration
+
+Acceleration, jerk, and the default duration are a single `float`, not a per-joint array. `set_*` returns the applied value (`Float64` unwrapped to `float`). The default timeout is **`1000 ms`**.
+
+```python
+get_<param>(*, timeout_ms: int = 1000) -> float
+set_<param>(value: float, *, timeout_ms: int = 1000) -> float
+```
+
+| Read | Write | Unit | Description |
+|------|-------|------|-------------|
+| `get_acceleration_limit` | `set_acceleration_limit` | scalar | Acceleration limit |
+| `get_jerk_limit` | `set_jerk_limit` | scalar | Jerk limit |
+| `get_default_duration` | `set_default_duration` | `s` | Default motion duration under `TimingMode.DEFAULT` |
+
+```python
+robot.left_hand.set_acceleration_limit(1.0)
+robot.left_hand.get_default_duration()
+```
+
+### Arrival Thresholds
+
+#### get_arrival_thresholds
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+```python
+get_arrival_thresholds(*, timeout_ms: int = 1000) -> ArrivalThresholds
+```
+
+**Returns**: [`ArrivalThresholds`](#arrivalthresholds)
+
+#### set_arrival_thresholds
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Replace the arrival thresholds and return the outcome plus the applied values. The change is kept in memory only and applies to later motions.
+
+```python
+set_arrival_thresholds(
+    *,
+    joint_tolerance: float = 0.02,
+    wait_timeout: float = 10.0,
+    timeout_ms: int = 1000,
+) -> ArrivalThresholdsApplied
+```
+
+| Parameter | Type | Required / default | Description |
+|-----------|------|--------------------|-------------|
+| `joint_tolerance` | `float` | `0.02` | Joint arrival tolerance in radians; must be a finite positive number |
+| `wait_timeout` | `float` | `10.0` | Extra arrival wait added on top of the motion duration, in seconds |
+| `timeout_ms` | `int` | `1000` | Call timeout in milliseconds |
+
+**Returns**: [`ArrivalThresholdsApplied`](#arrivalthresholdsapplied)
+
+### Real-time Servo
+
+Short-period commands. They do not enter the `hand` queue and do not create a persistent handle.
+
+:::warning Servo safety
+A servo call sends a single target. To stop tracking, send a hold target explicitly. Do not rely on the client disconnecting. See [Concurrency & Safety](../usage/basics/concurrency-and-safety.md).
+:::
+
+#### servo_opening
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Send one opening-servo target and return the applied opening array.
+
+```python
+servo_opening(values: list[float], *, timeout_ms: int = 1000) -> list[float]
+```
+
+| Parameter | Type | Required / default | Description |
+|-----------|------|--------------------|-------------|
+| `values` | `list[float]` | <ApiBadge kind="required" /> | Goal opening, same order as `get_opening()` |
+| `timeout_ms` | `int` | `1000` | Call timeout in milliseconds |
+
+#### servo_joint
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Send one joint-servo target. The proxy unwraps `JointPositions` to `list[float]` and returns the applied positions.
+
+```python
+servo_joint(positions: list[float], *, timeout_ms: int = 1000) -> list[float]
+```
+
+| Parameter | Type | Required / default | Description |
+|-----------|------|--------------------|-------------|
+| `positions` | `list[float]` | <ApiBadge kind="required" /> | Goal joint angles in radians |
+| `timeout_ms` | `int` | `1000` | Call timeout in milliseconds |
+
+### Motion Operations
+
+All three `move_*` calls are long-running **Operations**. They return a handle immediately, take that hand's `hand` resource, and queue with policy `queue`. Each handle supports `id` / `get()` / `wait()` / `cancel()` / `events()`, and can be used as an iterator or a `with` context manager. Feedback is [`Progress`](./types.md); the terminal result is [`Outcome`](./types.md). See [Commands & Operations](../usage/basics/commands-operations.md).
+
+:::note Timing parameters shared by all three Operations
+The keywords below mean the same thing on `move_opening`, `move_joint`, and `move_joint_path`. In the signatures, `duration` is last.
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `mode` | `TimingMode` | `TimingMode.DEFAULT` (`0`) | `DEFAULT` uses the slot default; `DURATION` uses `duration`; `VELOCITY` solves a time-optimal lower bound |
+| `duration` | `float` | `0.0` | Total duration in seconds; required and `> 0` only for `DURATION` |
+| `velocity` | `float` | `0.0` | Required and `> 0` for `VELOCITY`. Opening motion uses opening-units per second; joint motion uses rad/s |
+| `acceleration` | `float` | `0.0` | Optional acceleration constraint under `VELOCITY` |
+| `jerk` | `float` | `0.0` | Optional jerk constraint under `VELOCITY` |
+| `wait_timeout` | `float` | `0.0` | Arrival wait for this motion, in seconds; `0` uses the slot default (threshold default 10 seconds) |
+:::
+
+#### move_opening
+
+<ApiMetaBar kind="operation" resource="hand · queue" cancellable />
+
+Opening motion. Each joint is linearly interpolated from the current opening toward the open or closed configuration. `tolerance` is in opening units.
+
+```python
+move_opening(
+    target: list[float],
+    *,
+    tolerance: float = 0.0,
+    wait_timeout: float = 0.0,
+    mode: TimingMode = TimingMode.DEFAULT,
+    velocity: float = 0.0,
+    acceleration: float = 0.0,
+    jerk: float = 0.0,
+    duration: float = 0.0,
+) -> MoveOpeningOperation
+```
+
+| Specific parameter | Type | Required / default | Description |
+|--------------------|------|--------------------|-------------|
+| `target` | `list[float]` | <ApiBadge kind="required" /> | Goal opening; `0` closed, `1` open |
+| `tolerance` | `float` | `0.0` | Opening arrival tolerance; `0` uses the slot default |
+
+**Returns**: `MoveOpeningOperation`
+
+#### move_joint
+
+<ApiMetaBar kind="operation" resource="hand · queue" cancellable />
+
+Joint motion in radians. `tolerance` is in radians.
+
+```python
+move_joint(
+    target: list[float],
+    *,
+    tolerance: float = 0.0,
+    wait_timeout: float = 0.0,
+    mode: TimingMode = TimingMode.DEFAULT,
+    velocity: float = 0.0,
+    acceleration: float = 0.0,
+    jerk: float = 0.0,
+    duration: float = 0.0,
+) -> MoveJointOperation
+```
+
+| Specific parameter | Type | Required / default | Description |
+|--------------------|------|--------------------|-------------|
+| `target` | `list[float]` | <ApiBadge kind="required" /> | Goal joint angles in radians, controller `joints` order |
+| `tolerance` | `float` | `0.0` | Joint arrival tolerance in radians; `0` uses the slot default |
+
+**Returns**: `MoveJointOperation`
+
+#### move_joint_path
+
+<ApiMetaBar kind="operation" resource="hand · queue" cancellable />
+
+Follow a joint waypoint sequence. Provide at least two waypoints. Motion starts from the current joints and joins the first waypoint.
+
+```python
+move_joint_path(
+    waypoints: list[JointPositions],
+    *,
+    tolerance: float = 0.0,
+    wait_timeout: float = 0.0,
+    mode: TimingMode = TimingMode.DEFAULT,
+    velocity: float = 0.0,
+    acceleration: float = 0.0,
+    jerk: float = 0.0,
+    duration: float = 0.0,
+) -> MoveJointPathOperation
+```
+
+| Specific parameter | Type | Required / default | Description |
+|--------------------|------|--------------------|-------------|
+| `waypoints` | `list[JointPositions]` | <ApiBadge kind="required" /> | Waypoints, at least two, in radians |
+| `tolerance` | `float` | `0.0` | Final arrival tolerance in radians; `0` uses the slot default |
+
+**Returns**: `MoveJointPathOperation`
+
+## Channels
+
+Opening a channel takes a lease and returns a typed channel (`frames()` to iterate, `next()` for one frame, `renew()` to extend the lease, `close()` or `with` to release). The default is `qos_profile="latest"`. See [Events & Channels](../usage/data/events-channels.md).
+
+`get_opening()` unwraps `Doubles` to `list[float]`. A channel frame still carries `Doubles`.
+
+| Method | Channel class | Frame payload | Description |
+|--------|---------------|---------------|-------------|
+| [`opening`](#opening) | `OpeningChannel` | [`Doubles`](./types.md) | Per-joint opening |
+| [`joint`](#joint) | `JointChannel` | [`JointState`](./types.md) | Joint position, velocity, and effort |
+| [`tactile`](#tactile) | `TactileChannel` | [`HandTactile`](#handtactile) | Five-finger tactile arrays |
+
+#### opening
+
+<ApiMetaBar kind="channel" />
+
+```python
+opening(qos_profile: str = "latest") -> OpeningChannel
+```
+
+#### joint
+
+<ApiMetaBar kind="channel" />
+
+```python
+joint(qos_profile: str = "latest") -> JointChannel
+```
+
+#### tactile
+
+<ApiMetaBar kind="channel" />
+
+```python
+tactile(qos_profile: str = "latest") -> TactileChannel
+```
+
+```python
+with robot.left_hand.tactile(qos_profile="latest") as ch:
+    frame = next(ch.frames(poll_timeout_ms=100, timeout_ms=2000))
+    thumb = frame.payload.thumb
+    if thumb is not None:
+        print(frame.sequence, thumb.total_force)
+```
+
+## Events
+
+Subscribe through `robot.left_hand.events` or `robot.right_hand.events`. This module adds no capability-specific events.
+
+:::warning Callback thread
+Event callbacks run on the SDK I/O thread. Keep them short and **do not call blocking APIs**.
+:::
+
+| Entry | Event type | Payload | Description |
+|-------|------------|---------|-------------|
+| `events.fault_changed` | `FaultChangedEvent` | `event.faults`: `Faults` | This hand's fault set changed |
+| `events.lifecycle_changed` | `LifecycleChangedEvent` | `event.lifecycle`: `CapabilityLifecycleSnapshot` | Lifecycle or health changed |
+| `events.subscribe(cb)` | Wildcard | Raw `Event` | Every event on this hand |
+
+## Types & Enums
+
+### FingerTactile
+
+Tactile array for one finger.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `rows` | `int` | `0` | Array row count |
+| `cols` | `int` | `0` | Array column count |
+| `values` | `list[float]` | `[]` | Tactile samples, length corresponding to `rows * cols` |
+| `total_force` | `float` | `0.0` | Total contact force on this finger |
+
+### HandTactile
+
+Five-finger tactile sample. Any finger field may be `None`.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `thumb` | [`FingerTactile`](#fingertactile) `\| None` | `None` | Thumb |
+| `index` | [`FingerTactile`](#fingertactile) `\| None` | `None` | Index finger |
+| `middle` | [`FingerTactile`](#fingertactile) `\| None` | `None` | Middle finger |
+| `ring` | [`FingerTactile`](#fingertactile) `\| None` | `None` | Ring finger |
+| `pinky` | [`FingerTactile`](#fingertactile) `\| None` | `None` | Pinky |
+| `timestamp_us` | `int` | `0` | Sample time in microseconds |
+
+### ArrivalThresholds
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `joint_tolerance` | `float` | `0.02` | Joint arrival tolerance in radians; must be a finite positive number |
+| `wait_timeout` | `float` | `10.0` | Extra arrival wait in seconds |
+
+### ArrivalThresholdsApplied
+
+Return value of `set_arrival_thresholds()`.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `outcome` | [`Outcome`](./types.md) `\| None` | Result of this call |
+| `applied` | [`ArrivalThresholds`](#arrivalthresholds) `\| None` | Thresholds that took effect |
+
+### OpeningMove
+
+Request body for `move_opening`.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `target` | `list[float]` | `[]` | Goal opening |
+| `tolerance` | `float` | `0.0` | Opening arrival tolerance; `0` uses the default |
+| `wait_timeout` / `mode` / `velocity` / `acceleration` / `jerk` / `duration` | `float` / `TimingMode` | `0.0` / `DEFAULT` | See [shared timing parameters](#motion-operations) |
+
+### JointMove
+
+Request body for `move_joint`. `target` here is `list[float]`, not `JointPositions`.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `target` | `list[float]` | `[]` | Goal joint angles in radians |
+| `tolerance` | `float` | `0.0` | Joint arrival tolerance in radians |
+| `wait_timeout` / `mode` / `velocity` / `acceleration` / `jerk` / `duration` | `float` / `TimingMode` | `0.0` / `DEFAULT` | See [shared timing parameters](#motion-operations) |
+
+### JointPath
+
+Request body for `move_joint_path`.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `waypoints` | `list[JointPositions]` | `[]` | Joint waypoints, at least two |
+| `tolerance` | `float` | `0.0` | Final arrival tolerance in radians |
+| `wait_timeout` / `mode` / `velocity` / `acceleration` / `jerk` / `duration` | `float` / `TimingMode` | `0.0` / `DEFAULT` | See [shared timing parameters](#motion-operations) |
+
+<ApiDetails summary="Shared types used by this module (see Common Types)">
+
+- Motion and sensing: `JointState`, `JointPositions`, `Doubles`
+- Timing and tasks: `TimingMode` (`DEFAULT` / `DURATION` / `VELOCITY`), `Progress`, `Outcome`
+
+Field definitions are in [Common Types & Enums](./types.md).
+
+</ApiDetails>
+
+## Status, Faults & Concurrency
+
+### Module Status
+
+This module has **no `status()` bag**. Read opening, joints, and tactile with the matching `get_*` or a Channel. Read slot availability with `health()` / `lifecycle()`.
+
+### Resource Locking
+
+| Resource | Policy | Acquiring members | Lock-free |
+|----------|--------|-------------------|-----------|
+| `hand` | `queue` | `move_opening`, `move_joint`, `move_joint_path` | Queries, limits, arrival thresholds, servo |
+
+Each hand has its own `hand` queue, so the hands do not block each other. Motion Operations on one hand queue in submission order and can be `cancel()`ed. Command `timeout_ms` is the per-call timeout. Operations have no default `deadline_ms`.
+
+### Common Errors & Faults
+
+- **Invalid arguments**: `duration <= 0` under `DURATION`, `velocity <= 0` under `VELOCITY`, or fewer than two waypoints in `move_joint_path`.
+- **State machine**: the three motion Operations accept `OCS2` or `MOVEJ`. The adapter enters `MOVEJ` through `HOLD` and does not require `motion.set_mode` first.
+- **Fault bag**: `robot.left_hand.faults()` returns `Faults` (`revision` + `records`). Format a record with `Catalogs.format_fault(record)`. See [Catalogs](./catalogs.md) and [Error Codes](./error-codes.md).
+
+<ApiDetails summary="Shared Proxy members (common to every capability slot)">
+
+`HandProxy` also exposes the standard capability Proxy surface. See [Reference Overview · Common proxy surface](./index.md#common-proxy-surface):
+
+- **Health and lifecycle**: `health() -> SlotHealth`, `lifecycle() -> CapabilityLifecycleSnapshot`, `faults() -> Faults`, `self_check(...)`, `ping(...)`
+- **Identity and configuration**: `slot_id`, `handle`, `has_adapter`, `as_adapter(type)`, `get_config()`, `set_config(cfg)`, `edit_config()`
+
+</ApiDetails>
+
+## See Also
+
+- [Hand example](../examples/hand.md)
+- [Motion](./motion.md)
+- [Frames API](./frames.md) · [Common Types & Enums](./types.md)
+- [Commands & Operations](../usage/basics/commands-operations.md) · [Status, Faults & Lifecycle](../usage/data/status-faults.md)
+- [C++ Hand reference](../../cpp/reference/hand.md)

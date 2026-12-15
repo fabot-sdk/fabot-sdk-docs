@@ -1,0 +1,512 @@
+---
+title: ROS 2 Service (Ros2)
+status: draft
+description: "C++ ROS 2 service reference. Graph queries have two overloads, plus topics, parameters, and send_goal. send_goal holds goal with policy queue, a 30000 ms deadline, and cancellation. Entry point robot.services().ros2()."
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# ROS 2 Service (Ros2)
+
+<ApiHeader
+  id="fabot_ros2"
+  slots={['robot.services().ros2()']}
+  domain="service"
+  version="0.1.0"
+  resource="goal (queue)"
+  importPath="#include <fabot/services.hpp>"
+  summary="fabot::Ros2ServiceHandle extends FabotRos2Proxy. Convenience overloads return unwrapped values; request overloads return the wrapper types. get_config and set_config on the handle use Ros2Config, and set_config returns void."
+  traits={[
+    { label: '14 Commands · overloads', kind: 'command' },
+    { label: '1 Operation', kind: 'operation' },
+    { label: '1 Channel', kind: 'channel' },
+    { label: 'Process control', kind: 'property' },
+  ]}
+/>
+
+## Core Concepts & Graph Model
+
+`robot.services().ros2()` uses service id `fabot_ros2`. Graph queries are short commands. `send_goal` queues on `goal`. Process control uses an internal timeout of 25000 ms.
+
+```mermaid
+flowchart LR
+    Handle["robot.services().ros2()"] --> Graph["Graph and parameters"]
+    Handle --> Topics["Publish / subscribe"]
+    Handle --> Goal["send_goal\ngoal · queue"]
+    Topics --> Chan["messages"]
+```
+
+- **Convenience `include_hidden` and `wait_ms` have no defaults.** On the request overload, `GraphQuery`, `NameQuery`, and `NodeRef` default to `include_hidden=false` and `wait_ms=200`. The command timeout defaults to `3000` ms.
+- **Convenience list methods return vectors of `unique_ptr`.** Test each element before use. The request overload returns `NodeList`, `TopicList`, `ServiceList`, or `ActionList`, whose elements are `unique_ptr` as well.
+- **`call_service` convenience has two time arguments.** `timeout_ms` is stored on the request and is required. `timeout` is the command timeout and defaults to `10000` ms. The request overload returns `CallReply`; the convenience overload returns the payload string.
+- **`send_goal` has no command-timeout argument.** `timeout_ms` is stored on `Goal` (the struct field defaults to `30000`). The operation deadline is `30000` ms, resource `goal`, policy `queue`, cancellable. `SendGoalOperation` provides `id()`, `get()`, and `cancel()`. Completion is `is_terminal()`. There is no `wait()`.
+- **There is no `listen()` and no `edit_config()`.** Read subscriptions from the `messages()` frame callback. `set_config` writes the whole document and returns `void`.
+- Node config is read when the process starts. Call `restart()` after writing it.
+
+## Quick Start
+
+```cpp
+#include <iostream>
+#include <fabot/robot.hpp>
+
+int main() {
+    auto conn = fabot::Robot::connect("127.0.0.1", 7557).get();
+    if (!conn) return 1;
+    auto robot = std::move(conn.value());
+
+    auto& ros = robot.services().ros2();
+    if (!ros.is_running()) ros.start();
+    for (const auto& node : ros.list_nodes(false, 200)) {
+        if (node) std::cout << node->name << ' ' << node->namespace_ << '\n';
+    }
+    return 0;
+}
+```
+
+## API Quick Index
+
+| Entry | Kind | Default timeout | Resource | Description |
+|------|------|----------|--------|------|
+| [`list_nodes`](#list_nodes) | <ApiBadge kind="command" /> | `3000 ms` | — | List nodes |
+| [`node_info`](#node_info) | <ApiBadge kind="command" /> | `3000 ms` | — | Node endpoints |
+| [`list_topics`](#list_topics) | <ApiBadge kind="command" /> | `3000 ms` | — | List topics |
+| [`topic_info`](#topic_info) | <ApiBadge kind="command" /> | `3000 ms` | — | Topic endpoints |
+| [`list_services`](#list_services) | <ApiBadge kind="command" /> | `3000 ms` | — | List services |
+| [`service_type`](#service_type) | <ApiBadge kind="command" /> | `3000 ms` | — | Service type name |
+| [`list_actions`](#list_actions) | <ApiBadge kind="command" /> | `3000 ms` | — | List actions |
+| [`call_service`](#call_service) | <ApiBadge kind="command" /> | `10000 ms` | — | Call a service |
+| [`publish`](#publish) | <ApiBadge kind="command" /> | `3000 ms` | — | Publish |
+| [`subscribe`](#subscribe) | <ApiBadge kind="command" /> | `3000 ms` | — | Subscribe |
+| [`unsubscribe`](#unsubscribe) | <ApiBadge kind="command" /> | `3000 ms` | — | Unsubscribe |
+| [`list_parameters`](#list_parameters) | <ApiBadge kind="command" /> | `3000 ms` | — | List parameters |
+| [`get_parameter`](#get_parameter) | <ApiBadge kind="command" /> | `3000 ms` | — | Read a parameter |
+| [`set_parameter`](#set_parameter) | <ApiBadge kind="command" /> | `10000 ms` | — | Write a parameter |
+| [`send_goal`](#send_goal) | <ApiBadge kind="operation" /> | `30000 ms` | `goal` | Action goal |
+| [`messages`](#messages) | <ApiBadge kind="channel" /> | — | — | Message stream |
+| [`start`](#start) | <ApiBadge kind="command" /> | `25000 ms` | — | Start |
+| [`stop`](#stop) | <ApiBadge kind="command" /> | `25000 ms` | — | Stop |
+| [`restart`](#restart) | <ApiBadge kind="command" /> | `25000 ms` | — | Restart |
+| [`state`](#state) | <ApiBadge kind="command" /> | — | — | `ServiceState` |
+| [`is_running`](#is_running) | <ApiBadge kind="command" /> | — | — | Whether it is running |
+| [`get_config`](#get_config) | <ApiBadge kind="command" /> | — | — | Read `Ros2Config` |
+| [`set_config`](#set_config) | <ApiBadge kind="command" /> | — | — | Write the whole document |
+| [`fault_changed`](#events) | <ApiBadge kind="event" /> | — | — | Fault set changed |
+| [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | — | Lifecycle changed |
+
+Headers: `<fabot/services.hpp>` and `<fabot/capabilities/fabot_ros2/fabot_ros2_proxy.hpp>`. Namespaces: `fabot::fabot_ros2` for the proxy and `fabot::ros2` for the data types.
+
+## Methods
+
+### Graph Queries
+
+Convenience `include_hidden` and `wait_ms` are required. The command timeout defaults to `3000` ms.
+
+#### list_nodes
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="2" />
+
+```cpp
+[[nodiscard]] std::vector<std::unique_ptr<::fabot::ros2::NodeName>> list_nodes(
+    bool include_hidden, std::uint32_t wait_ms,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::ros2::NodeList list_nodes(
+    const ::fabot::ros2::GraphQuery& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+`NodeList.nodes` is a vector of `unique_ptr`. The namespace field on [`NodeName`](#nodename) is `namespace_`.
+
+#### node_info
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="2" />
+
+```cpp
+[[nodiscard]] ::fabot::ros2::NodeInfo node_info(
+    const std::string& name, bool include_hidden, std::uint32_t wait_ms,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::ros2::NodeInfo node_info(
+    const ::fabot::ros2::NameQuery& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+#### list_topics
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="2" />
+
+```cpp
+[[nodiscard]] std::vector<std::unique_ptr<::fabot::ros2::TopicEndpoint>> list_topics(
+    bool include_hidden, std::uint32_t wait_ms,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::ros2::TopicList list_topics(
+    const ::fabot::ros2::GraphQuery& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+#### topic_info
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="2" />
+
+```cpp
+[[nodiscard]] ::fabot::ros2::TopicInfo topic_info(
+    const std::string& name, bool include_hidden, std::uint32_t wait_ms,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::ros2::TopicInfo topic_info(
+    const ::fabot::ros2::NameQuery& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+#### list_services
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="2" />
+
+```cpp
+[[nodiscard]] std::vector<std::unique_ptr<::fabot::ros2::ServiceEndpoint>> list_services(
+    bool include_hidden, std::uint32_t wait_ms,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::ros2::ServiceList list_services(
+    const ::fabot::ros2::GraphQuery& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+#### service_type
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="2" />
+
+```cpp
+[[nodiscard]] std::string service_type(
+    const std::string& name, bool include_hidden, std::uint32_t wait_ms,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::ros2::TypeName service_type(
+    const ::fabot::ros2::NameQuery& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+The convenience overload returns the type-name string. `TypeName.message_type` on the request overload is that same string.
+
+#### list_actions
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="2" />
+
+```cpp
+[[nodiscard]] std::vector<std::unique_ptr<::fabot::ros2::ActionEndpoint>> list_actions(
+    bool include_hidden, std::uint32_t wait_ms,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::ros2::ActionList list_actions(
+    const ::fabot::ros2::GraphQuery& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+### Service Calls
+
+#### call_service
+
+<ApiMetaBar kind="command" timeout="10000 ms" overloads="2" />
+
+```cpp
+[[nodiscard]] std::string call_service(
+    const std::string& name, const std::string& message_type, const std::string& payload,
+    std::uint32_t timeout_ms,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
+
+[[nodiscard]] ::fabot::ros2::CallReply call_service(
+    const ::fabot::ros2::Call& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
+```
+
+`Call.timeout_ms` defaults to `5000`. The convenience overload still requires `timeout_ms`. `CallReply.payload` is the convenience return value.
+
+### Topic Access
+
+#### publish
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="2" />
+
+```cpp
+[[nodiscard]] ::fabot::types::Empty publish(
+    const std::string& name, const std::string& message_type, const std::string& payload,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::types::Empty publish(
+    const ::fabot::ros2::Publication& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+#### subscribe
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="2" />
+
+```cpp
+[[nodiscard]] std::string subscribe(
+    const std::string& name, const std::string& message_type,
+    std::uint8_t reliability, std::uint32_t depth,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::ros2::SubscriptionLease subscribe(
+    const ::fabot::ros2::Subscribe& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+`reliability` and `depth` are required on the convenience overload. `Subscribe` defaults them to `0` and `10`. The convenience overload returns the lease id; the request overload returns `SubscriptionLease.subscription_id`.
+
+#### unsubscribe
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="2" />
+
+```cpp
+[[nodiscard]] ::fabot::types::Empty unsubscribe(
+    const std::string& subscription_id,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::types::Empty unsubscribe(
+    const ::fabot::ros2::Unsubscribe& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+### Parameter Access
+
+#### list_parameters
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="2" />
+
+```cpp
+[[nodiscard]] std::vector<std::string> list_parameters(
+    const std::string& node, bool include_hidden, std::uint32_t wait_ms,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::ros2::ParameterList list_parameters(
+    const ::fabot::ros2::NodeRef& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+`ParameterList.names` is the name list the convenience overload returns. `NodeRef` defaults to `include_hidden=false` and `wait_ms=200`.
+
+#### get_parameter
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="2" />
+
+```cpp
+[[nodiscard]] std::string get_parameter(
+    const std::string& node, const std::string& name,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::ros2::ParameterValue get_parameter(
+    const ::fabot::ros2::ParameterRead& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+#### set_parameter
+
+<ApiMetaBar kind="command" timeout="10000 ms" overloads="2" />
+
+```cpp
+[[nodiscard]] std::string set_parameter(
+    const std::string& node, const std::string& name, const std::string& payload,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
+
+[[nodiscard]] ::fabot::ros2::ParameterValue set_parameter(
+    const ::fabot::ros2::ParameterWrite& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
+```
+
+### Action Goals
+
+#### send_goal
+
+<ApiMetaBar kind="operation" timeout="30000 ms" resource="goal · queue" cancellable overloads="2" />
+
+```cpp
+[[nodiscard]] SendGoalOperation send_goal(
+    const std::string& name, const std::string& message_type,
+    const std::string& payload, std::uint32_t timeout_ms) const;
+
+[[nodiscard]] SendGoalOperation send_goal(const ::fabot::ros2::Goal& request) const;
+```
+
+`Goal.timeout_ms` defaults to `30000`. Snapshot `feedback`, `result`, and `error` are `std::optional`. `result` is a [`GoalOutcome`](#goaloutcome). `feedback` is a [`GoalProgress`](#goalprogress).
+
+```cpp
+auto op = robot.services().ros2().send_goal(
+    "/navigate_to_pose", "nav2_msgs/action/NavigateToPose", "{}", 30000);
+const auto snap = op.get();
+if (snap.is_terminal() && snap.result) {
+    std::cout << snap.result->payload << '\n';
+}
+```
+
+### Process Control
+
+`start`, `stop`, and `restart` take no timeout argument. The control call inside them uses 25000 ms.
+
+#### start
+
+<ApiMetaBar kind="command" timeout="25000 ms" />
+
+```cpp
+void start();
+```
+
+#### stop
+
+<ApiMetaBar kind="command" timeout="25000 ms" />
+
+```cpp
+void stop();
+```
+
+#### restart
+
+<ApiMetaBar kind="command" timeout="25000 ms" />
+
+```cpp
+void restart();
+```
+
+#### state
+
+<ApiMetaBar kind="command" />
+
+```cpp
+[[nodiscard]] fabot::client::ServiceState state() const;
+```
+
+When the platform has no row, the snapshot fills `service_id` (`fabot_ros2`) only. Fields are listed in the [services overview](./index.md).
+
+#### is_running
+
+<ApiMetaBar kind="command" />
+
+```cpp
+[[nodiscard]] bool is_running() const;
+```
+
+### Node Configuration
+
+The handle methods hide the proxy's string-map config API. The domain is `node`. Call `restart()` after writing.
+
+#### get_config
+
+<ApiMetaBar kind="command" />
+
+```cpp
+[[nodiscard]] fabot::services::ros2::Ros2Config get_config() const;
+```
+
+#### set_config
+
+<ApiMetaBar kind="command" />
+
+```cpp
+void set_config(const fabot::services::ros2::Ros2Config& config) const;
+```
+
+Writes the whole document and returns `void`. There is no `only_domains` argument.
+
+## Channels
+
+### messages
+
+<ApiMetaBar kind="channel" />
+
+Channel id `fabot_ros2.messages`. `qos` defaults to `QosProfile::Latest`. The frame callback receives `variant<MessagesChannelFrame, OperationError>`. `payload` is a [`TopicMessage`](#topicmessage).
+
+```cpp
+[[nodiscard]] MessagesChannel messages(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+```cpp
+auto channel = robot.services().ros2().messages();
+auto sub = channel.on_frame([](fabot::fabot_ros2::MessagesChannelEvent event) {
+    if (const auto* frame = std::get_if<fabot::fabot_ros2::MessagesChannelFrame>(&event)) {
+        std::cout << frame->payload.topic << '\n';
+    }
+});
+```
+
+## Events
+
+There are no service-specific events. `events()` provides `fault_changed` and `lifecycle_changed`. Process state uses the robot-wide `service_state_changed`; see the [services overview](./index.md).
+
+:::warning Callback thread
+Callbacks run on the SDK I/O thread. Do not call `send_goal` or `start`.
+:::
+
+## Types & Enums
+
+Names such as `NodeName` are aliases of the generated tables. Test `unique_ptr` elements before use.
+
+### NodeName
+
+`name` and `namespace_` (the trailing underscore keeps the field out of the C++ keyword).
+
+### NodeInfo
+
+`name`. `publishers` and `subscribers` are vectors of `unique_ptr<TopicEndpoint>`. `services` and `actions` follow the same shape.
+
+### TopicEndpoint
+
+`name` and `types`. `ServiceEndpoint` and `ActionEndpoint` match.
+
+### TopicInfo
+
+`name`, `types`, and `publishers` / `subscribers` (`unique_ptr<EndpointInfo>`). `EndpointInfo` holds `node` and `message_type`.
+
+### TopicMessage
+
+`subscription_id`, `topic`, `message_type`, `stamp_ns` (default `0`), `payload`.
+
+### Goal
+
+`name`, `message_type`, `payload`, `timeout_ms` (default `30000`).
+
+### GoalProgress
+
+`payload`. Feedback.
+
+### GoalOutcome
+
+`payload`. Terminal result.
+
+### Call
+
+`name`, `message_type`, `payload`, `timeout_ms` (default `5000`).
+
+### Subscribe
+
+`name`, `message_type`, `reliability` (default `0`), `depth` (default `10`).
+
+### Ros2Config
+
+`fabot::services::ros2::Ros2Config`, domain `node`. `NodeConfig.node_name` defaults to `"fabot_ros2"`. `namespace_` defaults to `""`.
+
+## Status, Faults & Concurrency
+
+### Resource Locking
+
+| Resource | Policy | Held by | Lock-free |
+|------|------|----------|----------|
+| `goal` | `queue` | `send_goal` | Every other command, `messages`, and process control |
+
+<ApiDetails summary="Shared proxy members (health and lifecycle)">
+
+- **Health and lifecycle**: `health()`, `get_lifecycle()`, `get_slot_status()`, `get_faults()`, `self_check()`, `ping()`
+- **Handle**: `handle()`, `events()`
+
+</ApiDetails>
+
+## See Also
+
+- [Services overview](./index.md)
+- [Service configuration](../../usage/configuration/services.md)
+- [Commands & Operations](../../usage/basics/commands-operations.md)
+- [ROS 2 environment](./ros2_environment.md)
+- [Python ROS 2 service](../../../python/reference/services/ros2.md)

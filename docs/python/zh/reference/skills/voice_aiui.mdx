@@ -1,0 +1,394 @@
+---
+title: 语音语义 VoiceAiui
+status: draft
+description: 语音语义技能参考：转写、意图与语义播报。speak 占用 speaker，策略 reject，Operation 时限 30000 ms，可取消。
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# 语音语义 VoiceAiui
+
+<ApiHeader
+  id="fabot_voice_aiui"
+  slots={['robot.skills.voice_aiui']}
+  domain="interaction"
+  version="1.0.0"
+  resource="speaker (reject)"
+  importPath="from fabot.skills.voice_aiui import SpeakerList, StatusApplied, SettingsApplied"
+  summary="在语音硬件之上提供转写、意图识别与语义播报。麦克风和扬声器的采集、播放仍属于语音能力，本技能负责语义。"
+  traits={[
+    { label: '8 Commands', kind: 'command' },
+    { label: '1 Operation', kind: 'operation' },
+    { label: '2 Channels', kind: 'channel' },
+    { label: '支持 status()', kind: 'property' },
+  ]}
+/>
+
+## 核心概念与工作模型
+
+技能坐在 `voice` 槽位之上。识别结果从两条通道流出；把文本送去合成并播放是一次可取消的长时操作，独占 `speaker`。
+
+```mermaid
+flowchart LR
+    Mic["语音采集"] --> Asr["转写 transcript"]
+    Mic --> Nlu["意图 intent"]
+    Text["speak 文本"] --> Op["SpeakOperation\nspeaker · reject"]
+    Op --> Spk["扬声器"]
+```
+
+- **`speak` 的时限是 30000 毫秒。** 调用本身没有 `timeout_ms`。操作声明的截止时间是 `30000` ms，占用资源 `speaker`，策略 `reject`：已有播报时新的 `speak` 会被拒绝而不是排队。操作可取消。
+- **`stop` 只打断播报**，不关闭麦克风采集。
+- **两份状态不要混用。** `status()` 是轻量状态袋，`activity` 为字符串枚举 [`Activity`](#activity)。`get_status()` 返回链路上的快照，`activity` 是 [`VoiceActivity`](#voiceactivity) 的整数值，并多一个 `last_error`。`get_state` 是 `get_status` 的别名。
+- **字段名**用下划线（`speaker_id`），生成对象同时接受驼峰别名（`speakerId`）。
+
+## 快速上手
+
+```python
+from fabot import Robot
+
+with Robot.connect() as robot:
+    aiui = robot.skills.voice_aiui
+    listed = aiui.list_speakers()
+    if listed.outcome and not listed.outcome.success:
+        raise RuntimeError(listed.outcome.status_message)
+
+    op = aiui.speak("好的，正在前往充电桩。")
+    outcome = op.wait(timeout=30.0)
+    if outcome is None or not outcome.success:
+        raise RuntimeError(getattr(outcome, "status_message", "speak failed"))
+```
+
+## API 速查索引
+
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`speak`](#speak) | <ApiBadge kind="operation" /> | `30000 ms` | `speaker` | 语义播报，可取消，策略 `reject` |
+| [`stop`](#stop) | <ApiBadge kind="command" /> | `1000 ms` | — | 打断当前播报 |
+| [`set_speaker`](#set_speaker) | <ApiBadge kind="command" /> | `1000 ms` | — | 选择发音人 |
+| [`list_speakers`](#list_speakers) | <ApiBadge kind="command" /> | `3000 ms` | — | 列出发音人 |
+| [`set_speaking_rate`](#set_speaking_rate) | <ApiBadge kind="command" /> | `1000 ms` | — | 设置语速倍率 |
+| [`set_auto_answer`](#set_auto_answer) | <ApiBadge kind="command" /> | `1000 ms` | — | 自动应答开关 |
+| [`set_play_intent_audio`](#set_play_intent_audio) | <ApiBadge kind="command" /> | `1000 ms` | — | 意图音频开关 |
+| [`get_settings`](#get_settings) | <ApiBadge kind="command" /> | `1000 ms` | — | 读取自动应答与意图音频开关 |
+| [`get_status`](#get_status) | <ApiBadge kind="command" /> | `1000 ms` | — | 读取链路快照；别名 `get_state` |
+| [`transcript`](#transcript) | <ApiBadge kind="channel" /> | — | — | 转写流 |
+| [`intent`](#intent) | <ApiBadge kind="channel" /> | — | — | 意图流 |
+| [`fault_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 故障集合变化 |
+| [`lifecycle_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 生命周期变化 |
+
+## 方法
+
+> `*` 之后的参数只能按关键字传入。业务拒绝看返回体里的 `outcome.success`；传输或超时抛 `FabotError`。
+
+### speak
+
+<ApiMetaBar kind="operation" timeout="30000 ms" resource="speaker · reject" cancellable />
+
+把文本送去合成并经扬声器播放。返回的 `SpeakOperation` 可轮询、等待和取消。
+
+```python
+speak(text: str, *, speaker_id: str = "") -> SpeakOperation
+```
+
+**参数**
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `text` | `str` | <ApiBadge kind="required" /> | 要播报的文本 |
+| `speaker_id` | `str` | `""` | 发音人 id；空串用当前发音人 |
+
+`SpeakOperation`：`id`；`get(timeout=..., timeout_ms=...) -> SpeakOperationSnapshot`；`wait(...) -> Outcome | None`（失败、取消或超时抛对应异常）；`cancel() -> SpeakOperationSnapshot`；`events(...)` 与迭代产出快照，`terminal == True` 时结束。
+
+快照字段：`operation_id`、`state`（`OperationState`）、`terminal`、`updated_at_us`、`sequence`、`feedback`（`Empty | None`）、`result`（`Outcome | None`）、`error`（`FabotError | None`）。
+
+### stop
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+打断正在进行的播报。
+
+```python
+stop(*, timeout_ms: int = 1000) -> StatusApplied
+```
+
+**返回**：[`StatusApplied`](#statusapplied)
+
+### set_speaker
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+```python
+set_speaker(speaker_id: str, *, timeout_ms: int = 1000) -> StatusApplied
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `speaker_id` | `str` | <ApiBadge kind="required" /> | 发音人 id，取值来自 [`list_speakers`](#list_speakers) |
+| `timeout_ms` | `int` | `1000` | 调用超时（毫秒） |
+
+**返回**：[`StatusApplied`](#statusapplied)
+
+### list_speakers
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+```python
+list_speakers(*, timeout_ms: int = 3000) -> SpeakerList
+```
+
+**返回**：[`SpeakerList`](#speakerlist)。`speaker_id` 即 `set_speaker` 与 `speak` 接受的 id。
+
+### set_speaking_rate
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+```python
+set_speaking_rate(speaking_rate: float, *, timeout_ms: int = 1000) -> StatusApplied
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `speaking_rate` | `float` | <ApiBadge kind="required" /> | 语速倍率，`1.0` 为正常语速 |
+| `timeout_ms` | `int` | `1000` | 调用超时（毫秒） |
+
+**返回**：[`StatusApplied`](#statusapplied)
+
+### set_auto_answer
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+```python
+set_auto_answer(enabled: bool, *, timeout_ms: int = 1000) -> SettingsApplied
+```
+
+**返回**：[`SettingsApplied`](#settingsapplied)
+
+### set_play_intent_audio
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+```python
+set_play_intent_audio(enabled: bool, *, timeout_ms: int = 1000) -> SettingsApplied
+```
+
+`enabled` 为意图音频开关。**返回**：[`SettingsApplied`](#settingsapplied)
+
+### get_settings
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+```python
+get_settings(*, timeout_ms: int = 1000) -> SettingsApplied
+```
+
+**返回**：[`SettingsApplied`](#settingsapplied)
+
+### get_status
+
+<ApiMetaBar kind="command" timeout="1000 ms" alias="get_state" />
+
+读取链路快照，不占用 `speaker`。`get_state` 与它是同一方法。
+
+```python
+get_status(*, timeout_ms: int = 1000) -> StatusApplied
+```
+
+:::tip `get_status()` 与 `status()` 的区别
+`get_status()` 是一次 RPC，返回 [`StatusApplied`](#statusapplied)（含 `last_error`，`activity` 为整数）。`status()` 读取轻量状态袋 [`Status`](#status)，`activity` 为 `Activity` 字符串枚举，没有 `last_error`。
+:::
+
+```python
+bag = robot.skills.voice_aiui.status()
+snap = robot.skills.voice_aiui.get_state()
+```
+
+## 数据通道
+
+`qos_profile` 默认 `"latest"`。`frames()` 的 `poll_timeout_ms` 默认 `1000`。`next()` 在两个超时都省略时等待 `5.0` 秒，并返回载荷本身。
+
+| 通道 | 方法 | 载荷 |
+|------|------|------|
+| `fabot_voice_aiui.transcript` | [`transcript`](#transcript) | [`TranscriptEvent`](#transcriptevent) |
+| `fabot_voice_aiui.intent` | [`intent`](#intent) | [`IntentEvent`](#intentevent) |
+
+### transcript
+
+<ApiMetaBar kind="channel" />
+
+```python
+transcript(qos_profile: str = "latest") -> TranscriptChannel
+```
+
+```python
+with robot.skills.voice_aiui.transcript() as channel:
+    event = channel.next(timeout=3.0)
+    print(event.text, event.is_final)
+```
+
+### intent
+
+<ApiMetaBar kind="channel" />
+
+```python
+intent(qos_profile: str = "latest") -> IntentChannel
+```
+
+```python
+event = robot.skills.voice_aiui.intent().next(timeout=3.0)
+print(event.intent_id, event.confidence)
+```
+
+## 事件
+
+没有专属业务事件。经 `robot.skills.voice_aiui.events` 订阅平台事件。
+
+:::warning 回调线程约束
+回调在 SDK I/O 线程执行，禁止调用 `speak()`、`stop()` 等阻塞 API。
+:::
+
+| 入口 | payload | 说明 |
+|------|---------|------|
+| `events.fault_changed` | `event.faults`：`Faults` | 故障集合变化 |
+| `events.lifecycle_changed` | `event.lifecycle`：`CapabilityLifecycleSnapshot` | 生命周期或健康度变化 |
+| `events.subscribe(cb)` | 原始 `Event` | 全部事件 |
+
+## 数据类型与枚举
+
+`Outcome` 见 [通用类型与枚举](../types.md)。
+
+### StatusApplied
+
+`stop`、`set_speaker`、`set_speaking_rate`、`get_status` 的返回体。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `outcome` | `Outcome \| None` | `None` | 本次调用结果 |
+| `status` | 链路快照 \| `None` | `None` | 见下表 |
+
+链路快照（不是 `status()` 的状态袋）：
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `activity` | `int` | `0` (`UNKNOWN`) | [`VoiceActivity`](#voiceactivity) |
+| `speaker_id` | `str \| None` | `None` | 当前发音人 |
+| `speaking_rate` | `float` | `1.0` | 语速倍率 |
+| `auto_answer` | `bool` | `False` | 自动应答 |
+| `play_intent_audio` | `bool` | `False` | 意图音频 |
+| `cloud_connected` | `bool` | `False` | 云端是否连通 |
+| `last_error` | `str \| None` | `None` | 最近一次错误文本 |
+
+### SettingsApplied
+
+`set_auto_answer`、`set_play_intent_audio`、`get_settings` 的返回体。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `outcome` | `Outcome \| None` | `None` | 本次调用结果 |
+| `settings` | [`Settings`](#settings) \| `None` | `None` | 开关快照 |
+
+### Settings
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `auto_answer` | `bool` | `False` | 自动应答 |
+| `play_intent_audio` | `bool` | `False` | 是否播放意图音频 |
+
+### SpeakerList
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `speakers` | `list[`[`SpeakerInfo`](#speakerinfo)`] \| None` | `None` | 可用发音人 |
+| `outcome` | `Outcome \| None` | `None` | 调用结果 |
+
+### SpeakerInfo
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `speaker_id` | `str \| None` | `None` | 传给 `set_speaker` / `speak` 的 id |
+| `locale` | `str \| None` | `None` | 区域，如 `zh-CN` |
+| `gender` | `str \| None` | `None` | 性别标记 |
+
+### TranscriptEvent
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `text` | `str \| None` | `None` | 转写文本 |
+| `is_final` | `bool` | `False` | 是否为最终结果 |
+| `confidence` | `float` | `0.0` | 置信度 |
+| `timestamp_us` | `int` | `0` | 时间戳（微秒） |
+
+### IntentEvent
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `intent_id` | `str \| None` | `None` | 意图 id |
+| `transcript` | `str \| None` | `None` | 对应转写 |
+| `confidence` | `float` | `0.0` | 置信度 |
+| `timestamp_us` | `int` | `0` | 时间戳（微秒） |
+
+### Status
+
+`status()` 的轻量状态袋。`Activity` 为 `StrEnum`。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `activity` | [`Activity`](#activity) | `Activity.Idle` | `idle` / `listening` / `speaking` |
+| `speaker_id` | `str` | `""` | 最长 128 字节 |
+| `speaking_rate` | `float` | `1.0` | 语速倍率 |
+| `auto_answer` | `bool` | `False` | 自动应答 |
+| `play_intent_audio` | `bool` | `False` | 意图音频 |
+| `cloud_connected` | `bool` | `False` | 云端连通 |
+
+### Activity
+
+| 枚举项 | 值 | 说明 |
+|--------|----|------|
+| `Idle` | `"idle"` | 空闲 |
+| `Listening` | `"listening"` | 正在听 |
+| `Speaking` | `"speaking"` | 正在播报 |
+
+### VoiceActivity
+
+链路快照里的 `activity` 整数值。
+
+| 枚举项 | 值 | 说明 |
+|--------|----|------|
+| `UNKNOWN` | `0` | 未知；链路快照的默认值 |
+| `IDLE` | `1` | 空闲 |
+| `LISTENING` | `2` | 正在听 |
+| `SPEAKING` | `3` | 正在播报 |
+
+<ApiDetails summary="配置类型 VoiceAiuiConfig">
+
+配置域只有 `aiui`。`get_config()` 返回 `VoiceAiuiConfig`。常用字段：`auto_answer` 默认 `True`，`play_intent_audio` 默认 `False`，`wakeup_interrupt` 默认 `True`，`scene` 默认 `"main"`，`hardware.slot` 默认 `"voice"`，`tts.speed` 默认 `50`。发音人清单在 `aiui.speakers`（`name` / `vcn` / `locale` / `gender`）。日志级别 `aiui.logging.level` 取 `debug` / `info` / `warn` / `error`，默认 `info`。密钥字段默认为空串。候选值用 `VoiceAiuiConfig.field_options()` 读取。
+
+</ApiDetails>
+
+## 状态、故障与资源并发
+
+没有专属故障码表。`faults()` 返回 `Faults`，格式化见 [文本目录 Catalogs](../catalogs.md)。
+
+### 资源锁与并发
+
+| 资源 | 策略 | 占用成员 | 不占资源 |
+|------|------|----------|----------|
+| `speaker` | `reject` | `speak` | 其余 Command、`transcript`、`intent`、`status()` |
+
+`speaker` 正被占用时，新的 `speak` 被拒绝，不会排队。`op.cancel()` 请求取消。客户端等待用 `wait(timeout=...)`，与 30000 ms 的操作时限是两件事。
+
+<ApiDetails summary="公共 Proxy 成员（健康、生命周期与配置）">
+
+- **健康与生命周期**：`health()`、`lifecycle()`、`faults()`、`self_check(...)`、`ping(...)`、`status()`、`is_available`
+- **标识**：`SKILL_ID`（`fabot_voice_aiui`）、`slot_id`、`handle`、`events`
+- **配置**：`get_config() -> VoiceAiuiConfig`、`set_config(config) -> VoiceAiuiConfig`、`edit_config()`。`set_config()` 没有 `only_domains`。冲突抛 `ConfigurationConflict`
+
+</ApiDetails>
+
+## 相关
+
+- [技能概览](./index.md)
+- [语音 Voice](../voice.md)
+- [命令与长时操作](../../usage/basics/commands-operations.md)
+- [C++ 语音语义](../../../cpp/reference/skills/voice_aiui.md)

@@ -1,0 +1,524 @@
+---
+title: ROS 2 服务 Ros2
+status: draft
+description: ROS 2 服务参考。图查询、话题、服务调用、参数与 send_goal。send_goal 占用 goal，策略 queue，操作时限 30000 ms，可取消。入口 robot.services.ros2。
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# ROS 2 服务 Ros2
+
+<ApiHeader
+  id="fabot_ros2"
+  slots={['robot.services.ros2']}
+  domain="service"
+  version="0.1.0"
+  resource="goal (queue)"
+  importPath="from fabot.services.ros2 import Ros2Config"
+  summary="托管进程 fabot_ros2 的图访问面：列节点、话题、服务、动作与参数，发布、订阅、调用服务，以及可取消的 send_goal。进程控制与节点名配置在同一句柄上。"
+  traits={[
+    { label: '14 Commands', kind: 'command' },
+    { label: '1 Operation', kind: 'operation' },
+    { label: '1 Channel', kind: 'channel' },
+    { label: '进程控制', kind: 'property' },
+  ]}
+/>
+
+## 核心概念与工作模型
+
+`robot.services.ros2` 是 `Ros2ServiceHandle`。图查询和话题读写是短命令；`send_goal` 是长时操作。进程的启停是平台控制，超时固定 25000 ms，不占用 `goal`。
+
+```mermaid
+flowchart LR
+    Handle["robot.services.ros2"] --> Graph["图查询与参数"]
+    Handle --> Topics["发布 / 订阅"]
+    Handle --> Goal["send_goal\ngoal · queue"]
+    Topics --> Chan["messages"]
+```
+
+- **图查询必须传入 `include_hidden` 和 `wait_ms`。** 这两个参数没有默认值。请求体 `GraphQuery` / `NameQuery` / `NodeRef` 上的字段默认是 `include_hidden=false`、`wait_ms=200`，便捷方法不会替调用方填上。`timeout_ms` 默认 `3000`。
+- **`call_service` 的 `timeout_ms` 必填。** 它同时写入请求里的调用预算，并作为这次命令的客户端超时。命令声明的服务器超时是 `10000` ms。
+- **`send_goal` 的 `timeout_ms` 必填，写入目标请求。** 操作本身的截止时间是 `30000` ms，资源 `goal`，策略 `queue`，可取消。客户端没有单独的操作超时参数。
+- **`subscribe` 的 `reliability` 与 `depth` 必填。** 请求体默认 `reliability=0`、`depth=10`，便捷方法仍要求显式传入。`listen` 才给这两个参数默认值。
+- **字段名**用下划线（`message_type`、`timeout_ms`）。生成对象同时接受驼峰别名。
+- 节点名配置只在进程启动时读取。`set_config()` 之后要 `restart()` 才作用到新进程。
+
+## 快速上手
+
+```python
+from fabot import Robot
+
+with Robot.connect() as robot:
+    ros = robot.services.ros2
+    if not ros.is_running():
+        ros.start()
+    for node in ros.list_nodes(include_hidden=False, wait_ms=200):
+        print(node.name, node.namespace)
+```
+
+## API 速查索引
+
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`list_nodes`](#list_nodes) | <ApiBadge kind="command" /> | `3000 ms` | — | 列节点 |
+| [`node_info`](#node_info) | <ApiBadge kind="command" /> | `3000 ms` | — | 节点端点 |
+| [`list_topics`](#list_topics) | <ApiBadge kind="command" /> | `3000 ms` | — | 列话题 |
+| [`topic_info`](#topic_info) | <ApiBadge kind="command" /> | `3000 ms` | — | 话题端点 |
+| [`list_services`](#list_services) | <ApiBadge kind="command" /> | `3000 ms` | — | 列服务 |
+| [`service_type`](#service_type) | <ApiBadge kind="command" /> | `3000 ms` | — | 服务类型名 |
+| [`list_actions`](#list_actions) | <ApiBadge kind="command" /> | `3000 ms` | — | 列动作 |
+| [`call_service`](#call_service) | <ApiBadge kind="command" /> | 必填 | — | 调用服务 |
+| [`publish`](#publish) | <ApiBadge kind="command" /> | `3000 ms` | — | 发布一条消息 |
+| [`subscribe`](#subscribe) | <ApiBadge kind="command" /> | `3000 ms` | — | 订阅，返回租约 id |
+| [`unsubscribe`](#unsubscribe) | <ApiBadge kind="command" /> | `3000 ms` | — | 释放租约 |
+| [`listen`](#listen) | <ApiBadge kind="command" /> | `3000 ms` | — | 订阅并迭代 payload |
+| [`list_parameters`](#list_parameters) | <ApiBadge kind="command" /> | `3000 ms` | — | 列参数名 |
+| [`get_parameter`](#get_parameter) | <ApiBadge kind="command" /> | `3000 ms` | — | 读参数 |
+| [`set_parameter`](#set_parameter) | <ApiBadge kind="command" /> | `10000 ms` | — | 写参数 |
+| [`send_goal`](#send_goal) | <ApiBadge kind="operation" /> | `30000 ms` | `goal` | 发送动作目标，可取消 |
+| [`messages`](#messages) | <ApiBadge kind="channel" /> | — | — | 已订阅话题的消息流 |
+| [`start`](#start) | <ApiBadge kind="command" /> | `25000 ms` | — | 启动进程 |
+| [`stop`](#stop) | <ApiBadge kind="command" /> | `25000 ms` | — | 停止进程 |
+| [`restart`](#restart) | <ApiBadge kind="command" /> | `25000 ms` | — | 重启进程 |
+| [`state`](#state) | <ApiBadge kind="command" /> | — | — | `ServiceState` |
+| [`is_running`](#is_running) | <ApiBadge kind="command" /> | — | — | 是否在运行 |
+| [`get_config`](#get_config) | <ApiBadge kind="command" /> | — | — | 读节点配置 |
+| [`set_config`](#set_config) | <ApiBadge kind="command" /> | — | — | 提交节点配置 |
+| [`fault_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 故障集合变化 |
+| [`lifecycle_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 生命周期变化 |
+
+## 方法
+
+> `*` 之后的参数只能按关键字传入。传输失败与超时抛 `FabotError`。
+
+### 图查询
+
+下列方法的 `include_hidden: bool` 与 `wait_ms: int` 都必填，`timeout_ms` 默认 `3000`。
+
+#### list_nodes
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+```python
+list_nodes(*, include_hidden: bool, wait_ms: int, timeout_ms: int = 3000) -> list[NodeName]
+```
+
+**返回**：[`NodeName`](#nodename) 列表（从 `NodeList.nodes` 展开）。
+
+#### node_info
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+```python
+node_info(*, name: str, include_hidden: bool, wait_ms: int, timeout_ms: int = 3000) -> NodeInfo
+```
+
+**返回**：[`NodeInfo`](#nodeinfo)
+
+#### list_topics
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+```python
+list_topics(*, include_hidden: bool, wait_ms: int, timeout_ms: int = 3000) -> list[TopicEndpoint]
+```
+
+**返回**：[`TopicEndpoint`](#topicendpoint) 列表。
+
+#### topic_info
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+```python
+topic_info(*, name: str, include_hidden: bool, wait_ms: int, timeout_ms: int = 3000) -> TopicInfo
+```
+
+**返回**：[`TopicInfo`](#topicinfo)
+
+#### list_services
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+```python
+list_services(*, include_hidden: bool, wait_ms: int, timeout_ms: int = 3000) -> list[ServiceEndpoint]
+```
+
+**返回**：[`ServiceEndpoint`](#serviceendpoint) 列表。
+
+#### service_type
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+```python
+service_type(*, name: str, include_hidden: bool, wait_ms: int, timeout_ms: int = 3000) -> str
+```
+
+**返回**：类型名字符串。
+
+#### list_actions
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+```python
+list_actions(*, include_hidden: bool, wait_ms: int, timeout_ms: int = 3000) -> list[ActionEndpoint]
+```
+
+**返回**：[`ActionEndpoint`](#actionendpoint) 列表。
+
+### 服务调用
+
+#### call_service
+
+<ApiMetaBar kind="command" timeout="必填" />
+
+```python
+call_service(*, name: str, message_type: str, payload: str, timeout_ms: int) -> str
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `name` | `str` | <ApiBadge kind="required" /> | 服务名 |
+| `message_type` | `str` | <ApiBadge kind="required" /> | 类型名 |
+| `payload` | `str` | <ApiBadge kind="required" /> | 请求载荷 |
+| `timeout_ms` | `int` | <ApiBadge kind="required" /> | 写入请求，并作为客户端超时（毫秒） |
+
+**返回**：应答 payload 字符串。请求体 `Call.timeout_ms` 在自行构造时默认 `5000`；本方法没有这个默认值。
+
+### 话题
+
+#### publish
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+```python
+publish(*, name: str, message_type: str, payload: str, timeout_ms: int = 3000) -> Empty
+```
+
+**返回**：空响应。
+
+#### subscribe
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+```python
+subscribe(*, name: str, message_type: str, reliability: int, depth: int, timeout_ms: int = 3000) -> str
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `name` | `str` | <ApiBadge kind="required" /> | 话题名 |
+| `message_type` | `str` | <ApiBadge kind="required" /> | 类型名 |
+| `reliability` | `int` | <ApiBadge kind="required" /> | QoS 可靠性。请求体默认 `0`，这里仍须传入 |
+| `depth` | `int` | <ApiBadge kind="required" /> | 队列深度。请求体默认 `10`，这里仍须传入 |
+| `timeout_ms` | `int` | `3000` | 命令超时（毫秒） |
+
+**返回**：租约 id 字符串。消息从 [`messages`](#messages) 读出，用 `subscription_id` 区分租约。
+
+#### unsubscribe
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+```python
+unsubscribe(*, subscription_id: str, timeout_ms: int = 3000) -> Empty
+```
+
+#### listen
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+订阅并只产出这一条租约的 payload。关闭时先关掉通道，再 `unsubscribe`。
+
+```python
+listen(name: str, message_type: str, *, reliability: int = 0, depth: int = 10)
+```
+
+返回的对象是上下文管理器：`frames()` 迭代 payload 字符串；`close()` 释放这一条租约。
+
+```python
+with robot.services.ros2.listen("/scan", "sensor_msgs/msg/LaserScan", depth=1) as messages:
+    for payload in messages.frames():
+        print(payload)
+        break
+```
+
+### 参数
+
+#### list_parameters
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+```python
+list_parameters(*, node: str, include_hidden: bool, wait_ms: int, timeout_ms: int = 3000) -> list[str]
+```
+
+`include_hidden` 与 `wait_ms` 必填。**返回**：参数名列表。
+
+#### get_parameter
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+```python
+get_parameter(*, node: str, name: str, timeout_ms: int = 3000) -> str
+```
+
+**返回**：参数 payload 字符串。
+
+#### set_parameter
+
+<ApiMetaBar kind="command" timeout="10000 ms" />
+
+```python
+set_parameter(*, node: str, name: str, payload: str, timeout_ms: int = 10000) -> str
+```
+
+**返回**：写入后的 payload 字符串。
+
+### 动作目标
+
+#### send_goal
+
+<ApiMetaBar kind="operation" timeout="30000 ms" resource="goal · queue" cancellable />
+
+```python
+send_goal(*, name: str, message_type: str, payload: str, timeout_ms: int) -> SendGoalOperation
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `name` | `str` | <ApiBadge kind="required" /> | 动作名 |
+| `message_type` | `str` | <ApiBadge kind="required" /> | 目标类型名 |
+| `payload` | `str` | <ApiBadge kind="required" /> | 目标载荷 |
+| `timeout_ms` | `int` | <ApiBadge kind="required" /> | 写入 [`Goal`](#goal)。自行构造 `Goal` 时该字段默认 `30000` |
+
+`SendGoalOperation`：`id`；`get(...) -> SendGoalOperationSnapshot`；`wait(...) -> GoalOutcome | None`；`cancel()`；`events(...)` 与迭代。快照含 `operation_id`、`state`、`terminal`、`feedback`（[`GoalProgress`](#goalprogress)）、`result`（[`GoalOutcome`](#goaloutcome)）、`error`。
+
+```python
+op = robot.services.ros2.send_goal(
+    name="/navigate_to_pose",
+    message_type="nav2_msgs/action/NavigateToPose",
+    payload="{}",
+    timeout_ms=30000,
+)
+outcome = op.wait(timeout=30.0)
+```
+
+### 进程控制
+
+`start` / `stop` / `restart` 的客户端超时是类属性 `CONTROL_TIMEOUT_MS`（`25000`），没有超时参数。`stop()` 与 `restart()` 会影响依赖该进程的图访问。
+
+#### start
+
+<ApiMetaBar kind="command" timeout="25000 ms" />
+
+```python
+start() -> None
+```
+
+#### stop
+
+<ApiMetaBar kind="command" timeout="25000 ms" />
+
+```python
+stop() -> None
+```
+
+#### restart
+
+<ApiMetaBar kind="command" timeout="25000 ms" />
+
+```python
+restart() -> None
+```
+
+#### state
+
+<ApiMetaBar kind="command" />
+
+```python
+state() -> ServiceState
+```
+
+平台没有该服务的行时，返回 `service_id` 已填、其余为缺省值的快照。字段见 [平台服务概览](./index.md#state--is_running)。
+
+#### is_running
+
+<ApiMetaBar kind="command" />
+
+```python
+is_running() -> bool
+```
+
+等于 `state().is_running`。
+
+### 节点配置
+
+配置域只有 `node`。保存后要 [`restart`](#restart)，新进程才会读到。
+
+#### get_config
+
+<ApiMetaBar kind="command" />
+
+```python
+get_config() -> Ros2Config
+```
+
+#### set_config
+
+<ApiMetaBar kind="command" />
+
+```python
+set_config(config: Ros2Config, *, only_domains=None) -> Ros2Config
+```
+
+`only_domains` 为 `None` 时提交对象上的域。冲突抛 `ConfigurationConflict`，成功后返回重新读取的配置。
+
+#### edit_config
+
+<ApiMetaBar kind="command" />
+
+```python
+edit_config()
+```
+
+上下文管理器。退出时提交变化的域。
+
+```python
+with robot.services.ros2.edit_config() as cfg:
+    cfg.node.namespace = "/robot"
+```
+
+## 数据通道
+
+### messages
+
+<ApiMetaBar kind="channel" />
+
+通道 id `fabot_ros2.messages`。`qos_profile` 默认 `"latest"`。`frames()` 的 `poll_timeout_ms` 默认 `1000`。`next()` 在两个超时都省略时等待 `5.0` 秒，并返回 [`TopicMessage`](#topicmessage)。
+
+```python
+messages(qos_profile: str = "latest") -> MessagesChannel
+```
+
+```python
+message = robot.services.ros2.messages().next(timeout=3.0)
+print(message.topic, message.payload)
+```
+
+## 事件
+
+没有专属业务事件。`robot.services.ros2.events` 提供平台事件。进程状态迁移走整机事件 `robot.events.service_state_changed`，见 [平台服务概览](./index.md)。
+
+:::warning 回调线程约束
+回调在 SDK I/O 线程执行，禁止调用 `send_goal()`、`start()` 等阻塞 API。
+:::
+
+| 入口 | payload | 说明 |
+|------|---------|------|
+| `events.fault_changed` | `event.faults`：`Faults` | 故障集合变化 |
+| `events.lifecycle_changed` | `event.lifecycle`：`CapabilityLifecycleSnapshot` | 生命周期或健康度变化 |
+| `events.subscribe(cb)` | 原始 `Event` | 全部事件 |
+
+## 数据类型与枚举
+
+### NodeName
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `name` | `str \| None` | 节点名 |
+| `namespace` | `str \| None` | 命名空间 |
+
+### NodeInfo
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `name` | `str \| None` | 节点名 |
+| `publishers` | `list[TopicEndpoint] \| None` | 发布端 |
+| `subscribers` | `list[TopicEndpoint] \| None` | 订阅端 |
+| `services` | `list[ServiceEndpoint] \| None` | 服务端 |
+| `actions` | `list[ActionEndpoint] \| None` | 动作端 |
+
+### TopicEndpoint
+
+`name`，以及 `types`（`list[str] | None`）。`ServiceEndpoint` 与 `ActionEndpoint` 字段相同。
+
+### TopicInfo
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `name` | `str \| None` | 话题名 |
+| `types` | `list[str] \| None` | 类型名 |
+| `publishers` | `list[EndpointInfo] \| None` | 发布端 |
+| `subscribers` | `list[EndpointInfo] \| None` | 订阅端 |
+
+### EndpointInfo
+
+`node` 与 `message_type`，类型均为 `str | None`。
+
+### TopicMessage
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `subscription_id` | `str \| None` | `None` | 租约 id |
+| `topic` | `str \| None` | `None` | 话题名 |
+| `message_type` | `str \| None` | `None` | 类型名 |
+| `stamp_ns` | `int` | `0` | 时间戳（纳秒） |
+| `payload` | `str \| None` | `None` | 消息载荷 |
+
+### Goal
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `name` | `str \| None` | `None` | 动作名 |
+| `message_type` | `str \| None` | `None` | 类型名 |
+| `payload` | `str \| None` | `None` | 目标载荷 |
+| `timeout_ms` | `int` | `30000` | 目标超时（毫秒） |
+
+### GoalProgress
+
+`payload: str | None`。`send_goal` 的反馈。
+
+### GoalOutcome
+
+`payload: str | None`。`wait()` 的结果。
+
+### Call
+
+`name`、`message_type`、`payload`，以及 `timeout_ms`（默认 `5000`）。`call_service` 要求调用方传入 `timeout_ms`。
+
+### Subscribe
+
+`name`、`message_type`、`reliability`（默认 `0`）、`depth`（默认 `10`）。
+
+### Ros2Config
+
+域 `node`。`NodeConfig.node_name` 默认 `"fabot_ros2"`，`namespace` 默认 `""`。同一域内节点名不能重复；命名空间留空表示根命名空间，非空时加在话题与服务名前面。
+
+## 状态、故障与资源并发
+
+没有专属故障码表。`faults()` 返回 `Faults`，格式化见 [文本目录 Catalogs](../catalogs.md)。
+
+### 资源锁与并发
+
+| 资源 | 策略 | 占用成员 | 不占资源 |
+|------|------|----------|----------|
+| `goal` | `queue` | `send_goal` | 其余命令、`messages`、进程控制 |
+
+后到的 `send_goal` 排队，不拒绝。`op.cancel()` 请求取消。
+
+<ApiDetails summary="公共 Proxy 成员（健康与生命周期）">
+
+- **健康与生命周期**：`health()`、`lifecycle()`、`faults()`、`self_check(...)`、`ping(...)`
+- **标识**：`SERVICE_ID`（`fabot_ros2`）、`slot_id`、`handle`、`events`
+- **适配器**：`has_adapter`、`as_adapter(adapter_type)`
+
+</ApiDetails>
+
+## 相关
+
+- [平台服务概览](./index.md)
+- [服务配置](../../usage/configuration/services.md)
+- [命令与长时操作](../../usage/basics/commands-operations.md)
+- [运行环境配置](./ros2_environment.md)
+- [C++ ROS 2 服务](../../../cpp/reference/services/ros2.md)

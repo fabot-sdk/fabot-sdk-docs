@@ -1,0 +1,555 @@
+---
+title: Voice
+status: draft
+description: "C++ voice hardware reference: dual Command overloads on VoiceProxy, convenience and request overloads for listen, play_audio, and configure_wakeword, and three channels. listen takes speaker and microphone; playback and wake-word configuration take speaker. The policy is reject."
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# Voice
+
+<ApiHeader
+  id="voice"
+  slots={['robot.voice()']}
+  domain="interaction"
+  version="1.1.0"
+  resource="speaker, microphone (reject)"
+  importPath="#include <fabot/capabilities/voice/voice_proxy.hpp>"
+  summary="fabot::voice::VoiceProxy drives the voice hardware. Every Command has a convenience overload and a request-struct overload. listen, play_audio, and configure_wakeword do too. There is no get_state."
+  traits={[
+    { label: '8 Commands · Dual Overloads', kind: 'command' },
+    { label: '3 Operations · Dual Overloads', kind: 'operation' },
+    { label: '3 Channels', kind: 'channel' },
+    { label: 'Has get_slot_status()', kind: 'property' },
+  ]}
+/>
+
+## Core Concepts & Working Model
+
+This module covers the microphone, the speaker, and the wake hardware. Transcription lives on the `robot.skills.voice_aiui` skill. See [Skills and Extensions](../usage/configuration/skills.md).
+
+```mermaid
+flowchart LR
+    Ctrl["Volume, mute, stop, status\nCommand · no lock"] --> Dev["Voice device"]
+    WakeCfg["configure_wakeword"] --> Spk["speaker · reject"]
+    Play["play_audio / begin_playback / write_audio"] --> Spk
+    Listen["listen"] --> Both["speaker + microphone · reject"]
+    Spk --> Dev
+    Both --> Dev
+    Dev --> Ch["wake / capture / playback channels"]
+```
+
+- **Volume** must be in **[0.0, 1.0]**. Values outside that range are rejected. `0.0` is not mute. `set_mute(false)` restores the volume from before the mute.
+- **Wake word.** The phrase is lowercase tone-number pinyin separated by spaces, for example `ji4 ling2 xian1 sheng1`. `threshold` is in **[0, 4095]**, default `1000`. The phrase is stored on the wake board and survives power loss. This call does not toggle `wakeword_enabled`. `confirmed` is true only after the board acknowledges the phrase.
+- **Capture.** When `wake_cue` is true, `listen` plays the wake prompt, then publishes PCM on `capture`: **16 kHz, mono, signed 16-bit little endian**. The caller chooses `session_id`.
+- **Playback.** `play_audio` plays a URI. For live audio, `begin_playback` opens a session and `write_audio` pushes blocks. `final == true` closes the session after that block is queued. Feedback on all three Operations is an empty `Empty`.
+- **Reject, not queue.** `listen` holds `speaker` and `microphone` until it finishes. `play_audio` and `configure_wakeword` hold `speaker` until they finish. `begin_playback` and `write_audio` take `speaker` for that call. A busy lock fails the new call immediately.
+- **Two clocks.** Command `timeout` is `std::chrono::milliseconds`. The server deadline is **60000 ms** for `listen` and **30000 ms** for `play_audio` and `configure_wakeword`. Those Operation overloads do not take a timeout. There is no Python `wait()`. Use `get()`, `on_event`, and `cancel()`.
+- **Two activity fields.** `VoiceStatus.activity` is `VoiceActivity`. [`Status`](#status) from `get_slot_status()` carries only the string enum [`Activity`](#activity).
+- This header has **no** `get_state`. Call `get_status`.
+
+Public fields are snake_case. Python objects also accept camelCase aliases. Nested `outcome` and `status` are `std::unique_ptr`. Test them before dereferencing.
+
+## Quick Start
+
+```cpp
+#include <chrono>
+#include <iostream>
+#include <thread>
+#include <fabot/robot.hpp>
+
+using namespace std::chrono_literals;
+
+int main() {
+    auto conn = fabot::Robot::connect("127.0.0.1", 7557).get();
+    if (!conn) return 1;
+    auto robot = std::move(conn.value());
+    robot.wait_ready({"voice"});
+
+    auto applied = robot.voice().set_volume(0.4);
+    if (applied.outcome && !applied.outcome->success) {
+        std::cerr << applied.outcome->status_message << '\n';
+        return 1;
+    }
+
+    auto op = robot.voice().play_audio("file:///opt/fabot/assets/hello.wav");
+    for (auto snap = op.get(); !snap.is_terminal(); snap = op.get()) {
+        std::this_thread::sleep_for(100ms);
+    }
+    const auto done = op.get();
+    if (!done.result || !done.result->success) {
+        std::cerr << "play_audio failed\n";
+        return 1;
+    }
+    return 0;
+}
+```
+
+The URI is read on the robot.
+
+## API Quick Index
+
+### Volume, Mute, and Status
+
+| Entry | Kind | Default timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`set_volume`](#set_volume) | <ApiBadge kind="command" /> | `3000 ms` | — | Linear gain in [0.0, 1.0] |
+| [`set_mute`](#set_mute) | <ApiBadge kind="command" /> | `1000 ms` | — | Mute, or restore the pre-mute volume |
+| [`stop`](#stop) | <ApiBadge kind="command" /> | `1000 ms` | — | Stop the current playback or capture |
+| [`get_status`](#get_status) | <ApiBadge kind="command" /> | `1000 ms` | — | Returns [`VoiceStatusApplied`](#voicestatusapplied) |
+
+### Wake Word and Capture
+
+| Entry | Kind | Timeout / deadline | Resource | Description |
+|-------|------|--------------------|----------|-------------|
+| [`set_wakeword_enabled`](#set_wakeword_enabled) | <ApiBadge kind="command" /> | `1000 ms` | — | Toggle only |
+| [`configure_wakeword`](#configure_wakeword) | <ApiBadge kind="operation" /> | `default_timeout_ms=30000` | `speaker` | Result is [`WakewordApplied`](#wakewordapplied) |
+| [`listen`](#listen) | <ApiBadge kind="operation" /> | `default_timeout_ms=60000` | `speaker` + `microphone` | Result is [`CaptureSummary`](#capturesummary) |
+| [`stop_capture`](#stop_capture) | <ApiBadge kind="command" /> | `3000 ms` | — | An unknown session is an accepted no-op |
+
+### Playback, Channels, and Events
+
+| Entry | Kind | Timeout / deadline | Resource | Description |
+|-------|------|--------------------|----------|-------------|
+| [`play_audio`](#play_audio) | <ApiBadge kind="operation" /> | `default_timeout_ms=30000` | `speaker` | Convenience overload takes the URI |
+| [`begin_playback`](#begin_playback) | <ApiBadge kind="command" /> | `3000 ms` | `speaker` | Default 16000 Hz, 1 channel |
+| [`write_audio`](#write_audio) | <ApiBadge kind="command" /> | `3000 ms` | `speaker` | `data` is `vector<uint8_t>` |
+| [`wake`](#wake) / [`capture`](#capture) / [`playback`](#playback) | <ApiBadge kind="channel" /> | — | — | `on_frame` |
+| [`audio_wake_word_detected`](#events) | <ApiBadge kind="event" /> | — | — | `WakeEvent` |
+| [`fault_changed`](#events) / [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | — | Fault set and lifecycle |
+
+## Methods & Operations
+
+> Namespace `fabot::voice`. Command timeouts are `std::chrono::milliseconds`. Neither Operation overload takes a timeout.
+
+### Volume, Mute, and Stop
+
+#### set_volume
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="dual" />
+
+```cpp
+[[nodiscard]] ::fabot::voice::VoiceStatusApplied set_volume(
+    double volume,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::voice::VoiceStatusApplied set_volume(
+    const ::fabot::voice::Volume& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+`volume` must be in [0.0, 1.0].
+
+#### set_mute
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="dual" />
+
+Unmute restores the pre-mute volume.
+
+```cpp
+[[nodiscard]] ::fabot::voice::VoiceStatusApplied set_mute(
+    bool muted,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::voice::VoiceStatusApplied set_mute(
+    const ::fabot::voice::Mute& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### stop
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="dual" />
+
+Takes neither `speaker` nor `microphone`, so it can run while an Operation holds a lock.
+
+```cpp
+[[nodiscard]] ::fabot::voice::VoiceStatusApplied stop(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::voice::VoiceStatusApplied stop(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### get_status
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="dual" />
+
+Both overloads return [`VoiceStatusApplied`](#voicestatusapplied). C++ has no `get_state`.
+
+```cpp
+[[nodiscard]] ::fabot::voice::VoiceStatusApplied get_status(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::voice::VoiceStatusApplied get_status(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+### Wake Word
+
+#### set_wakeword_enabled
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="dual" />
+
+Toggles the switch only. The stored phrase is left unchanged.
+
+```cpp
+[[nodiscard]] ::fabot::voice::VoiceStatusApplied set_wakeword_enabled(
+    bool enabled,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::voice::VoiceStatusApplied set_wakeword_enabled(
+    const ::fabot::voice::Wakeword& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### configure_wakeword
+
+<ApiMetaBar kind="operation" resource="speaker · reject" cancellable />
+
+Both the convenience overload and the [`WakewordConfiguration`](#wakewordconfiguration) overload exist. The call takes `speaker`. The server deadline is 30 s. The terminal `result` is `std::optional<WakewordApplied>`.
+
+```cpp
+[[nodiscard]] ConfigureWakewordOperation configure_wakeword(
+    const std::string& keyword,
+    std::int32_t threshold = 1000) const;
+
+[[nodiscard]] ConfigureWakewordOperation configure_wakeword(
+    const ::fabot::voice::WakewordConfiguration& request) const;
+```
+
+### Capture Session
+
+#### listen
+
+<ApiMetaBar kind="operation" resource="speaker + microphone · reject" cancellable />
+
+Holds both locks. The server deadline is 60 s. Audio arrives on `capture`. The terminal `result` is `std::optional<CaptureSummary>`. `outcome->success` is false only when `reason == CaptureEnd::FAILED`.
+
+```cpp
+[[nodiscard]] ListenOperation listen(
+    const std::string& session_id,
+    bool wake_cue = true,
+    double max_seconds = 0.0) const;
+
+[[nodiscard]] ListenOperation listen(
+    const ::fabot::voice::CaptureOptions& request) const;
+```
+
+When `max_seconds > 0`, it is a cap for this round in seconds. The default `0.0` adds no extra cap.
+
+#### stop_capture
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="dual" />
+
+An unknown or already finished session is accepted as a no-op.
+
+```cpp
+[[nodiscard]] ::fabot::voice::CaptureAccepted stop_capture(
+    const std::string& session_id,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::voice::CaptureAccepted stop_capture(
+    const ::fabot::voice::CaptureControl& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+### Audio Playback
+
+#### play_audio
+
+<ApiMetaBar kind="operation" resource="speaker · reject" cancellable />
+
+The convenience overload takes the URI directly. The server deadline is 30 s. The terminal `result` is `std::optional<fabot::types::Outcome>`.
+
+```cpp
+[[nodiscard]] PlayAudioOperation play_audio(const std::string& uri) const;
+
+[[nodiscard]] PlayAudioOperation play_audio(
+    const ::fabot::voice::AudioPlayback& request) const;
+```
+
+#### begin_playback
+
+<ApiMetaBar kind="command" timeout="3000 ms" resource="speaker · reject" overloads="dual" />
+
+```cpp
+[[nodiscard]] ::fabot::voice::PlaybackAccepted begin_playback(
+    const std::string& session_id,
+    std::uint32_t sample_rate = 16000,
+    std::uint8_t channels = 1,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::voice::PlaybackAccepted begin_playback(
+    const ::fabot::voice::PlaybackOptions& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+#### write_audio
+
+<ApiMetaBar kind="command" timeout="3000 ms" resource="speaker · reject" overloads="dual" />
+
+`data` is a positional `std::vector<std::uint8_t>`. The Python method takes keyword-only `list[int]`. `final == true` closes the session after this block is queued.
+
+```cpp
+[[nodiscard]] ::fabot::voice::PlaybackAccepted write_audio(
+    const std::string& session_id,
+    std::uint64_t sequence,
+    bool final,
+    const std::vector<std::uint8_t>& data,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::voice::PlaybackAccepted write_audio(
+    const ::fabot::voice::PlaybackChunk& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+Operation handles expose `id()` / `get()` / `cancel()` / `on_event()`. `feedback` on all three Operations is `std::optional<fabot::types::Empty>`.
+
+## Channels
+
+The default profile is `fabot::client::QosProfile::Latest`. A channel exposes `on_frame`, `renew`, and `close`.
+
+| Method | Channel | Payload | Description |
+|--------|---------|---------|-------------|
+| [`wake`](#wake) | `WakeChannel` | [`WakeEvent`](#wakeevent) | Wake hit |
+| [`capture`](#capture) | `CaptureChannel` | [`CaptureChunk`](#capturechunk) | Capture PCM block |
+| [`playback`](#playback) | `PlaybackChannel` | [`PlaybackEvent`](#playbackevent) | Playback state |
+
+#### wake
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] WakeChannel wake(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+#### capture
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] CaptureChannel capture(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+#### playback
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] PlaybackChannel playback(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+```cpp
+auto ch = robot.voice().capture();
+auto sub = ch.on_frame([](fabot::voice::CaptureChannelEvent ev) {
+    if (const auto* frame = std::get_if<fabot::voice::CaptureChannelFrame>(&ev)) {
+        std::cout << frame->payload.sequence << ' ' << frame->payload.data.size() << '\n';
+    }
+});
+sub.reset();
+ch.close();
+```
+
+## Events
+
+`robot.voice().events()` returns `VoiceEvents`. Subscribe to `audio_wake_word_detected` first, then the fault and lifecycle events.
+
+:::warning Callback thread
+Callbacks run on the SDK I/O thread. Do not call blocking proxy methods from them. The argument is `Result<T>`. Test success before reading the value.
+:::
+
+| Entry | Callback argument | Description |
+|-------|-------------------|-------------|
+| `events().audio_wake_word_detected().subscribe(cb)` | `Result<AudioWakeWordDetectedEvent>` | Field `audio_wake_word_detected` is [`WakeEvent`](#wakeevent) |
+| `events().fault_changed().subscribe(cb)` | `Result<FaultChangedEvent>` | Fault set |
+| `events().lifecycle_changed().subscribe(cb)` | `Result<fabot::client::LifecycleChangedEvent>` | Lifecycle |
+| `events().subscribe(cb)` | `Result<fabot::client::Event>` | Wildcard subscription |
+
+## Types & Enums
+
+Declared in `<fabot/generated/voice_generated.h>`. Aliases such as `using VoiceStatus = VoiceStatusT` apply to the tables below. The status bag is in `<fabot/capabilities/voice/voice_status.hpp>`.
+
+### VoiceStatusApplied
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `outcome` | `std::unique_ptr<fabot::types::Outcome>` | May be null |
+| `status` | `std::unique_ptr<VoiceStatus>` | May be null |
+
+### VoiceStatus
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `activity` | [`VoiceActivity`](#voiceactivity) | `UNKNOWN` | Activity on the hardware plane |
+| `volume` | `double` | `0.0` | Linear gain |
+| `muted` | `bool` | `false` | Muted |
+| `wakeword_enabled` | `bool` | `true` | Wake-word switch |
+
+### VoiceActivity
+
+`enum class VoiceActivity : uint8_t`. This is not the status-bag [`Activity`](#activity).
+
+| Enumerator | Value | Description |
+|------------|-------|-------------|
+| `UNKNOWN` | `0` | Not observed yet |
+| `IDLE` | `1` | Idle |
+| `LISTENING` | `2` | Capturing |
+| `SPEAKING` | `3` | Playing |
+
+### Status
+
+`parse_status()` reads `get_slot_status()`. Activity only.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `activity` | [`Activity`](#activity) | `Activity::Idle` | `idle` / `listening` / `speaking` |
+
+### Activity
+
+`enum class Activity`: `Idle`, `Listening`, `Speaking`. There is no `UNKNOWN`.
+
+### CaptureSummary
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `outcome` | `std::unique_ptr<fabot::types::Outcome>` | null | Fails only for `FAILED` |
+| `session_id` | `std::string` | `""` | Session id |
+| `voiced` | `bool` | `false` | Speech was detected |
+| `bytes` | `uint64_t` | `0` | Byte count |
+| `duration_ms` | `uint32_t` | `0` | Length in milliseconds |
+| `reason` | [`CaptureEnd`](#captureend) | `UNKNOWN` | Why the round ended |
+
+### CaptureChunk
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `session_id` | `std::string` | `""` | Session id |
+| `sequence` | `uint64_t` | `0` | Increases from 0 |
+| `sample_rate` | `uint32_t` | `16000` | Fixed at 16000 |
+| `channels` | `uint8_t` | `1` | Fixed mono |
+| `timestamp_us` | `uint64_t` | `0` | Microseconds |
+| `data` | `std::vector<uint8_t>` | empty | 16 kHz, mono, s16le |
+
+### CaptureAccepted
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `outcome` | `std::unique_ptr<fabot::types::Outcome>` | null | Call result |
+| `session_id` | `std::string` | `""` | Echoed session id |
+| `accepted` | `bool` | `false` | Unknown sessions are accepted too |
+
+### PlaybackAccepted
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `outcome` | `std::unique_ptr<fabot::types::Outcome>` | null | Call result |
+| `session_id` | `std::string` | `""` | Session id |
+| `accepted` | `bool` | `false` | Accepted |
+| `buffered_bytes` | `uint64_t` | `0` | Bytes currently buffered |
+
+### PlaybackEvent
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `session_id` | `std::string` | `""` | Session id |
+| `state` | [`PlaybackState`](#playbackstate) | `UNKNOWN` | Playback phase |
+| `timestamp_us` | `uint64_t` | `0` | Microseconds |
+
+### WakeEvent
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `keyword` | `std::string` | `""` | Matched wake word |
+| `timestamp_us` | `uint64_t` | `0` | Microseconds |
+
+### WakewordApplied
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `outcome` | `std::unique_ptr<fabot::types::Outcome>` | null | Success when the serial write finished |
+| `keyword` | `std::string` | `""` | Phrase that was written |
+| `threshold` | `int32_t` | `1000` | Applied threshold |
+| `confirmed` | `bool` | `false` | True only after the board acknowledges the phrase |
+
+### WakewordConfiguration
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `keyword` | `std::string` | `""` | Tone-number pinyin |
+| `threshold` | `int32_t` | `1000` | Range [0, 4095] |
+
+### CaptureEnd
+
+| Enumerator | Value | Description |
+|------------|-------|-------------|
+| `UNKNOWN` | `0` | Unknown |
+| `SILENCE` | `1` | Ended on silence |
+| `MAX_DURATION` | `2` | Hit the duration cap |
+| `NO_SPEECH` | `3` | No speech detected |
+| `STOPPED` | `4` | Stopped by the caller |
+| `FAILED` | `5` | Failed. This is the only reason that fails `outcome` |
+
+### PlaybackState
+
+| Enumerator | Value | Description |
+|------------|-------|-------------|
+| `UNKNOWN` | `0` | Unknown |
+| `STARTED` | `1` | Playback started |
+| `FINISHED` | `2` | Playback finished |
+| `INTERRUPTED` | `3` | Interrupted |
+| `FAILED` | `4` | Failed |
+
+<ApiDetails summary="Other request fields">
+
+- `Volume`: `double volume = 0.0`
+- `Mute`: `bool muted = false`
+- `Wakeword`: `bool enabled = true`
+- `CaptureOptions`: empty `session_id`, `wake_cue = true`, `max_seconds = 0.0`
+- `CaptureControl`: empty `session_id`
+- `AudioPlayback`: empty `uri`
+- `PlaybackOptions`: empty `session_id`, `sample_rate = 16000`, `channels = 1`
+- `PlaybackChunk`: empty `session_id`, `sequence = 0`, `final = false`, empty `vector<uint8_t> data`
+
+</ApiDetails>
+
+## Status, Faults & Concurrency
+
+### Status Bag
+
+`robot.voice().get_slot_status()` parsed with `fabot::voice::parse_status()` yields [`Status`](#status). Volume and mute are only on `get_status()`.
+
+### Resource Locking
+
+| Resource | Policy | Holders | Lock-free |
+|----------|--------|---------|-----------|
+| `speaker` | `reject` | `listen`, `play_audio`, `configure_wakeword`, `begin_playback`, `write_audio` | `set_volume`, `set_mute`, `stop`, `get_status`, `set_wakeword_enabled`, `stop_capture` |
+| `microphone` | `reject` | `listen` | Every other member in the table |
+
+A busy lock fails the new call immediately. Nothing is queued. `stop()` stays outside the locks.
+
+### Errors and Recovery
+
+An out-of-range volume, an illegal phrase, or an out-of-range threshold is rejected. Playing during capture, or capturing during playback, fails because the policy is `reject`. Transport failures and timeouts throw. A business rejection is `outcome->success == false`. `robot.voice().get_faults()` returns the fault bag.
+
+<ApiDetails summary="Shared Proxy Members (common to all capability slots)">
+
+`VoiceProxy` exposes the common capability Proxy skeleton documented in [C++ API Reference Overview · The Shared Proxy Skeleton](./index.md#the-shared-proxy-skeleton):
+
+- **Health and lifecycle**: `health()`, `get_lifecycle()`, `get_slot_status()`, `get_faults()`, `self_check()`, `ping()`
+- **Handle and configuration**: `handle()`, `events()`, `get_config()`, `set_config()`
+
+</ApiDetails>
+
+## See Also
+
+- [C++ Voice Example](../examples/voice.md)
+- [C++ API Reference](./index.md) · [Core Types and Enums](./types.md)
+- [Differences from Python](../usage/testing/migration.md)
+- [Python Voice Reference](../../python/reference/voice.md)

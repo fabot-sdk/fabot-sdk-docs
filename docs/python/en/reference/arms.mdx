@@ -1,0 +1,711 @@
+---
+title: Arms
+status: draft
+description: Dual-arm reference. Left and right samples travel in one call. ArmsMode.COUPLED keeps the relative end pose captured when coupling is enabled. ImpedanceMode selects admittance drag. Slot robot.arms. Seven motion Operations share resource arms (queue) and have no manifest deadline.
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# Arms
+
+<ApiHeader
+  id="arms"
+  slots={['robot.arms']}
+  domain="motion"
+  version="1.1.0"
+  resource="arms (queue)"
+  importPath="from fabot.capabilities.arms import ArmsMode, ImpedanceMode, DualPose, DualJoints, ArrivalThresholds"
+  summary="Coupled dual-arm control: left and right joints and end poses are returned together. COUPLED keeps the relative end pose from the moment coupling is enabled. ImpedanceMode switches admittance drag. Seven trajectory Operations share resource arms (queue) and have no default deadline in the manifest."
+  traits={[
+    { label: '27 Commands', kind: 'command' },
+    { label: '7 Operations', kind: 'operation' },
+    { label: '2 Channels', kind: 'channel' },
+    { label: '1 Frame Property', kind: 'property' },
+  ]}
+/>
+
+## Core Concepts & Working Model
+
+`robot.arms` is its own slot. One call covers both arms. It sits beside `robot.left_arm` / `robot.right_arm`: each single arm queues on its own `arm` lock, while dual-arm motion shares one `arms` lock.
+
+```mermaid
+flowchart LR
+    Read["State, mode, and limits\nCommand · no lock"] --> Ctrl["Dual-arm controller"]
+    Servo["Pose servo\nservo_pose\nCommand · no lock"] --> Ctrl
+    Motion["Synchronised trajectories\nmove_joint / move_pose*\nOperation"] --> Queue["Resource arms (queue)"]
+    Queue --> Ctrl
+    Ctrl --> Streams["Channels\njoint / pose"]
+```
+
+- **Paired samples**: `DualJointState`, `DualJoints`, `DualPose`, and both arc targets carry `left` / `right`. The two sides of `get_joint()` share one timestamp.
+- **Coupling and admittance**:
+  - `ArmsMode.INDEPENDENT`: each side tracks its own target.
+  - `ArmsMode.COUPLED`: keep the left-right relative end pose captured when coupling is enabled.
+  - `ImpedanceMode.DISABLED` returns to stiff position control. `LOW` / `HIGH` are low and high admittance stiffness for drag teaching.
+- **Frames and units**:
+  - An empty `frame_id` uses the slot base. `base_frame` defaults to `arm_base`.
+  - An empty `end_frame` uses the active tool TCP, or the flange when no tool is mounted.
+  - Position is **metres**, joint angles **radians**, linear speed **m/s**, angular speed **rad/s**, linear acceleration **m/s²**, angular acceleration **rad/s²**, durations **seconds** (`timeout_ms` is milliseconds).
+  - `pose_orientation_tolerance` is `1 - |dot(q, q_target)|`, not radians.
+- **`TimingMode`**: `DEFAULT` uses slot limits and `get_default_duration()`. `DURATION` requires `duration > 0`. `VELOCITY` requires `velocity > 0`; `acceleration` and `jerk` are optional. The solver result is a lower bound on time.
+- **Resource**: the seven `move_*` calls take `arms` with policy `queue` and accept `cancel()`. Their manifest `default_timeout_ms` is empty, so the call itself has no deadline. Arrival wait is the request `wait_timeout` (`0` keeps the slot default). Queries, mode, brake, limits, and `servo_pose` do not take the lock.
+
+## Quick Start
+
+```python
+from fabot import Robot
+from fabot.capabilities.arms import DualJoints
+from fabot.types import JointPositions, TimingMode
+
+with Robot.connect() as robot:
+    robot.wait_ready(["arms"])
+    arms = robot.arms
+    state = arms.get_joint()
+    left = list(state.left.positions)
+    right = list(state.right.positions)
+    left[0] += 0.1
+    right[0] += 0.1
+    op = arms.move_joint(
+        DualJoints(
+            left=JointPositions(positions=left),
+            right=JointPositions(positions=right),
+        ),
+        mode=TimingMode.DURATION,
+        duration=2.0,
+    )
+    result = op.wait(timeout=10.0)
+    print(result.success, result.status_message)
+```
+
+## API Quick Index
+
+### State, Mode & Brake
+
+| Entry | Kind | Default timeout | Description |
+|-------|------|-----------------|-------------|
+| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | Read both joint samples (alias `get_joints`) |
+| [`get_pose`](#get_pose) | <ApiBadge kind="command" /> | `1000 ms` | Read both end poses as `DualPose` |
+| [`get_mode`](#get_mode) / [`set_mode`](#set_mode) | <ApiBadge kind="command" /> | `1000 / 2000 ms` | Read or switch `ArmsMode` |
+| [`get_impedance`](#get_impedance) / [`set_impedance`](#set_impedance) | <ApiBadge kind="command" /> | `2000 / 5000 ms` | Read or switch admittance drag |
+| [`get_brake`](#get_brake) / [`set_brake`](#set_brake) | <ApiBadge kind="command" /> | `10000 ms` | Read or open/close both brakes together |
+
+### Limits & Arrival Thresholds
+
+| Entry | Kind | Default timeout | Description |
+|-------|------|-----------------|-------------|
+| [Velocity and acceleration limits (12 commands)](#motion-limits--default-duration) | <ApiBadge kind="command" /> | `2000 ms` | Joint / linear / angular velocity and acceleration caps |
+| [Jerk and default duration (4 commands)](#motion-limits--default-duration) | <ApiBadge kind="command" /> | `1000 ms` | Joint jerk cap and the `TimingMode.DEFAULT` duration |
+| [`get_arrival_thresholds`](#get_arrival_thresholds) / [`set_arrival_thresholds`](#set_arrival_thresholds) | <ApiBadge kind="command" /> | `1000 ms` | Read or replace arrival tolerances (memory only) |
+
+### Real-time Servo
+
+| Entry | Kind | Default timeout | Description |
+|-------|------|-----------------|-------------|
+| [`servo_pose`](#servo_pose) | <ApiBadge kind="command" /> | `1000 ms` | Send one paired pose target and read back the applied `DualPose` |
+
+### Motion, Channels & Events
+
+| Entry | Kind | Resource | Description |
+|-------|------|----------|-------------|
+| [`move_joint`](#move_joint) | <ApiBadge kind="operation" /> | `arms` | Move both arms to one joint target |
+| [`move_joint_path`](#move_joint_path) | <ApiBadge kind="operation" /> | `arms` | Joint waypoint path (at least 2) |
+| [`move_pose`](#move_pose) | <ApiBadge kind="operation" /> | `arms` | Absolute end poses |
+| [`move_pose_relative`](#move_pose_relative) | <ApiBadge kind="operation" /> | `arms` | Paired increments from the current ends |
+| [`move_pose_path`](#move_pose_path) | <ApiBadge kind="operation" /> | `arms` | End-pose waypoint path (at least 2) |
+| [`move_pose_arc_by_points`](#move_pose_arc_by_points) | <ApiBadge kind="operation" /> | `arms` | Three-point arc: current pose, then `via`, then `end` |
+| [`move_pose_arc_by_center`](#move_pose_arc_by_center) | <ApiBadge kind="operation" /> | `arms` | Center arc; the center frame is `center.frame_id` |
+| [`joint`](#joint) / [`pose`](#pose) | <ApiBadge kind="channel" /> | — | `DualJointState` / `DualPose` streams |
+| [`fault_changed`](#events) / [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | Fault set and lifecycle changes |
+
+## Proxy Properties
+
+`ArmsProxy` exposes one read-only frame name. Pass it to `get_pose(frame_id=...)` or `Pose3d.frame_id`:
+
+| Property | Type | Default | Description |
+|----------|------|---------|-------------|
+| `base_frame` | `str` | `arm_base` | Dual-arm slot base frame |
+
+## Methods & Operations
+
+> Parameters before `*` may be positional or keyword. Parameters after `*` are keyword-only. Documented field names are snake_case (`frame_id`, `wait_timeout`, `left_open`). Generated objects also accept the camelCase aliases (`frameId`, `waitTimeout`, `leftOpen`). Later sections use snake_case only.
+
+### State Reads
+
+#### get_joint
+
+<ApiMetaBar kind="command" timeout="1000 ms" alias="get_joints" />
+
+Read both joint samples. `left` and `right` share one timestamp.
+
+```python
+get_joint(*, timeout_ms: int = 1000) -> DualJointState
+```
+
+**Returns**: [`DualJointState`](#dualjointstate)
+
+#### get_pose
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Read both end poses in the requested frames.
+
+```python
+get_pose(*, frame_id: str = "", end_frame: str = "", timeout_ms: int = 1000) -> DualPose
+```
+
+| Parameter | Type | Required / default | Description |
+|-----------|------|--------------------|-------------|
+| `frame_id` | `str` | `""` | Reference frame. Empty uses the slot base (`base_frame`, default `arm_base`) |
+| `end_frame` | `str` | `""` | Controlled end. Empty uses the active TCP, or the flange when no tool is mounted |
+| `timeout_ms` | `int` | `1000` | Call timeout (ms) |
+
+**Returns**: [`DualPose`](#dualpose)
+
+### Mode, Admittance & Brake
+
+#### get_mode
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Read the coupling mode. The proxy unwraps `Mode` into `ArmsMode`.
+
+```python
+get_mode(*, timeout_ms: int = 1000) -> ArmsMode
+```
+
+**Returns**: [`ArmsMode`](#armsmode)
+
+#### set_mode
+
+<ApiMetaBar kind="command" timeout="2000 ms" />
+
+Switch coupling and return the applied mode. `COUPLED` keeps the relative end pose from the moment coupling is enabled.
+
+```python
+set_mode(mode: ArmsMode, *, timeout_ms: int = 2000) -> ArmsMode
+```
+
+| Parameter | Type | Required / default | Description |
+|-----------|------|--------------------|-------------|
+| `mode` | [`ArmsMode`](#armsmode) | <ApiBadge kind="required" /> | `INDEPENDENT` or `COUPLED` |
+| `timeout_ms` | `int` | `2000` | Call timeout (ms) |
+
+#### get_impedance
+
+<ApiMetaBar kind="command" timeout="2000 ms" />
+
+Read the admittance-drag mode. The proxy unwraps `Impedance` into `ImpedanceMode`.
+
+```python
+get_impedance(*, timeout_ms: int = 2000) -> ImpedanceMode
+```
+
+**Returns**: [`ImpedanceMode`](#impedancemode)
+
+#### set_impedance
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+Switch admittance drag. `DISABLED` restores stiff position control.
+
+```python
+set_impedance(mode: ImpedanceMode, *, timeout_ms: int = 5000) -> ImpedanceMode
+```
+
+| Parameter | Type | Required / default | Description |
+|-----------|------|--------------------|-------------|
+| `mode` | [`ImpedanceMode`](#impedancemode) | <ApiBadge kind="required" /> | `DISABLED` / `LOW` / `HIGH` |
+| `timeout_ms` | `int` | `5000` | Call timeout (ms) |
+
+```python
+from fabot.capabilities.arms import ImpedanceMode
+
+robot.arms.set_impedance(ImpedanceMode.LOW)
+# Drag both arms to teach a path.
+robot.arms.set_impedance(ImpedanceMode.DISABLED)
+```
+
+#### get_brake
+
+<ApiMetaBar kind="command" timeout="10000 ms" />
+
+Read both brakes. `True` means that side is released.
+
+```python
+get_brake(*, timeout_ms: int = 10000) -> DualBrakeState
+```
+
+**Returns**: [`DualBrakeState`](#dualbrakestate)
+
+#### set_brake
+
+<ApiMetaBar kind="command" timeout="10000 ms" />
+
+Release or engage both brakes in one call, and return both applied states.
+
+```python
+set_brake(open: bool, *, timeout_ms: int = 10000) -> DualBrakeState
+```
+
+| Parameter | Type | Required / default | Description |
+|-----------|------|--------------------|-------------|
+| `open` | `bool` | <ApiBadge kind="required" /> | `True` releases both brakes; `False` engages both |
+| `timeout_ms` | `int` | `10000` | Call timeout (ms) |
+
+### Motion Limits & Default Duration
+
+Sixteen scalar commands share one signature shape. Each `get_*` takes no positional argument. Each `set_*` takes `value: float` and returns the value the controller actually applied (`Float64` unwrapped to `float`). The six velocity and acceleration pairs default to **2000 ms**. Joint jerk and the default duration default to **1000 ms**.
+
+```python
+# Velocity and acceleration caps (6 pairs)
+get_<param>(*, timeout_ms: int = 2000) -> float
+set_<param>(value: float, *, timeout_ms: int = 2000) -> float
+
+# Jerk cap and default motion duration (2 pairs)
+get_<param>(*, timeout_ms: int = 1000) -> float
+set_<param>(value: float, *, timeout_ms: int = 1000) -> float
+```
+
+| Getter | Setter | Unit | Default timeout | Description |
+|--------|--------|------|-----------------|-------------|
+| `get_joint_velocity_limit` | `set_joint_velocity_limit` | `rad/s` | `2000 ms` | Joint angular speed cap |
+| `get_linear_velocity_limit` | `set_linear_velocity_limit` | `m/s` | `2000 ms` | End linear speed cap |
+| `get_angular_velocity_limit` | `set_angular_velocity_limit` | `rad/s` | `2000 ms` | End angular speed cap |
+| `get_joint_acceleration_limit` | `set_joint_acceleration_limit` | `rad/s²` | `2000 ms` | Joint angular acceleration cap |
+| `get_linear_acceleration_limit` | `set_linear_acceleration_limit` | `m/s²` | `2000 ms` | End linear acceleration cap |
+| `get_angular_acceleration_limit` | `set_angular_acceleration_limit` | `rad/s²` | `2000 ms` | End angular acceleration cap |
+| `get_joint_jerk_limit` | `set_joint_jerk_limit` | `rad/s³` | `1000 ms` | Joint jerk cap |
+| `get_default_duration` | `set_default_duration` | `s` | `1000 ms` | Duration used by `TimingMode.DEFAULT` |
+
+```python
+applied = robot.arms.set_linear_velocity_limit(0.4)
+default_s = robot.arms.get_default_duration()
+```
+
+### Arrival Thresholds
+
+#### get_arrival_thresholds
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+```python
+get_arrival_thresholds(*, timeout_ms: int = 1000) -> ArrivalThresholds
+```
+
+**Returns**: [`ArrivalThresholds`](#arrivalthresholds)
+
+#### set_arrival_thresholds
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Replace the slot arrival thresholds and return the applied values. The write stays in memory and is not persisted. Later motions use the new values.
+
+```python
+set_arrival_thresholds(
+    *,
+    joint_tolerance: float = 0.02,
+    pose_position_tolerance: float = 0.02,
+    pose_orientation_tolerance: float = 0.05,
+    wait_timeout: float = 5.0,
+    timeout_ms: int = 1000,
+) -> ArrivalThresholds
+```
+
+| Parameter | Type | Required / default | Description |
+|-----------|------|--------------------|-------------|
+| `joint_tolerance` | `float` | `0.02` | Joint arrival tolerance (rad); must be a finite positive number |
+| `pose_position_tolerance` | `float` | `0.02` | End position tolerance (m); must be a finite positive number |
+| `pose_orientation_tolerance` | `float` | `0.05` | Orientation tolerance, `1 - \|dot(q, q_target)\|`, not radians |
+| `wait_timeout` | `float` | `5.0` | Extra arrival wait after the nominal duration (s) |
+| `timeout_ms` | `int` | `1000` | Call timeout (ms) |
+
+**Returns**: [`ArrivalThresholds`](#arrivalthresholds)
+
+### Real-time Servo
+
+`servo_pose` sends one paired target. It does not enter the `arms` queue and does not create a trajectory handle.
+
+:::warning Servo safety
+Stop tracking by sending a new target or switching back to a trajectory. Do not rely on client disconnect to stop the arms. See [Concurrency and Safety](../usage/basics/concurrency-and-safety.md).
+:::
+
+#### servo_pose
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+`left` and `right` are keyword-only. The return value is the applied pair.
+
+```python
+servo_pose(*, left: Pose3d, right: Pose3d, timeout_ms: int = 1000) -> DualPose
+```
+
+| Parameter | Type | Required / default | Description |
+|-----------|------|--------------------|-------------|
+| `left` | [`Pose3d`](./types.md) | <ApiBadge kind="required" /> | Left target pose |
+| `right` | [`Pose3d`](./types.md) | <ApiBadge kind="required" /> | Right target pose |
+| `timeout_ms` | `int` | `1000` | Call timeout (ms) |
+
+**Returns**: [`DualPose`](#dualpose)
+
+### Motion Operations
+
+Each `move_*` returns a handle immediately and shares resource `arms` (`queue`). The handle exposes `id`, `get()`, `wait()`, `cancel()`, and `events()`, and works as an iterator and a `with` context (`feedback` is `Progress`, the terminal result is `Outcome`). See [Commands and Operations](../usage/basics/commands-operations.md). The manifest sets no `default_timeout_ms`.
+
+:::note Shared motion timing parameters (all 7 `move_*` Operations)
+These keywords mean the same thing on every motion Operation. Method tables below omit them.
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `mode` | `TimingMode` | `TimingMode.DEFAULT` (`0`) | `DEFAULT` uses the slot default; `DURATION` uses `duration`; `VELOCITY` solves a time lower bound |
+| `duration` | `float` | `0.0` | Total duration (s). Required and `> 0` only when `mode=DURATION` |
+| `velocity` | `float` | `0.0` | Speed bound. Required and `> 0` when `mode=VELOCITY` (`rad/s` for joints, `m/s` linear for poses) |
+| `acceleration` | `float` | `0.0` | Acceleration bound (optional for `mode=VELOCITY`) |
+| `jerk` | `float` | `0.0` | Jerk bound (optional for `mode=VELOCITY`) |
+| `wait_timeout` | `float` | `0.0` | Extra arrival wait after the trajectory (s). `0` uses the slot default |
+:::
+
+#### move_joint
+
+<ApiMetaBar kind="operation" resource="arms · queue" cancellable />
+
+Move both arms to one `DualJoints` target.
+
+```python
+move_joint(
+    target: DualJoints,
+    *,
+    tolerance: float = 0.0,
+    duration: float = 0.0,
+    wait_timeout: float = 0.0,
+    mode: TimingMode = TimingMode.DEFAULT,
+    velocity: float = 0.0,
+    acceleration: float = 0.0,
+    jerk: float = 0.0,
+) -> MoveJointOperation
+```
+
+| Specific parameter | Type | Required / default | Description |
+|--------------------|------|--------------------|-------------|
+| `target` | [`DualJoints`](#dualjoints) | <ApiBadge kind="required" /> | Left and right joint targets (rad) |
+| `tolerance` | `float` | `0.0` | Joint arrival tolerance (rad). `0` uses the slot default |
+
+**Returns**: `MoveJointOperation`
+
+#### move_joint_path
+
+<ApiMetaBar kind="operation" resource="arms · queue" cancellable />
+
+Follow paired joint waypoints. Provide at least two. The current joints connect to the first waypoint.
+
+```python
+move_joint_path(
+    waypoints: list[DualJoints],
+    *,
+    tolerance: float = 0.0,
+    duration: float = 0.0,
+    wait_timeout: float = 0.0,
+    mode: TimingMode = TimingMode.DEFAULT,
+    velocity: float = 0.0,
+    acceleration: float = 0.0,
+    jerk: float = 0.0,
+) -> MoveJointPathOperation
+```
+
+| Specific parameter | Type | Required / default | Description |
+|--------------------|------|--------------------|-------------|
+| `waypoints` | `list[DualJoints]` | <ApiBadge kind="required" /> | Waypoints, at least 2. Elements are [`DualJoints`](#dualjoints) |
+| `tolerance` | `float` | `0.0` | Final joint tolerance (rad). `0` uses the slot default |
+
+**Returns**: `MoveJointPathOperation`
+
+#### move_pose
+
+<ApiMetaBar kind="operation" resource="arms · queue" cancellable />
+
+Absolute motion of both ends. Each side uses its `Pose3d.frame_id`; an empty frame defaults to `arm_base`.
+
+```python
+move_pose(
+    target: DualPose,
+    *,
+    end_frame: str = "",
+    position_tolerance: float = 0.0,
+    orientation_tolerance: float = 0.0,
+    duration: float = 0.0,
+    wait_timeout: float = 0.0,
+    mode: TimingMode = TimingMode.DEFAULT,
+    velocity: float = 0.0,
+    acceleration: float = 0.0,
+    jerk: float = 0.0,
+) -> MovePoseOperation
+```
+
+| Specific parameter | Type | Required / default | Description |
+|--------------------|------|--------------------|-------------|
+| `target` | [`DualPose`](#dualpose) | <ApiBadge kind="required" /> | Absolute poses for both ends |
+| `end_frame` | `str` | `""` | Controlled end. Empty uses the TCP or the flange |
+| `position_tolerance` | `float` | `0.0` | Position tolerance (m). `0` uses the slot default |
+| `orientation_tolerance` | `float` | `0.0` | Orientation tolerance (`1 - \|dot\|`). `0` uses the slot default |
+
+**Returns**: `MovePoseOperation`
+
+#### move_pose_relative
+
+<ApiMetaBar kind="operation" resource="arms · queue" cancellable />
+
+`target` is an increment from the current end pose on each side. The other parameters match [`move_pose`](#move_pose). Under `COUPLED`, the relative pose captured at enable time is still held.
+
+```python
+move_pose_relative(
+    target: DualPose,
+    *,
+    end_frame: str = "",
+    position_tolerance: float = 0.0,
+    orientation_tolerance: float = 0.0,
+    duration: float = 0.0,
+    wait_timeout: float = 0.0,
+    mode: TimingMode = TimingMode.DEFAULT,
+    velocity: float = 0.0,
+    acceleration: float = 0.0,
+    jerk: float = 0.0,
+) -> MovePoseRelativeOperation
+```
+
+**Returns**: `MovePoseRelativeOperation`
+
+#### move_pose_path
+
+<ApiMetaBar kind="operation" resource="arms · queue" cancellable />
+
+Follow paired end-pose waypoints. Each waypoint may carry its own `frame_id`. Provide at least two.
+
+```python
+move_pose_path(
+    waypoints: list[DualPose],
+    *,
+    end_frame: str = "",
+    position_tolerance: float = 0.0,
+    orientation_tolerance: float = 0.0,
+    duration: float = 0.0,
+    wait_timeout: float = 0.0,
+    mode: TimingMode = TimingMode.DEFAULT,
+    velocity: float = 0.0,
+    acceleration: float = 0.0,
+    jerk: float = 0.0,
+) -> MovePosePathOperation
+```
+
+| Specific parameter | Type | Required / default | Description |
+|--------------------|------|--------------------|-------------|
+| `waypoints` | `list[DualPose]` | <ApiBadge kind="required" /> | End-pose waypoints, at least 2. Elements are [`DualPose`](#dualpose) |
+| `end_frame` / `position_tolerance` / `orientation_tolerance` | `str` / `float` | `""` / `0.0` / `0.0` | Same as [`move_pose`](#move_pose) |
+
+**Returns**: `MovePosePathOperation`
+
+#### move_pose_arc_by_points
+
+<ApiMetaBar kind="operation" resource="arms · queue" cancellable />
+
+Three-point arc. The start is the current pose, then `via`, then `end`. Each side holds one [`PoseArcByPoints`](./types.md).
+
+```python
+move_pose_arc_by_points(
+    target: DualPoseArcByPoints,
+    *,
+    end_frame: str = "",
+    position_tolerance: float = 0.0,
+    orientation_tolerance: float = 0.0,
+    duration: float = 0.0,
+    wait_timeout: float = 0.0,
+    mode: TimingMode = TimingMode.DEFAULT,
+    velocity: float = 0.0,
+    acceleration: float = 0.0,
+    jerk: float = 0.0,
+) -> MovePoseArcByPointsOperation
+```
+
+| Specific parameter | Type | Required / default | Description |
+|--------------------|------|--------------------|-------------|
+| `target` | [`DualPoseArcByPoints`](#dualposearcbypoints) | <ApiBadge kind="required" /> | Left and right arcs (`via` + `end`) |
+| `end_frame` / `position_tolerance` / `orientation_tolerance` | `str` / `float` | `""` / `0.0` / `0.0` | Same as [`move_pose`](#move_pose) |
+
+**Returns**: `MovePoseArcByPointsOperation`
+
+#### move_pose_arc_by_center
+
+<ApiMetaBar kind="operation" resource="arms · queue" cancellable />
+
+Center arc. Each center is located by `center.frame_id`.
+
+```python
+move_pose_arc_by_center(
+    target: DualPoseArcByCenter,
+    *,
+    end_frame: str = "",
+    position_tolerance: float = 0.0,
+    orientation_tolerance: float = 0.0,
+    duration: float = 0.0,
+    wait_timeout: float = 0.0,
+    mode: TimingMode = TimingMode.DEFAULT,
+    velocity: float = 0.0,
+    acceleration: float = 0.0,
+    jerk: float = 0.0,
+) -> MovePoseArcByCenterOperation
+```
+
+| Specific parameter | Type | Required / default | Description |
+|--------------------|------|--------------------|-------------|
+| `target` | [`DualPoseArcByCenter`](#dualposearcbycenter) | <ApiBadge kind="required" /> | Left and right center arcs |
+| `end_frame` / `position_tolerance` / `orientation_tolerance` | `str` / `float` | `""` / `0.0` / `0.0` | Same as [`move_pose`](#move_pose) |
+
+**Returns**: `MovePoseArcByCenterOperation`
+
+## Channels
+
+Opening a channel takes a lease. The handle supports `frames()`, `next()`, `renew()`, and `close()`, including `with`. The default is `qos_profile="latest"`. See [Events and Channels](../usage/data/events-channels.md).
+
+| Method | Channel class | Frame payload | Description |
+|--------|---------------|---------------|-------------|
+| [`joint`](#joint) | `JointChannel` | [`DualJointState`](#dualjointstate) | Both joint streams |
+| [`pose`](#pose) | `PoseChannel` | [`DualPose`](#dualpose) | Both end-pose streams |
+
+#### joint
+
+<ApiMetaBar kind="channel" />
+
+```python
+joint(qos_profile: str = "latest") -> JointChannel
+```
+
+#### pose
+
+<ApiMetaBar kind="channel" />
+
+```python
+pose(qos_profile: str = "latest") -> PoseChannel
+```
+
+```python
+with robot.arms.joint(qos_profile="latest") as ch:
+    for frame in ch.frames(poll_timeout_ms=100, timeout_ms=2000):
+        print(frame.sequence, frame.payload.left.positions)
+```
+
+## Events
+
+This module has no capability-specific events. Subscribe to the two platform events on `robot.arms.events`, or use `subscribe` for every event on the slot.
+
+:::warning Callback thread
+Callbacks run on the SDK I/O thread. Keep them short and do not call blocking APIs.
+:::
+
+| Entry | Event type | Payload | Description |
+|-------|------------|---------|-------------|
+| `events.fault_changed` | `FaultChangedEvent` | `event.faults`: `Faults` | Dual-arm fault set changed |
+| `events.lifecycle_changed` | `LifecycleChangedEvent` | `event.lifecycle`: `CapabilityLifecycleSnapshot` | Lifecycle or health changed |
+| `events.subscribe(cb)` | Wildcard | Raw `Event` | Every event on this slot |
+
+## Types & Enums
+
+### ArmsMode
+
+| Value | Number | Description |
+|-------|--------|-------------|
+| `INDEPENDENT` | `0` | Each arm tracks its own target |
+| `COUPLED` | `1` | Keep the relative end pose captured when coupling is enabled |
+
+The request wrapper `Mode` has a single field `mode` (default `INDEPENDENT`). `get_mode` / `set_mode` return `ArmsMode` directly.
+
+### ImpedanceMode
+
+| Value | Number | Description |
+|-------|--------|-------------|
+| `DISABLED` | `0` | Admittance off; stiff position control |
+| `LOW` | `1` | Low-stiffness admittance for lighter dragging |
+| `HIGH` | `2` | High-stiffness admittance |
+
+The request wrapper `Impedance` has a single field `mode` (default `DISABLED`). The read and write methods return `ImpedanceMode`.
+
+### DualPose
+
+Paired end poses. `left` / `right` are [`Pose3d`](./types.md) and default to `None`.
+
+### DualJoints
+
+Paired joint targets. `left` / `right` are [`JointPositions`](./types.md) and default to `None`.
+
+### DualJointState
+
+Paired joint samples that share one timestamp. `left` / `right` are [`JointState`](./types.md) and default to `None`.
+
+### DualBrakeState
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `left_open` | `bool` | `False` | Whether the left brake is released |
+| `right_open` | `bool` | `False` | Whether the right brake is released |
+
+### DualPoseArcByPoints
+
+Paired three-point arcs. `left` / `right` are each a [`PoseArcByPoints`](./types.md) (`via` / `end`) and default to `None`. The start is the current pose.
+
+### DualPoseArcByCenter
+
+Paired center arcs. `left` / `right` are each a [`PoseArcByCenter`](./types.md) (`center` / `axis` / `angle` / `end_orientation`) and default to `None`. The center frame is `center.frame_id`.
+
+### ArrivalThresholds
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `joint_tolerance` | `float` | `0.02` | Joint arrival tolerance (rad); finite and positive |
+| `pose_position_tolerance` | `float` | `0.02` | End position tolerance (m); finite and positive |
+| `pose_orientation_tolerance` | `float` | `0.05` | Orientation tolerance, `1 - \|dot(q, q_target)\|`, not radians |
+| `wait_timeout` | `float` | `5.0` | Extra arrival wait after the motion duration (s) |
+
+`set_arrival_thresholds()` returns this struct. There is no separate Applied wrapper.
+
+<ApiDetails summary="Shared types used by this module">
+
+- Geometry and joints: `Pose3d`, `JointState`, `JointPositions`, `PoseArcByPoints`, `PoseArcByCenter`
+- Timing and tasks: `TimingMode` (`DEFAULT` / `DURATION` / `VELOCITY`), `Progress`, `Outcome`
+
+Fields are in [Shared Types & Enums](./types.md).
+
+</ApiDetails>
+
+## Status, Faults & Concurrency
+
+### Status
+
+This module has no `status()` bag. Read kinematics with `get_joint()` / `get_pose()` or the channels. Read availability with `health()` / `lifecycle()`.
+
+### Resource Locking
+
+| Resource | Policy | Holders | Unlocked |
+|----------|--------|---------|----------|
+| `arms` | `queue` | All 7 `move_*` Operations | Queries, mode, admittance, brake, limits, arrival thresholds, `servo_pose` |
+
+`default_timeout_ms` is empty on these Operations. Motions on the lock run in submission order. Each handle accepts `cancel()`.
+
+### Common Errors & Faults
+
+- **Invalid arguments**: `duration <= 0` when `mode=DURATION`, `velocity <= 0` when `mode=VELOCITY`, or fewer than 2 waypoints on `move_*_path`.
+- **Fault bag**: `robot.arms.faults()` returns `Faults` (`revision` plus `records: list[FaultState]`). Format text with `Catalogs.format_fault(record)`. See [Catalogs](./catalogs.md) and [Error Codes](./error-codes.md).
+
+<ApiDetails summary="Shared Proxy members (common to every capability slot)">
+
+`ArmsProxy` also exposes the standard Proxy skeleton. See [Reference Overview · Common Proxy Surface](./index.md#common-proxy-surface):
+
+- **Health and lifecycle**: `health() -> SlotHealth`, `lifecycle() -> CapabilityLifecycleSnapshot`, `faults() -> Faults`, `self_check(...)`, `ping(...)`
+- **Identity and configuration**: `slot_id`, `handle`, `has_adapter`, `as_adapter(type)`, `get_config()`, `set_config(cfg)`, `edit_config()`
+
+</ApiDetails>
+
+## See Also
+
+- [Arms Example](../examples/arms.md)
+- [Arm](./arm.md) · [Body](./body.md) · [Motion](./motion.md)
+- [Frames API](./frames.md) · [Shared Types & Enums](./types.md)
+- [C++ Arms Reference](../../cpp/reference/arms.md)

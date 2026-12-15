@@ -1,0 +1,528 @@
+---
+title: Head
+status: draft
+description: "C++ head reference: 15 dual-overload Commands on HeadProxy, 3 request-only motion Operations, 2 typed Channels, joint order [yaw, pitch], constraint modes, and the head resource queue."
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# Head
+
+<ApiHeader
+  id="head"
+  slots={['robot.head()']}
+  domain="motion"
+  version="1.1.0"
+  resource="head (queue)"
+  importPath="#include <fabot/capabilities/head/head_proxy.hpp>"
+  summary="fabot::head::HeadProxy: all 15 Commands have a convenience overload and a request-struct overload; 3 motion Operations take a request object only; 2 Channels deliver frames through on_frame. Slot robot.head()."
+  traits={[
+    { label: '15 Commands · Dual Overloads', kind: 'command' },
+    { label: '3 Operations · Request Objects', kind: 'operation' },
+    { label: '2 Channels', kind: 'channel' },
+  ]}
+/>
+
+## Core Concepts & Working Model
+
+Head calls fall into three execution layers. Long-running motions on `robot.head()` share the `head` resource (`queue`) and run in submission order. Queries, limits, and servo do not take that resource:
+
+```mermaid
+flowchart LR
+    Read["State and mode access\nCommand (dual overloads) · no lock"] --> Ctrl["Head controller"]
+    Servo["Pose servo\nservo_pose\nCommand · no lock"] --> Ctrl
+    Motion["Joint / pose motion\nmove_joint / move_pose\nOperation (request)"] --> Queue["Resource lock head (queue)"]
+    Queue --> Ctrl
+    Ctrl --> Streams["Typed channels\njoint / pose"]
+```
+
+- **Joints, frames, and units**:
+  - Joint order is fixed as `[yaw, pitch]`, in radians. Velocity is rad/s, acceleration rad/s², jerk rad/s³, position meters. `duration` and `wait_timeout` are seconds (`double`). Command timeouts are `std::chrono::milliseconds`.
+  - An empty `frame_id` is the slot base `base_link`. An empty `end_frame` is the slot end frame `head_link2`.
+- **Constraint mode and the state machine**:
+  - `HeadMode`: `DISABLE` turns off the whole-body head task, `FORWARD` locks the head forward, `TRACKING` follows a 6D pose, and under `GAZE` the pose position is the gaze point.
+  - `move_joint` / `move_joint_path` need `MOVEJ`. A split head also accepts `OCS2`. The adapter switches through `HOLD` when needed.
+  - `set_mode` needs a whole-body deployment and controller state `OCS2`. `move_pose` also requires `HeadMode::TRACKING`. The adapter enters `OCS2` itself and does not write a pose duration. On a split head both calls report `NotSupported`.
+  - `orientation_tolerance` on `move_pose` is a rotation angle in radians, `2 * acos(|dot(q, q_target)|)`. On the arm the same field is `1 - |dot|` and is not radians.
+- **C++ call shape**:
+  - **Dual Command overloads**: the convenience overload returns `double`, `HeadMode`, or `Pose3d`. The request overload takes `Empty`, `Float64`, `Mode`, `Pose3d`, and similar types. Scalar-limit request overloads return `Float64`.
+  - **Operations take a request only**: `JointMove`, `JointPath`, `PoseMove`. `target` is a `std::unique_ptr` and must be non-null. Handles expose `id()`, `get()`, `cancel()`, and `on_event(...)`. There is no blocking `wait()`.
+  - **Channels**: `on_frame` receives `std::variant<Frame, OperationError>`. Extend the lease with `renew()` and release it with `close()`. Test `optional` results before reading `result` or `feedback`.
+
+## Quick Start
+
+```cpp
+#include <chrono>
+#include <iostream>
+#include <memory>
+#include <thread>
+#include <fabot/robot.hpp>
+
+using namespace std::chrono_literals;
+
+int main() {
+    auto conn = fabot::Robot::connect("127.0.0.1", 7557).get();
+    if (!conn) return 1;
+    auto robot = std::move(conn.value());
+    robot.wait_ready({"head"});
+
+    const auto& head = robot.head();
+    const auto joints = head.get_joint();
+    const auto pose = head.get_pose("base_link", "head_link2");
+    if (joints.positions.size() < 2) return 1;
+    std::cout << "z=" << pose.z << " m\n";
+
+    fabot::head::JointMove req;
+    req.target = std::make_unique<fabot::types::JointPositions>();
+    req.target->positions = joints.positions;
+    req.target->positions[0] += 0.1;  // yaw, rad
+    req.mode = fabot::types::TimingMode::DURATION;
+    req.duration = 1.5;
+
+    auto op = head.move_joint(req);
+    for (auto snap = op.get(); !snap.is_terminal(); snap = op.get()) {
+        std::this_thread::sleep_for(100ms);
+    }
+    const auto final_snap = op.get();
+    if (!final_snap.result || !final_snap.result->success) return 1;
+    std::cout << "move_joint success=" << final_snap.result->success << '\n';
+    return 0;
+}
+```
+
+## API Quick Index
+
+### State & Sensors
+
+| Entry | Kind | Default timeout | Summary |
+|-------|------|-----------------|---------|
+| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | Read the `[yaw, pitch]` `JointState` |
+| [`get_pose`](#get_pose) | <ApiBadge kind="command" /> | `1000 ms` | Read the head pose `Pose3d` |
+| [`get_mode`](#get_mode) / [`set_mode`](#set_mode) | <ApiBadge kind="command" /> | `1000 ms` | Read or switch `HeadMode` |
+
+### Limits, Thresholds & Servo
+
+| Entry | Kind | Default timeout | Summary |
+|-------|------|-----------------|---------|
+| [Motion limits and default duration (8 accessors)](#motion-limits-and-default-duration) | <ApiBadge kind="command" /> | `1000 ms` | Joint velocity, acceleration, jerk, and default duration |
+| [`get_arrival_thresholds`](#get_arrival_thresholds) / [`set_arrival_thresholds`](#set_arrival_thresholds) | <ApiBadge kind="command" /> | `1000 ms` | Read or replace arrival tolerance and extra wait |
+| [`servo_pose`](#servo_pose) | <ApiBadge kind="command" /> | `1000 ms` | Send one pose-servo target |
+
+### Motion Operations, Channels & Events
+
+These three Operations have an empty `deadline_ms` and no default deadline.
+
+| Entry | Kind | Request / payload | Resource | Summary |
+|-------|------|-------------------|----------|---------|
+| [`move_joint`](#move_joint) | <ApiBadge kind="operation" /> | [`JointMove`](#jointmove) | `head` | Point-to-point joint motion |
+| [`move_joint_path`](#move_joint_path) | <ApiBadge kind="operation" /> | [`JointPath`](#jointpath) | `head` | Joint waypoints (at least 2) |
+| [`move_pose`](#move_pose) | <ApiBadge kind="operation" /> | [`PoseMove`](#posemove) | `head` | Absolute pose motion (requires `TRACKING`) |
+| [`joint`](#joint) / [`pose`](#pose) | <ApiBadge kind="channel" /> | `JointState` / `Pose3d` | — | Joint and pose streams |
+| [`fault_changed`](#events) / [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | `FaultChangedEvent` / `LifecycleChangedEvent` | — | Faults and lifecycle |
+
+## Proxy Properties
+
+`HeadProxy` has no `base_frame()` or `eef_frame()` method. Empty strings use the same slot frames as the Python properties: base `base_link`, end frame `head_link2`. The accessor is `robot.head()`, which returns `fabot::head::HeadProxy&`.
+
+| Name | C++ accessor | Value |
+|------|--------------|-------|
+| Slot | `robot.head()` | The only head proxy |
+| Base frame | empty `frame_id` | `base_link` |
+| End frame | empty `end_frame` | `head_link2` |
+
+## Methods & Operations
+
+> Namespace `fabot::head`, proxy class `HeadProxy`. Each Command lists the convenience overload and the request overload. Operations accept a request object only.
+
+### State & Sensor Reads
+
+#### get_joint
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+Read the head joint sample. `positions` are ordered `[yaw, pitch]` in radians.
+
+```cpp
+[[nodiscard]] ::fabot::types::JointState get_joint(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::types::JointState get_joint(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### get_pose
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+Read the head pose in a chosen reference frame.
+
+```cpp
+[[nodiscard]] ::fabot::types::Pose3d get_pose(
+    const std::string& frame_id = "",
+    const std::string& end_frame = "",
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::types::Pose3d get_pose(
+    const ::fabot::types::PoseQuery& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `frame_id` | `const std::string&` | `""` | Reference frame; empty means `base_link` |
+| `end_frame` | `const std::string&` | `""` | End frame; empty means `head_link2` |
+| `timeout` | `std::chrono::milliseconds` | `1000 ms` | Per-call timeout |
+
+### Constraint Mode
+
+#### get_mode
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+The convenience overload returns `HeadMode`. The request overload returns the wrapper [`Mode`](#mode).
+
+```cpp
+[[nodiscard]] ::fabot::head::HeadMode get_mode(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::head::Mode get_mode(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### set_mode
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+Switch the head constraint mode under whole-body control. Under `GAZE` the pose position is the gaze point. A split head reports `NotSupported`. The convenience overload returns `HeadMode`; the request overload returns [`Mode`](#mode).
+
+```cpp
+[[nodiscard]] ::fabot::head::HeadMode set_mode(
+    ::fabot::head::HeadMode mode,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::head::Mode set_mode(
+    const ::fabot::head::Mode& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+### Motion Limits and Default Duration
+
+Eight scalar accessors share the dual-overload pattern. The default timeout is **`1000 ms`**. They do not take the `head` resource. The convenience overload reads and writes `double` and returns the applied value. The request overload takes `Empty` or `Float64` and returns `Float64`.
+
+```cpp
+[[nodiscard]] double get_<param>(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+[[nodiscard]] double set_<param>(
+    double value,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::types::Float64 get_<param>(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+[[nodiscard]] ::fabot::types::Float64 set_<param>(
+    const ::fabot::types::Float64& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+| Read | Write | Unit | Description |
+|------|-------|------|-------------|
+| `get_joint_velocity_limit` | `set_joint_velocity_limit` | `rad/s` | Joint angular-velocity limit |
+| `get_joint_acceleration_limit` | `set_joint_acceleration_limit` | `rad/s²` | Joint angular-acceleration limit |
+| `get_joint_jerk_limit` | `set_joint_jerk_limit` | `rad/s³` | Joint jerk limit |
+| `get_default_duration` | `set_default_duration` | `s` | Default duration under `TimingMode::DEFAULT` |
+
+### Arrival Thresholds
+
+#### get_arrival_thresholds
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+```cpp
+[[nodiscard]] ::fabot::head::ArrivalThresholds get_arrival_thresholds(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::head::ArrivalThresholds get_arrival_thresholds(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+**Returns**: [`ArrivalThresholds`](#arrivalthresholds)
+
+#### set_arrival_thresholds
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+Replace the arrival thresholds in memory only. The return type is [`ArrivalThresholdsApplied`](#arrivalthresholdsapplied). Test `outcome` and `applied` for null before use.
+
+```cpp
+[[nodiscard]] ::fabot::head::ArrivalThresholdsApplied set_arrival_thresholds(
+    double joint_tolerance = 0.02,
+    double wait_timeout = 5.0,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::head::ArrivalThresholdsApplied set_arrival_thresholds(
+    const ::fabot::head::ArrivalThresholds& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+### Real-time Servo
+
+:::warning Servo safety
+`servo_pose` sends a single target and does not create a persistent handle. To stop tracking, send a hold pose or switch mode explicitly. See [Concurrency & Safety](../usage/basics/concurrency-and-safety.md).
+:::
+
+#### servo_pose
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+The convenience overload takes components. The request overload takes `Pose3d`. Both return the applied `Pose3d`.
+
+```cpp
+[[nodiscard]] ::fabot::types::Pose3d servo_pose(
+    double x, double y, double z,
+    double qx = 0.0, double qy = 0.0, double qz = 0.0, double qw = 1.0,
+    const std::string& frame_id = "",
+    std::uint64_t stamp_ns = 0,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::types::Pose3d servo_pose(
+    const ::fabot::types::Pose3d& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+### Motion Operations
+
+All three motion Operations **take a request struct only** and return a handle immediately. They take `head` (`queue`) and have no default `deadline_ms`. Every handle has the same methods:
+
+```cpp
+const std::string& id() const noexcept;
+<Op>Snapshot get() const;   // state / feedback(Progress) / result(Outcome) / error / is_terminal()
+<Op>Snapshot cancel() const;
+std::unique_ptr<OperationSubscription> on_event(std::function<void(<Op>Event)> cb) const;
+```
+
+`feedback` and `result` are `std::optional`. The `on_event` argument is `std::variant<Snapshot, OperationError>`.
+
+:::note Timing fields for joint motion
+`JointMove` and `JointPath` carry the fields below. `PoseMove` has no `mode`, `duration`, `velocity`, `acceleration`, or `jerk`.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `mode` | `fabot::types::TimingMode` | `DEFAULT` | `DEFAULT` uses the slot default; `DURATION` uses `duration`; `VELOCITY` solves a time-optimal lower bound |
+| `duration` | `double` | `0.0` | Total duration in seconds; required and `> 0` only for `DURATION` |
+| `velocity` | `double` | `0.0` | Joint velocity in rad/s; required and `> 0` for `VELOCITY` |
+| `acceleration` | `double` | `0.0` | Optional under `VELOCITY` |
+| `jerk` | `double` | `0.0` | Optional under `VELOCITY` |
+| `wait_timeout` | `double` | `0.0` | Extra arrival wait after the trajectory, in seconds; `0` uses the slot default |
+:::
+
+#### move_joint
+
+<ApiMetaBar kind="operation" resource="head · queue" cancellable />
+
+Point-to-point joint motion. `request.target` must be non-null. `positions` are ordered `[yaw, pitch]`.
+
+```cpp
+[[nodiscard]] MoveJointOperation move_joint(
+    const ::fabot::head::JointMove& request) const;
+```
+
+**Parameter**: [`JointMove`](#jointmove) · **Returns**: `MoveJointOperation`
+
+#### move_joint_path
+
+<ApiMetaBar kind="operation" resource="head · queue" cancellable />
+
+Follow joint waypoints. Provide at least two. Motion starts at the current joints and joins the first waypoint.
+
+```cpp
+[[nodiscard]] MoveJointPathOperation move_joint_path(
+    const ::fabot::head::JointPath& request) const;
+```
+
+**Parameter**: [`JointPath`](#jointpath) · **Returns**: `MoveJointPathOperation`
+
+#### move_pose
+
+<ApiMetaBar kind="operation" resource="head · queue" cancellable />
+
+Absolute end-frame motion. Requires `HeadMode::TRACKING`. `orientation_tolerance` is in radians. `wait_timeout` is the whole arrival budget of this call; `0` uses `ArrivalThresholds::wait_timeout`. `target` must be non-null.
+
+```cpp
+[[nodiscard]] MovePoseOperation move_pose(
+    const ::fabot::head::PoseMove& request) const;
+```
+
+**Parameter**: [`PoseMove`](#posemove) · **Returns**: `MovePoseOperation`
+
+## Channels
+
+Opening a channel takes a lease. The handle provides `id()`, `descriptor()`, `on_frame(cb)`, `renew()`, and `close()`. The default is `qos = fabot::client::QosProfile::Latest`.
+
+| Method | Channel class | Frame and payload | Description |
+|--------|---------------|-------------------|-------------|
+| [`joint`](#joint) | `JointChannel` | `JointChannelFrame` (`JointState`) | `[yaw, pitch]` joint stream |
+| [`pose`](#pose) | `PoseChannel` | `PoseChannelFrame` (`Pose3d`) | Head pose stream |
+
+#### joint
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] JointChannel joint(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+#### pose
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] PoseChannel pose(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+```cpp
+auto ch = robot.head().joint();
+auto sub = ch.on_frame([](fabot::head::JointChannelEvent ev) {
+    if (const auto* frame = std::get_if<fabot::head::JointChannelFrame>(&ev)) {
+        std::cout << "seq=" << frame->sequence
+                  << " yaw=" << frame->payload.positions.at(0) << '\n';
+    }
+});
+sub.reset();
+ch.close();
+```
+
+## Events
+
+`robot.head().events()` returns `fabot::head::HeadEvents`. `subscribe` returns `fabot::client::SubscriptionToken`. This module adds no capability-specific events.
+
+:::warning Callback thread
+Callbacks run on the SDK I/O thread. Keep them short and **do not call blocking proxy methods**. Check `Result<T>` before reading the payload.
+:::
+
+| Entry | Callback argument | Description |
+|-------|-------------------|-------------|
+| `events().fault_changed().subscribe(cb)` | `Result<fabot::head::FaultChangedEvent>` | Head fault set changed |
+| `events().lifecycle_changed().subscribe(cb)` | `Result<fabot::client::LifecycleChangedEvent>` | Lifecycle or health changed |
+| `events().subscribe(cb)` | `Result<fabot::client::Event>` | Every event on this slot |
+
+## Types & Enums
+
+Structs live in namespace `fabot::head` (`<fabot/generated/head_generated.h>`, included by the proxy header). Field names are snake_case.
+
+### HeadMode
+
+```cpp
+enum class HeadMode : uint8_t {
+    DISABLE = 0,
+    FORWARD = 1,
+    TRACKING = 2,
+    GAZE = 3
+};
+```
+
+| Value | Description |
+|-------|-------------|
+| `DISABLE` | Disable the head task under whole-body control; the head stays independent or still |
+| `FORWARD` | Lock the head facing forward |
+| `TRACKING` | Track a 6D head pose; `move_pose` requires this value |
+| `GAZE` | Gaze tracking: the pose position is the spatial gaze point |
+
+### Mode
+
+Wrapper used by the request overloads of `get_mode` / `set_mode`. The convenience overloads use `HeadMode` directly.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `mode` | `HeadMode` | `DISABLE` | Constraint mode |
+
+### ArrivalThresholds
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `joint_tolerance` | `double` | `0.02` | Joint arrival tolerance in radians; must be a finite positive number |
+| `wait_timeout` | `double` | `5.0` | Extra arrival wait in seconds |
+
+### ArrivalThresholdsApplied
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `outcome` | `std::unique_ptr<fabot::types::Outcome>` | Call result; may be null |
+| `applied` | `std::unique_ptr<ArrivalThresholds>` | Applied thresholds; may be null |
+
+### JointMove
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `target` | `std::unique_ptr<fabot::types::JointPositions>` | `nullptr` | Goal joint angles; must be non-null before the call |
+| `tolerance` | `double` | `0.0` | Arrival tolerance in radians; `0` uses the default |
+| `mode` / `duration` / `wait_timeout` / `velocity` / `acceleration` / `jerk` | `TimingMode` / `double` | `DEFAULT` / `0.0` | See [Timing fields for joint motion](#motion-operations) |
+
+### JointPath
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `waypoints` | `std::vector<std::unique_ptr<fabot::types::JointPositions>>` | `{}` | Waypoints, at least two; element pointers must be non-null |
+| `tolerance` | `double` | `0.0` | Final arrival tolerance in radians |
+| `mode` / `duration` / `wait_timeout` / `velocity` / `acceleration` / `jerk` | `TimingMode` / `double` | `DEFAULT` / `0.0` | See [Timing fields for joint motion](#motion-operations) |
+
+### PoseMove
+
+No timing-solver fields.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `target` | `std::unique_ptr<fabot::types::Pose3d>` | `nullptr` | Absolute goal pose; must be non-null |
+| `end_frame` | `std::string` | `""` | End frame; empty means `head_link2` |
+| `position_tolerance` | `double` | `0.0` | Position tolerance in meters |
+| `orientation_tolerance` | `double` | `0.0` | Orientation tolerance in radians, `2 * acos(\|dot\|)` |
+| `wait_timeout` | `double` | `0.0` | Whole arrival budget in seconds; `0` uses the slot threshold |
+
+<ApiDetails summary="Shared types used by this module">
+
+`JointState`, `JointPositions`, `Pose3d`, `PoseQuery`, `Empty`, `Float64`, `TimingMode`, `Progress`, and `Outcome` are defined in [Core Types & Enums](./types.md).
+
+</ApiDetails>
+
+## Status, Faults & Concurrency
+
+### Module Status
+
+This module has **no dedicated status bag**. Read kinematics with `get_joint()` / `get_pose()` or the Channels. Read health and faults with `health()` / `get_lifecycle()` / `get_faults()`.
+
+### Resource Locking
+
+| Resource | Policy | Acquiring members | Lock-free |
+|----------|--------|-------------------|-----------|
+| `head` | `queue` | `move_joint`, `move_joint_path`, `move_pose` | Queries, mode, limits, arrival thresholds, `servo_pose` |
+
+Motion Operations queue in submission order. Cancel one with `op.cancel()`. Command timeouts are `std::chrono::milliseconds`. Operations have no default `deadline_ms`.
+
+### Common Errors & Faults
+
+- **`NotSupported`**: `set_mode` or `move_pose` on a split head.
+- **Mode or state mismatch**: `move_pose` while the mode is not `TRACKING`. Joint motion needs `MOVEJ` (a split head also accepts `OCS2`). The adapter may switch through `HOLD`. It does not change the mode to `TRACKING` by itself.
+- **Invalid arguments**: `duration <= 0` under `DURATION`, `velocity <= 0` under `VELOCITY`, fewer than two waypoints, or a null `target`.
+- **Faults**: `robot.head().get_faults()` returns `fabot::head::Faults`. See [Error Codes](./error-codes.md).
+
+<ApiDetails summary="Shared Proxy members (common to every capability slot)">
+
+`HeadProxy` includes the shared capability Proxy surface. See [C++ API Reference Overview · The shared proxy skeleton](./index.md#the-shared-proxy-skeleton):
+
+- **Health and lifecycle**: `health()`, `get_lifecycle()`, `get_slot_status()`, `get_faults()`, `self_check()`, `ping()`
+- **Handle and configuration**: `handle()`, `events()`, `get_config()`, `set_config()`
+
+</ApiDetails>
+
+## See Also
+
+- [C++ head example](../examples/head.md)
+- [C++ API Reference Overview](./index.md) · [Core Types & Enums](./types.md)
+- [Differences from Python](../usage/testing/migration.md)
+- [Python Head reference](../../python/reference/head.md)

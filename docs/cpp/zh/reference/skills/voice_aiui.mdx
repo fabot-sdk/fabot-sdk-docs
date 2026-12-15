@@ -1,0 +1,342 @@
+---
+title: 语音语义 VoiceAiui
+status: draft
+description: C++ 语音语义技能参考：转写、意图与 speak。speak 占用 speaker，策略 reject，时限 30000 ms，可取消。
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# 语音语义 VoiceAiui
+
+<ApiHeader
+  id="fabot_voice_aiui"
+  slots={['robot.skills().voice_aiui()']}
+  domain="interaction"
+  version="1.0.0"
+  resource="speaker (reject)"
+  importPath="#include <fabot/skills.hpp>"
+  summary="fabot::skills_impl::VoiceAiui 继承 FabotVoiceAiuiProxy，在语音硬件之上做转写、意图识别与语义播报。每个 Command 都有便捷重载和 request 重载。"
+  traits={[
+    { label: '8 Commands · 双重载', kind: 'command' },
+    { label: '1 Operation', kind: 'operation' },
+    { label: '2 Channels', kind: 'channel' },
+    { label: '支持 get_slot_status()', kind: 'property' },
+  ]}
+/>
+
+## 核心概念与工作模型
+
+`robot.skills().voice_aiui()` 的 `kSkillId` 为 `fabot_voice_aiui`。识别结果走通道；播报是长时操作。
+
+```mermaid
+flowchart LR
+    Mic["语音采集"] --> Asr["transcript"]
+    Mic --> Nlu["intent"]
+    Text["speak"] --> Op["SpeakOperation\nspeaker · reject"]
+    Op --> Spk["扬声器"]
+```
+
+- **`speak` 时限 30000 ms，资源 `speaker`，策略 `reject`，可取消。** 两个重载都没有超时参数。已有播报时新的 `speak` 被拒绝。
+- **没有 `wait()`。** `SpeakOperation` 提供 `id()`、`get()`、`cancel()`。快照用 `is_terminal()` 判断终态。`result` 与 `feedback` 是 `std::optional`，使用前判断是否有值。
+- **没有 `get_state`。** 链路快照用 `get_status()`。轻量状态袋用 `get_slot_status()` 加 `parse_status`，`activity` 为字符串枚举 `Activity`，没有 `last_error`。
+- **`outcome` / `status` 是 `std::unique_ptr`，使用前判空。**
+
+## 快速上手
+
+```cpp
+#include <iostream>
+#include <fabot/robot.hpp>
+
+int main() {
+    auto conn = fabot::Robot::connect("127.0.0.1", 7557).get();
+    if (!conn) return 1;
+    auto robot = std::move(conn.value());
+
+    auto& aiui = robot.skills().voice_aiui();
+    const auto listed = aiui.list_speakers();
+    if (listed.outcome && !listed.outcome->success) return 1;
+
+    auto op = aiui.speak("已到达目标位置");
+    const auto snap = op.get();
+    if (snap.is_terminal() && snap.result && !snap.result->success) {
+        std::cerr << snap.result->status_message << '\n';
+    }
+    return 0;
+}
+```
+
+## API 速查索引
+
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`speak`](#speak) | <ApiBadge kind="operation" /> | `30000 ms` | `speaker` | 播报；`reject`；可取消 |
+| [`stop`](#stop) | <ApiBadge kind="command" /> | `1000 ms` | — | 打断播报 |
+| [`set_speaker`](#set_speaker) | <ApiBadge kind="command" /> | `1000 ms` | — | 选择发音人 |
+| [`list_speakers`](#list_speakers) | <ApiBadge kind="command" /> | `3000 ms` | — | 列出发音人 |
+| [`set_speaking_rate`](#set_speaking_rate) | <ApiBadge kind="command" /> | `1000 ms` | — | 语速倍率 |
+| [`set_auto_answer`](#set_auto_answer) | <ApiBadge kind="command" /> | `1000 ms` | — | 自动应答 |
+| [`set_play_intent_audio`](#set_play_intent_audio) | <ApiBadge kind="command" /> | `1000 ms` | — | 意图音频 |
+| [`get_settings`](#get_settings) | <ApiBadge kind="command" /> | `1000 ms` | — | 读取两个开关 |
+| [`get_status`](#get_status) | <ApiBadge kind="command" /> | `1000 ms` | — | 链路快照 |
+| [`transcript`](#transcript) | <ApiBadge kind="channel" /> | — | — | 转写 |
+| [`intent`](#intent) | <ApiBadge kind="channel" /> | — | — | 意图 |
+| [`fault_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 故障变化 |
+| [`lifecycle_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 生命周期变化 |
+
+头文件：`<fabot/skills.hpp>`、`<fabot/capabilities/fabot_voice_aiui/fabot_voice_aiui_proxy.hpp>`。
+
+## 方法
+
+> 命名空间 `fabot::fabot_voice_aiui`。命令超时为 `std::chrono::milliseconds`。
+
+### speak
+
+<ApiMetaBar kind="operation" timeout="30000 ms" resource="speaker · reject" cancellable overloads="双重载" />
+
+```cpp
+[[nodiscard]] SpeakOperation speak(
+    const std::string& text, const std::string& speaker_id = "") const;
+
+[[nodiscard]] SpeakOperation speak(
+    const ::fabot::voice_aiui::Utterance& request) const;
+```
+
+`Utterance` 含 `text` 与 `speaker_id`（默认空串）。`SpeakOperation::get()` 与 `cancel()` 返回 `SpeakOperationSnapshot`：`operation_id`、`state`、`feedback`（`optional<Empty>`）、`result`（`optional<Outcome>`）、`error`、`updated_at_us`、`sequence`，以及 `is_terminal()`。
+
+### stop
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::voice_aiui::StatusApplied stop(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::voice_aiui::StatusApplied stop(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+只打断播报。**返回** [`StatusApplied`](#statusapplied)。
+
+### set_speaker
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::voice_aiui::StatusApplied set_speaker(
+    const std::string& speaker_id,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::voice_aiui::StatusApplied set_speaker(
+    const ::fabot::voice_aiui::Speaker& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+`Speaker` 只有 `speaker_id`。id 来自 [`list_speakers`](#list_speakers)，字段名是 `speaker_id`。
+
+### list_speakers
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::voice_aiui::SpeakerList list_speakers(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::voice_aiui::SpeakerList list_speakers(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+**返回** [`SpeakerList`](#speakerlist)。元素是 `unique_ptr`，使用前判空。
+
+### set_speaking_rate
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::voice_aiui::StatusApplied set_speaking_rate(
+    float speaking_rate,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::voice_aiui::StatusApplied set_speaking_rate(
+    const ::fabot::voice_aiui::SpeakingRate& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+`SpeakingRate.speaking_rate` 默认 `1.0f`。便捷重载的 `speaking_rate` 没有默认值。
+
+### set_auto_answer
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::voice_aiui::SettingsApplied set_auto_answer(
+    bool enabled,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::voice_aiui::SettingsApplied set_auto_answer(
+    const ::fabot::voice_aiui::AutoAnswer& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+`AutoAnswer.enabled` 默认 `false`。**返回** [`SettingsApplied`](#settingsapplied)。
+
+### set_play_intent_audio
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::voice_aiui::SettingsApplied set_play_intent_audio(
+    bool enabled,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::voice_aiui::SettingsApplied set_play_intent_audio(
+    const ::fabot::voice_aiui::IntentAudio& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+`IntentAudio.enabled` 默认 `false`。
+
+### get_settings
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::voice_aiui::SettingsApplied get_settings(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::voice_aiui::SettingsApplied get_settings(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+### get_status
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::voice_aiui::StatusApplied get_status(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::voice_aiui::StatusApplied get_status(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+不占用 `speaker`。这是链路快照，不是 `parse_status` 的状态袋。
+
+## 数据通道
+
+`qos` 默认 `QosProfile::Latest`。帧回调收到 `variant<Frame, OperationError>`。`renew()` / `close()` 管理租约。
+
+### transcript
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] TranscriptChannel transcript(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+`TranscriptChannelFrame.payload` 为 [`TranscriptEvent`](#transcriptevent)。
+
+```cpp
+auto channel = robot.skills().voice_aiui().transcript();
+auto sub = channel.on_frame([](fabot::fabot_voice_aiui::TranscriptChannelEvent event) {
+    if (const auto* frame = std::get_if<fabot::fabot_voice_aiui::TranscriptChannelFrame>(&event)) {
+        std::cout << frame->payload.text << '\n';
+    }
+});
+```
+
+### intent
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] IntentChannel intent(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+`IntentChannelFrame.payload` 为 [`IntentEvent`](#intentevent)。
+
+## 事件
+
+没有专属业务事件。`events()` 提供 `fault_changed` 与 `lifecycle_changed`。
+
+:::warning 回调线程约束
+回调在 SDK I/O 线程执行，禁止调用 `speak` 或 `stop`。
+:::
+
+## 数据类型与枚举
+
+### StatusApplied
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `outcome` | `std::unique_ptr<OutcomeT>` | 判空后读 `success` / `status_message` |
+| `status` | `std::unique_ptr<StatusT>` | 链路快照 |
+
+链路 `StatusT`：`activity`（[`VoiceActivity`](#voiceactivity)，默认 `UNKNOWN`）、`speaker_id`、`speaking_rate`（`1.0f`）、`auto_answer`、`play_intent_audio`、`cloud_connected`、`last_error`。
+
+### SettingsApplied
+
+`outcome`（`unique_ptr<OutcomeT>`）与 `settings`（`unique_ptr<SettingsT>`）。`SettingsT` 只有 `auto_answer` 与 `play_intent_audio`，默认都是 `false`。
+
+### SpeakerList
+
+`speakers` 为 `vector<unique_ptr<SpeakerInfoT>>`，另有 `outcome`。`SpeakerInfoT` 字段：`speaker_id`、`locale`、`gender`。
+
+### TranscriptEvent
+
+`text`、`is_final`（默认 `false`）、`confidence`（`0.0f`）、`timestamp_us`（`0`）。
+
+### IntentEvent
+
+`intent_id`、`transcript`、`confidence`（`0.0f`）、`timestamp_us`（`0`）。
+
+### Status
+
+`fabot::fabot_voice_aiui::parse_status` 解出的状态袋，没有 `last_error`。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `activity` | [`Activity`](#activity) | `Idle` | 字符串枚举 |
+| `speaker_id` | `std::string` | `""` | 最长 128 字节 |
+| `speaking_rate` | `double` | `1.0` | 语速 |
+| `auto_answer` | `bool` | `false` | 自动应答 |
+| `play_intent_audio` | `bool` | `false` | 意图音频 |
+| `cloud_connected` | `bool` | `false` | 云端连通 |
+
+### Activity
+
+`Idle`、`Listening`、`Speaking`。编码为 `"idle"` / `"listening"` / `"speaking"`。
+
+### VoiceActivity
+
+`UNKNOWN = 0`，`IDLE = 1`，`LISTENING = 2`，`SPEAKING = 3`。链路快照默认 `UNKNOWN`。
+
+## 状态、故障与资源并发
+
+### 资源锁与并发
+
+| 资源 | 策略 | 占用成员 | 不占资源 |
+|------|------|----------|----------|
+| `speaker` | `reject` | `speak` | 其余 Command 与两条通道 |
+
+<ApiDetails summary="公共 Proxy 成员（健康、生命周期与配置）">
+
+- **健康与生命周期**：`health()`、`get_lifecycle()`、`get_slot_status()`、`get_faults()`、`self_check()`、`ping()`
+- **句柄**：`handle()`、`events()`
+- **配置**：句柄上的 `get_config()` / `set_config(cfg)` 使用 `fabot::skills::voice_aiui::VoiceAiuiConfig`，`set_config` 返回 `void`。配置域为 `aiui`
+
+</ApiDetails>
+
+## 相关
+
+- [技能概览](./index.md)
+- [语音 Voice](../voice.md)
+- [命令与长时操作](../../usage/basics/commands-operations.md)
+- [Python 语音语义](../../../python/reference/skills/voice_aiui.md)

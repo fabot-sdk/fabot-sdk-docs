@@ -1,0 +1,541 @@
+---
+title: Hand
+status: draft
+description: "C++ dexterous-hand reference: 17 dual-overload Commands on HandProxy, 3 request-only motion Operations, and 3 Channels. Left and right share the API with independent queues. Opening 0 is closed and 1 is open. Velocity and force writes default to 8000 ms; arrival wait defaults to 10 s."
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# Hand
+
+<ApiHeader
+  id="hand"
+  slots={['robot.left_hand()', 'robot.right_hand()']}
+  domain="motion"
+  version="1.1.0"
+  resource="hand (queue)"
+  importPath="#include <fabot/capabilities/hand/hand_proxy.hpp>"
+  summary="fabot::hand::HandProxy: all 17 Commands have a convenience overload and a request overload; 3 motion Operations take a request object only; 3 Channels deliver frames through on_frame. Each hand has its own proxy."
+  traits={[
+    { label: '17 Commands · Dual Overloads', kind: 'command' },
+    { label: '3 Operations · Request Objects', kind: 'operation' },
+    { label: '3 Channels', kind: 'channel' },
+  ]}
+/>
+
+## Core Concepts & Working Model
+
+`robot.left_hand()` and `robot.right_hand()` each hold a `hand` resource (`queue`). The hands can move together. Long-running motions on one hand run in submission order. Queries, limits, and servo do not take that resource:
+
+```mermaid
+flowchart LR
+    Read["Opening, joints, and tactile\nCommand (dual overloads) · no lock"] --> Ctrl["Hand controller"]
+    Servo["Servo\nservo_opening / servo_joint\nCommand · no lock"] --> Ctrl
+    Motion["Opening / joint motion\nmove_opening / move_joint\nOperation (request)"] --> Queue["Resource lock hand (queue)"]
+    Queue --> Ctrl
+    Ctrl --> Streams["Typed channels\nopening / joint / tactile"]
+```
+
+- **Opening and joint angles**: array order matches the hand controller `joints`. Opening `0` is the closed configuration and `1` is open. `move_opening` interpolates each joint linearly. Joint angles are radians.
+- **Limits**: velocity and force are `std::vector<double>`, one entry per joint. Acceleration, jerk, and the default duration are a single `double`. Velocity and force writes default to **8000 ms**; the reads default to **1000 ms**.
+- **Tactile**: the five fingers on `HandTactile` are `std::unique_ptr<FingerTactile>`. Test them before use.
+- **State machine**: the three motion Operations accept `OCS2` or `MOVEJ`. The adapter enters `MOVEJ` through `HOLD` by itself. `motion.set_mode` is not required first.
+- **C++ call shape**:
+  - Convenience Command overloads return `std::vector<double>`, `double`, or `HandTactile`. Request overloads return `Doubles`, `Float64`, or `JointPositions`.
+  - Operations take only `OpeningMove`, `JointMove`, or `JointPath`. `OpeningMove::target` and `JointMove::target` are `std::vector<double>`, not pointers. Each `JointPath::waypoints` element is a `unique_ptr` and must be non-null.
+  - Handles expose `id()`, `get()`, `cancel()`, and `on_event(...)`. There is no blocking `wait()`. `result` is `std::optional`. Channels use `on_frame`.
+
+## Quick Start
+
+```cpp
+#include <chrono>
+#include <iostream>
+#include <thread>
+#include <fabot/robot.hpp>
+
+using namespace std::chrono_literals;
+
+int main() {
+    auto conn = fabot::Robot::connect("127.0.0.1", 7557).get();
+    if (!conn) return 1;
+    auto robot = std::move(conn.value());
+    robot.wait_ready({"left_hand"});
+
+    const auto& hand = robot.left_hand();
+    const auto opening = hand.get_opening();
+    if (opening.empty()) return 1;
+
+    fabot::hand::OpeningMove req;
+    req.target.assign(opening.size(), 1.0);  // 1 = open
+    req.mode = fabot::types::TimingMode::DURATION;
+    req.duration = 1.5;
+
+    auto op = hand.move_opening(req);
+    for (auto snap = op.get(); !snap.is_terminal(); snap = op.get()) {
+        std::this_thread::sleep_for(100ms);
+    }
+    const auto final_snap = op.get();
+    if (!final_snap.result || !final_snap.result->success) return 1;
+
+    const auto tactile = hand.get_tactile();
+    if (tactile.thumb) {
+        std::cout << "success thumb_force=" << tactile.thumb->total_force << '\n';
+    }
+    return 0;
+}
+```
+
+`robot.right_hand()` is a separate `HandProxy` with its own `hand` queue.
+
+## API Quick Index
+
+### State & Sensors
+
+| Entry | Kind | Default timeout | Summary |
+|-------|------|-----------------|---------|
+| [`get_opening`](#get_opening) | <ApiBadge kind="command" /> | `1000 ms` | Per-joint opening as `std::vector<double>` |
+| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | Joint state `JointState` |
+| [`get_tactile`](#get_tactile) | <ApiBadge kind="command" /> | `1000 ms` | Five-finger tactile `HandTactile` |
+
+### Limits, Thresholds & Servo
+
+| Entry | Kind | Default timeout | Summary |
+|-------|------|-----------------|---------|
+| [Per-joint velocity and force](#per-joint-velocity-and-force) | <ApiBadge kind="command" /> | read `1000 ms` / write `8000 ms` | Per-joint velocity and force |
+| [Scalar limits and default duration](#scalar-limits-and-default-duration) | <ApiBadge kind="command" /> | `1000 ms` | Acceleration, jerk, and default duration |
+| [`get_arrival_thresholds`](#get_arrival_thresholds) / [`set_arrival_thresholds`](#set_arrival_thresholds) | <ApiBadge kind="command" /> | `1000 ms` | Arrival thresholds; `wait_timeout` defaults to `10 s` |
+| [`servo_opening`](#servo_opening) | <ApiBadge kind="command" /> | `1000 ms` | Opening servo |
+| [`servo_joint`](#servo_joint) | <ApiBadge kind="command" /> | `1000 ms` | Joint servo |
+
+### Motion Operations, Channels & Events
+
+These three Operations have an empty `deadline_ms` and no default deadline.
+
+| Entry | Kind | Request / payload | Resource | Summary |
+|-------|------|-------------------|----------|---------|
+| [`move_opening`](#move_opening) | <ApiBadge kind="operation" /> | [`OpeningMove`](#openingmove) | `hand` | Opening motion |
+| [`move_joint`](#move_joint) | <ApiBadge kind="operation" /> | [`JointMove`](#jointmove) | `hand` | Joint motion in radians |
+| [`move_joint_path`](#move_joint_path) | <ApiBadge kind="operation" /> | [`JointPath`](#jointpath) | `hand` | Joint waypoints (at least 2) |
+| [`opening`](#opening) / [`joint`](#joint) / [`tactile`](#tactile) | <ApiBadge kind="channel" /> | `Doubles` / `JointState` / `HandTactile` | — | Three state streams |
+| [`fault_changed`](#events) / [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | `FaultChangedEvent` / `LifecycleChangedEvent` | — | Faults and lifecycle |
+
+## Proxy Properties
+
+`HandProxy` has no `side()` method. The accessor selects the side, matching the Python `side` property:
+
+| Name | C++ accessor | Description |
+|------|--------------|-------------|
+| Left hand | `robot.left_hand()` | Independent `HandProxy`; Python `side` is `"left"` |
+| Right hand | `robot.right_hand()` | Same API, separate `hand` queue; Python `side` is `"right"` |
+
+## Methods & Operations
+
+> Namespace `fabot::hand`, proxy class `HandProxy`. Each Command lists the convenience overload and the request overload. Operations accept a request object only.
+
+### State & Sensor Reads
+
+#### get_opening
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+Read the per-joint opening. The convenience overload returns `std::vector<double>`. The request overload returns `Doubles`. `0` is closed and `1` is open.
+
+```cpp
+[[nodiscard]] std::vector<double> get_opening(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::types::Doubles get_opening(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### get_joint
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+Read joint position (radians), velocity, effort, and timestamp.
+
+```cpp
+[[nodiscard]] ::fabot::types::JointState get_joint(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::types::JointState get_joint(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### get_tactile
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+Read the five-finger tactile sample. Test `thumb` and the other finger pointers before use.
+
+```cpp
+[[nodiscard]] ::fabot::hand::HandTactile get_tactile(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::hand::HandTactile get_tactile(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+**Returns**: [`HandTactile`](#handtactile)
+
+### Per-Joint Velocity and Force
+
+The two per-joint array commands share the dual-overload pattern. Reads default to **`1000 ms`**. Writes default to **`8000 ms`**. The convenience overload uses `std::vector<double>` and returns the applied value. The request overload uses `Doubles`. Neither takes the `hand` resource.
+
+```cpp
+[[nodiscard]] std::vector<double> get_<name>(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+[[nodiscard]] ::fabot::types::Doubles get_<name>(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] std::vector<double> set_<name>(
+    const std::vector<double>& values,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{8000}) const;
+[[nodiscard]] ::fabot::types::Doubles set_<name>(
+    const ::fabot::types::Doubles& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{8000}) const;
+```
+
+| Read | Write | Default timeout | Description |
+|------|-------|-----------------|-------------|
+| `get_velocity_limit` | `set_velocity_limit` | `1000 / 8000 ms` | Per-joint velocity limit |
+| `get_force_limit` | `set_force_limit` | `1000 / 8000 ms` | Per-joint force limit |
+
+Pass `timeout` explicitly for a shorter or longer wait.
+
+### Scalar Limits and Default Duration
+
+Acceleration, jerk, and the default duration are a single `double`. The default timeout is **`1000 ms`**. The convenience overload returns the applied `double`. The request overload returns `Float64`.
+
+```cpp
+[[nodiscard]] double get_<param>(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+[[nodiscard]] double set_<param>(
+    double value,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::types::Float64 get_<param>(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+[[nodiscard]] ::fabot::types::Float64 set_<param>(
+    const ::fabot::types::Float64& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+| Read | Write | Unit | Description |
+|------|-------|------|-------------|
+| `get_acceleration_limit` | `set_acceleration_limit` | scalar | Acceleration limit |
+| `get_jerk_limit` | `set_jerk_limit` | scalar | Jerk limit |
+| `get_default_duration` | `set_default_duration` | `s` | Default duration under `TimingMode::DEFAULT` |
+
+### Arrival Thresholds
+
+#### get_arrival_thresholds
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+```cpp
+[[nodiscard]] ::fabot::hand::ArrivalThresholds get_arrival_thresholds(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::hand::ArrivalThresholds get_arrival_thresholds(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+**Returns**: [`ArrivalThresholds`](#arrivalthresholds)
+
+#### set_arrival_thresholds
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+Replace the arrival thresholds in memory only. `wait_timeout` defaults to **10 seconds**. Test the pointers in the return value before use.
+
+```cpp
+[[nodiscard]] ::fabot::hand::ArrivalThresholdsApplied set_arrival_thresholds(
+    double joint_tolerance = 0.02,
+    double wait_timeout = 10.0,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::hand::ArrivalThresholdsApplied set_arrival_thresholds(
+    const ::fabot::hand::ArrivalThresholds& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+### Real-time Servo
+
+:::warning Servo safety
+A servo call sends a single target and does not create a persistent handle. To stop tracking, send a hold target explicitly. See [Concurrency & Safety](../usage/basics/concurrency-and-safety.md).
+:::
+
+#### servo_opening
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+The convenience overload returns `std::vector<double>`. The request overload takes and returns `Doubles`.
+
+```cpp
+[[nodiscard]] std::vector<double> servo_opening(
+    const std::vector<double>& values,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::types::Doubles servo_opening(
+    const ::fabot::types::Doubles& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### servo_joint
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+The convenience overload takes and returns `std::vector<double>`. The request overload takes and returns `JointPositions`.
+
+```cpp
+[[nodiscard]] std::vector<double> servo_joint(
+    const std::vector<double>& positions,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::types::JointPositions servo_joint(
+    const ::fabot::types::JointPositions& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+### Motion Operations
+
+All three motion Operations **take a request struct only** and return a handle immediately. They take that hand's `hand` resource (`queue`) and have no default `deadline_ms`.
+
+```cpp
+const std::string& id() const noexcept;
+<Op>Snapshot get() const;   // state / feedback(Progress) / result(Outcome) / error / is_terminal()
+<Op>Snapshot cancel() const;
+std::unique_ptr<OperationSubscription> on_event(std::function<void(<Op>Event)> cb) const;
+```
+
+:::note Timing fields shared by all three request structs
+`OpeningMove`, `JointMove`, and `JointPath` all carry the fields below. In the struct, `duration` is last.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `mode` | `fabot::types::TimingMode` | `DEFAULT` | `DEFAULT` uses the slot default; `DURATION` uses `duration`; `VELOCITY` solves a time-optimal lower bound |
+| `duration` | `double` | `0.0` | Total duration in seconds; required and `> 0` only for `DURATION` |
+| `velocity` | `double` | `0.0` | Required and `> 0` for `VELOCITY`. Opening uses opening-units per second; joints use rad/s |
+| `acceleration` | `double` | `0.0` | Optional under `VELOCITY` |
+| `jerk` | `double` | `0.0` | Optional under `VELOCITY` |
+| `wait_timeout` | `double` | `0.0` | Arrival wait for this call, in seconds; `0` uses the slot default (threshold default 10 seconds) |
+:::
+
+#### move_opening
+
+<ApiMetaBar kind="operation" resource="hand · queue" cancellable />
+
+Opening motion with per-joint linear interpolation. `target` is a value vector, not a pointer.
+
+```cpp
+[[nodiscard]] MoveOpeningOperation move_opening(
+    const ::fabot::hand::OpeningMove& request) const;
+```
+
+**Parameter**: [`OpeningMove`](#openingmove) · **Returns**: `MoveOpeningOperation`
+
+#### move_joint
+
+<ApiMetaBar kind="operation" resource="hand · queue" cancellable />
+
+Joint motion in radians. `target` is `std::vector<double>`, not `JointPositions`.
+
+```cpp
+[[nodiscard]] MoveJointOperation move_joint(
+    const ::fabot::hand::JointMove& request) const;
+```
+
+**Parameter**: [`JointMove`](#jointmove) · **Returns**: `MoveJointOperation`
+
+#### move_joint_path
+
+<ApiMetaBar kind="operation" resource="hand · queue" cancellable />
+
+Follow joint waypoints. Provide at least two. Every `unique_ptr` in `waypoints` must be non-null.
+
+```cpp
+[[nodiscard]] MoveJointPathOperation move_joint_path(
+    const ::fabot::hand::JointPath& request) const;
+```
+
+**Parameter**: [`JointPath`](#jointpath) · **Returns**: `MoveJointPathOperation`
+
+## Channels
+
+A channel handle provides `id()`, `descriptor()`, `on_frame(cb)`, `renew()`, and `close()`. The default is `qos = fabot::client::QosProfile::Latest`.
+
+| Method | Channel class | Frame and payload | Description |
+|--------|---------------|-------------------|-------------|
+| [`opening`](#opening) | `OpeningChannel` | `OpeningChannelFrame` (`Doubles`) | Opening stream |
+| [`joint`](#joint) | `JointChannel` | `JointChannelFrame` (`JointState`) | Joint stream |
+| [`tactile`](#tactile) | `TactileChannel` | `TactileChannelFrame` (`HandTactile`) | Tactile stream |
+
+#### opening
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] OpeningChannel opening(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+#### joint
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] JointChannel joint(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+#### tactile
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] TactileChannel tactile(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+```cpp
+auto ch = robot.left_hand().tactile();
+auto sub = ch.on_frame([](fabot::hand::TactileChannelEvent ev) {
+    if (const auto* frame = std::get_if<fabot::hand::TactileChannelFrame>(&ev)) {
+        if (frame->payload.thumb) {
+            std::cout << frame->sequence << ' '
+                      << frame->payload.thumb->total_force << '\n';
+        }
+    }
+});
+sub.reset();
+ch.close();
+```
+
+## Events
+
+`robot.left_hand().events()` and `robot.right_hand().events()` return `fabot::hand::HandEvents`. This module adds no capability-specific events.
+
+:::warning Callback thread
+Callbacks run on the SDK I/O thread. Keep them short and **do not call blocking proxy methods**. Check `Result<T>` before reading the payload.
+:::
+
+| Entry | Callback argument | Description |
+|-------|-------------------|-------------|
+| `events().fault_changed().subscribe(cb)` | `Result<fabot::hand::FaultChangedEvent>` | This hand's fault set changed |
+| `events().lifecycle_changed().subscribe(cb)` | `Result<fabot::client::LifecycleChangedEvent>` | Lifecycle or health changed |
+| `events().subscribe(cb)` | `Result<fabot::client::Event>` | Every event on this hand |
+
+## Types & Enums
+
+Structs live in namespace `fabot::hand`. Field names are snake_case.
+
+### FingerTactile
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `rows` | `std::uint32_t` | `0` | Array row count |
+| `cols` | `std::uint32_t` | `0` | Array column count |
+| `values` | `std::vector<double>` | `{}` | Tactile samples |
+| `total_force` | `double` | `0.0` | Total contact force on this finger |
+
+### HandTactile
+
+Finger pointers default to null. Test them before use.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `thumb` | `std::unique_ptr<FingerTactile>` | `nullptr` | Thumb |
+| `index` | `std::unique_ptr<FingerTactile>` | `nullptr` | Index finger |
+| `middle` | `std::unique_ptr<FingerTactile>` | `nullptr` | Middle finger |
+| `ring` | `std::unique_ptr<FingerTactile>` | `nullptr` | Ring finger |
+| `pinky` | `std::unique_ptr<FingerTactile>` | `nullptr` | Pinky |
+| `timestamp_us` | `std::uint64_t` | `0` | Sample time in microseconds |
+
+### ArrivalThresholds
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `joint_tolerance` | `double` | `0.02` | Joint arrival tolerance in radians; must be a finite positive number |
+| `wait_timeout` | `double` | `10.0` | Extra arrival wait in seconds |
+
+### ArrivalThresholdsApplied
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `outcome` | `std::unique_ptr<fabot::types::Outcome>` | Call result; may be null |
+| `applied` | `std::unique_ptr<ArrivalThresholds>` | Applied thresholds; may be null |
+
+### OpeningMove
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `target` | `std::vector<double>` | `{}` | Goal opening |
+| `tolerance` | `double` | `0.0` | Opening arrival tolerance |
+| `wait_timeout` / `mode` / `velocity` / `acceleration` / `jerk` / `duration` | `double` / `TimingMode` | `0.0` / `DEFAULT` | See [shared timing fields](#motion-operations) |
+
+### JointMove
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `target` | `std::vector<double>` | `{}` | Goal joint angles in radians, not `JointPositions` |
+| `tolerance` | `double` | `0.0` | Joint arrival tolerance in radians |
+| `wait_timeout` / `mode` / `velocity` / `acceleration` / `jerk` / `duration` | `double` / `TimingMode` | `0.0` / `DEFAULT` | See [shared timing fields](#motion-operations) |
+
+### JointPath
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `waypoints` | `std::vector<std::unique_ptr<fabot::types::JointPositions>>` | `{}` | Waypoints, at least two; element pointers must be non-null |
+| `tolerance` | `double` | `0.0` | Final arrival tolerance in radians |
+| `wait_timeout` / `mode` / `velocity` / `acceleration` / `jerk` / `duration` | `double` / `TimingMode` | `0.0` / `DEFAULT` | See [shared timing fields](#motion-operations) |
+
+<ApiDetails summary="Shared types used by this module">
+
+`JointState`, `JointPositions`, `Doubles`, `Empty`, `Float64`, `TimingMode`, `Progress`, and `Outcome` are defined in [Core Types & Enums](./types.md).
+
+</ApiDetails>
+
+## Status, Faults & Concurrency
+
+### Module Status
+
+This module has **no dedicated status bag**. Read opening, joints, and tactile with `get_*` or the Channels. Read health and faults with `health()` / `get_lifecycle()` / `get_faults()`.
+
+### Resource Locking
+
+| Resource | Policy | Acquiring members | Lock-free |
+|----------|--------|-------------------|-----------|
+| `hand` | `queue` | `move_opening`, `move_joint`, `move_joint_path` | Queries, limits, arrival thresholds, servo |
+
+Each hand has its own queue. Command timeouts are `std::chrono::milliseconds`. Operations have no default `deadline_ms`. Cancel with `op.cancel()`.
+
+### Common Errors & Faults
+
+- **Invalid arguments**: `duration <= 0` under `DURATION`, `velocity <= 0` under `VELOCITY`, or fewer than two waypoints.
+- **State machine**: the three motions accept `OCS2` or `MOVEJ`. The adapter enters `MOVEJ` through `HOLD`.
+- **Faults**: `robot.left_hand().get_faults()` returns `fabot::hand::Faults`. See [Error Codes](./error-codes.md).
+
+<ApiDetails summary="Shared Proxy members (common to every capability slot)">
+
+`HandProxy` includes the shared capability Proxy surface. See [C++ API Reference Overview · The shared proxy skeleton](./index.md#the-shared-proxy-skeleton):
+
+- **Health and lifecycle**: `health()`, `get_lifecycle()`, `get_slot_status()`, `get_faults()`, `self_check()`, `ping()`
+- **Handle and configuration**: `handle()`, `events()`, `get_config()`, `set_config()`
+
+</ApiDetails>
+
+## See Also
+
+- [C++ hand example](../examples/hand.md)
+- [C++ API Reference Overview](./index.md) · [Core Types & Enums](./types.md)
+- [Differences from Python](../usage/testing/migration.md)
+- [Python Hand reference](../../python/reference/hand.md)

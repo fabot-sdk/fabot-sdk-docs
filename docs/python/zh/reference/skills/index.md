@@ -87,16 +87,15 @@ robot.skills.<name>.ping(payload: bytes = b"", count: int = 1, timeout_ms: int =
 
 ```python
 robot.skills.<name>.get_config() -> CameraSyncConfig | VoiceAiuiConfig
-robot.skills.<name>.set_config(config, *, only_domains=None) -> CameraSyncConfig | VoiceAiuiConfig
+robot.skills.<name>.set_config(config) -> CameraSyncConfig | VoiceAiuiConfig
 robot.skills.<name>.edit_config()  # 上下文管理器
 ```
 
 | 名称 | 类型 | 默认 | 说明 |
 |------|------|------|------|
-| `config` | 配置 dataclass | （必填） | 目标配置 |
-| `only_domains` | `set[str] \| None` | `None` | 只提交这些配置域；`None` 表示全部 |
+| `config` | 配置 dataclass | （必填） | 目标配置；`set_config()` 提交对象里已有的配置域 |
 
-`set_config()` 以 CAS 提交，冲突抛 `ConfigurationConflict`，成功后返回重新读取的配置；`edit_config()` 在退出时只提交变化的域。规则与能力配置一致，见 [配置管理](../../examples/configuration.md)。
+`set_config()` 以 CAS 提交，冲突抛 `ConfigurationConflict`，成功后返回重新读取的配置。它没有 `only_domains` 参数；只提交变化的域用 `edit_config()`。规则与能力配置一致，见 [配置管理](../../examples/configuration.md)。
 
 ## 通道
 

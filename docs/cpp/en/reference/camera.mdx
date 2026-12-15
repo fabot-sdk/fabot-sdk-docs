@@ -1,0 +1,973 @@
+---
+title: Camera
+status: draft
+description: "C++ camera capability reference: dual overloads for session, capture, calibration, and imaging on CameraProxy, 12 channels, plus the status bag, faults, and the camera_device queue."
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# Camera
+
+<ApiHeader
+  id="camera"
+  slots={['robot.head_camera()', 'robot.chest_camera()', 'robot.waist_camera()', 'robot.left_wrist_camera()', 'robot.right_wrist_camera()']}
+  domain="perception"
+  version="1.1.0"
+  resource="camera_device (queue)"
+  importPath="#include <fabot/capabilities/camera/camera_proxy.hpp>"
+  summary="fabot::camera::CameraProxy covers color, depth, registered depth, infrared, confidence, point cloud, and IMU, plus calibration, imaging, and one-shot multi-stream capture. Five slots share the API and stay independent. Every command has a convenience overload and a request-struct overload."
+  traits={[
+    { label: '8 Commands · Dual Overloads', kind: 'command' },
+    { label: 'No Operations', kind: 'neutral' },
+    { label: '12 Channels', kind: 'channel' },
+    { label: 'Has get_slot_status()', kind: 'property' },
+  ]}
+/>
+
+## Core Concepts & Data Model
+
+`robot.head_camera()`, `chest_camera()`, `waist_camera()`, `left_wrist_camera()`, and `right_wrist_camera()` each own a session and a `camera_device` queue, so they can stream together. On one slot, `open`, `close`, and `set_imaging` run in submission order.
+
+After the capability is active the device is usually already streaming. Call `open` to change resolution, registration, multi-stream time pairing, or IMU. `close` stops every stream on that slot.
+
+```mermaid
+flowchart LR
+    Session["Session\nopen / close / get_state"] --> Streams["Streams\ncolor · depth · infrared · imu"]
+    Streams --> Grab["capture\nFrameSet"]
+    Streams --> Live["Channels\non_frame"]
+    Calib["Calibration and imaging"] --> Session
+```
+
+- **Session, streams, and capture are three layers.** `open` / `close` / `get_state` own the session. Streams are the live color, depth, infrared, and IMU outputs. `capture` returns one `FrameSet`. Image channels deliver frames through `on_frame`.
+- **Spatial registration and time pairing are different axes.** `registration_mode` decides whether depth aligned to color is produced. `enable_stream_sync` decides `FrameSet.sync_status`. `depth` is always the raw depth optical frame. Aligned depth appears only on `registered_depth` and `FrameSet.registered_depth`.
+- **Transport.** `FrameTransportHint::AUTO` prefers shared memory when this host can map it, and otherwise asks for inline bytes. If reading the shared-memory pixels fails and the hint is not already `INLINE_REQUIRED`, the client switches to inline and retries once. `SHM_ONLY` asks for shared memory only, and still takes that same inline retry after a failed read. `INLINE_REQUIRED` puts pixels in the response. An empty `client_boot_id` is filled with the local boot id before the call. `ImageFrame::data` is already the pixel bytes.
+- **Error model.** Synchronous transport or timeout failures throw. These commands do not return an `outcome` wrapper. A missing stream is an empty `std::unique_ptr` on `FrameSet`, or an empty `data` vector. Check before dereferencing.
+- **Units.** `stamp_ns` and the other `*_ns` fields are nanoseconds; `0` means latest. Exposure is microseconds. `temperature_c` is degrees Celsius. Depth is meters. `depth_scale` is meters per LSB. IMU linear acceleration is m/s² and angular velocity is rad/s.
+- **Timeouts** are `std::chrono::milliseconds`. `capture` has two clocks: `timeout_ms` inside the request (default 8000) and the call `timeout` (default 10000 ms).
+
+`SessionState` is what the session commands return. [`Status`](#status) comes from `get_slot_status()` plus `parse_status`, and it is a different object.
+
+## Quick Start
+
+```cpp
+#include <chrono>
+#include <iostream>
+#include <vector>
+#include <fabot/robot.hpp>
+
+using namespace std::chrono_literals;
+
+int main() {
+    auto conn = fabot::Robot::connect("127.0.0.1", 7557).get();
+    if (!conn) return 1;
+    auto robot = std::move(conn.value());
+    robot.wait_ready({"head_camera"});
+
+    auto& cam = robot.head_camera();
+    fabot::camera::SessionConfig cfg;
+    auto state = cam.open(cfg);
+    if (state.state != fabot::camera::DeviceState::STREAMING) {
+        std::cerr << state.status_message << '\n';
+        return 1;
+    }
+
+    std::vector<fabot::camera::StreamKind> streams{
+        fabot::camera::StreamKind::COLOR,
+        fabot::camera::StreamKind::DEPTH,
+    };
+    auto frames = cam.capture(streams);
+    if (!frames.color || frames.color->data.empty()) {
+        std::cerr << "empty color frame seq=" << frames.sequence << '\n';
+    } else {
+        std::cout << frames.sequence << ' '
+                  << frames.color->width << 'x' << frames.color->height
+                  << " bytes=" << frames.color->data.size() << '\n';
+    }
+
+    cam.close();
+    return 0;
+}
+```
+
+## API Quick Index
+
+### Session Control
+
+| Entry | Kind | Default timeout | Resource | Summary |
+|------|------|----------|--------|------|
+| [`get_info`](#get_info) | <ApiBadge kind="command" /> | `1000 ms` | — | Identity, supported streams, and profiles |
+| [`get_state`](#get_state) | <ApiBadge kind="command" /> | `1000 ms` | — | Current session snapshot |
+| [`open`](#open) | <ApiBadge kind="command" /> | `5000 ms` | `camera_device` | Open or reopen with profiles |
+| [`close`](#close) | <ApiBadge kind="command" /> | `3000 ms` | `camera_device` | Close the session and stop every stream |
+
+### Imaging and Calibration
+
+| Entry | Kind | Default timeout | Resource | Summary |
+|------|------|----------|--------|------|
+| [`get_calibration`](#get_calibration) | <ApiBadge kind="command" /> | `1000 ms` | — | Intrinsics, extrinsics, and depth range |
+| [`get_imaging`](#get_imaging) | <ApiBadge kind="command" /> | `1000 ms` | — | Read exposure, white balance, and the emitter |
+| [`set_imaging`](#set_imaging) | <ApiBadge kind="command" /> | `2000 ms` | `camera_device` | Write imaging settings and return the applied state |
+
+### Frame Capture
+
+| Entry | Kind | Default timeout | Resource | Summary |
+|------|------|----------|--------|------|
+| [`capture`](#capture) | <ApiBadge kind="command" /> | `10000 ms` | — | One `FrameSet`. Request wait defaults to 8000 ms; call timeout defaults to 10000 ms |
+
+### Channels and Events
+
+| Entry | Kind | Summary |
+|------|------|------|
+| [`frameset`](#frameset) | <ApiBadge kind="channel" /> | Multi-stream snapshot; payload is `FrameSet` |
+| [`color`](#color) / [`depth`](#depth) / [`registered_depth`](#registered_depth) | <ApiBadge kind="channel" /> | Color, raw depth, aligned depth |
+| [`infrared`](#infrared) / [`infrared_left`](#infrared_left) / [`infrared_right`](#infrared_right) / [`confidence`](#confidence) | <ApiBadge kind="channel" /> | Infrared and confidence |
+| [`points`](#points) / [`imu`](#imu) | <ApiBadge kind="channel" /> | Point cloud and IMU |
+| [`rtsp`](#rtsp) / [`webrtc`](#webrtc) | <ApiBadge kind="channel" /> | Preview endpoints; `info()` returns `MediaEndpoint` |
+| [`camera_session_changed`](#events) / [`camera_calibration_changed`](#events) / [`camera_device_connection_changed`](#events) | <ApiBadge kind="event" /> | Session, calibration, and connect or disconnect |
+
+## Methods
+
+> Namespace `fabot::camera`, proxy `CameraProxy`. Every command has a convenience overload and a request-struct overload. Check nested `std::unique_ptr` values before dereferencing. The calibration entry is `get_calibration`.
+
+### Session Control
+
+#### get_info
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="Dual overloads" />
+
+Read vendor, model, serial number, connection, and the streams the device says it supports.
+
+```cpp
+[[nodiscard]] ::fabot::camera::DeviceInfo get_info(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::camera::DeviceInfo get_info(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+**Returns**: [`DeviceInfo`](#deviceinfo)
+
+#### get_state
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="Dual overloads" />
+
+Read the session: state, sync role, registration, calibration generation, active streams, and temperature.
+
+```cpp
+[[nodiscard]] ::fabot::camera::SessionState get_state(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::camera::SessionState get_state(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+**Returns**: [`SessionState`](#sessionstate)
+
+#### open
+
+<ApiMetaBar kind="command" timeout="5000 ms" resource="camera_device · queue" overloads="Dual overloads" />
+
+Open or reopen the session. The convenience overload's `profiles` argument has no default; the vector you pass is stored on the request, and an empty vector is an empty list. An empty brace call is ambiguous between the two overloads. Pass a named `SessionConfig`, or a `std::vector<std::unique_ptr<StreamProfile>>` with the type written out.
+
+```cpp
+[[nodiscard]] ::fabot::camera::SessionState open(
+    std::vector<std::unique_ptr<::fabot::camera::StreamProfile>> profiles,
+    bool enable_stream_sync = true,
+    ::fabot::camera::RegistrationMode registration_mode =
+        ::fabot::camera::RegistrationMode::NONE,
+    bool enable_imu = false,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+
+[[nodiscard]] ::fabot::camera::SessionState open(
+    const ::fabot::camera::SessionConfig& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+| Parameter | Type | Required / default | Summary |
+|------|------|-------------|------|
+| `profiles` | `std::vector<std::unique_ptr<StreamProfile>>` | <ApiBadge kind="required" /> | Stream configs; an empty vector is sent as an empty list |
+| `enable_stream_sync` | `bool` | `true` | Pair streams in time |
+| `registration_mode` | `RegistrationMode` | `NONE` | Pixel registration |
+| `enable_imu` | `bool` | `false` | Enable the IMU |
+| `request` | `const SessionConfig&` | <ApiBadge kind="required" /> | Request overload; fields are [`SessionConfig`](#sessionconfig) |
+| `timeout` | `std::chrono::milliseconds` | `5000 ms` | Call timeout |
+
+**Returns**: [`SessionState`](#sessionstate)
+
+#### close
+
+<ApiMetaBar kind="command" timeout="3000 ms" resource="camera_device · queue" overloads="Dual overloads" />
+
+Close the session and stop every stream on this slot.
+
+```cpp
+[[nodiscard]] ::fabot::camera::SessionState close(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::camera::SessionState close(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+**Returns**: [`SessionState`](#sessionstate)
+
+### Imaging and Calibration
+
+:::note Imaging sentinels
+The convenience overload requires `color`, `depth`, and `ae_strategy`. `KEEP` and `-1` on the control structs are the generated defaults and mean that field is left unspecified. `ImagingState::ae_strategy` defaults to `STANDARD`. `ImagingPatch::ae_strategy` defaults to `KEEP`.
+:::
+
+#### get_calibration
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="Dual overloads" />
+
+Read intrinsics, extrinsics from depth / stereo infrared / IMU into color, the stereo baseline, the depth scale, and the valid depth range. Read again when `generation` changes.
+
+```cpp
+[[nodiscard]] ::fabot::camera::CameraCalibration get_calibration(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::camera::CameraCalibration get_calibration(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+**Returns**: [`CameraCalibration`](#cameracalibration). Intrinsic and extrinsic pointers may be empty.
+
+#### get_imaging
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="Dual overloads" />
+
+Read the current color and depth imaging controls and the auto-exposure strategy.
+
+```cpp
+[[nodiscard]] ::fabot::camera::ImagingState get_imaging(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::camera::ImagingState get_imaging(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+**Returns**: [`ImagingState`](#imagingstate)
+
+#### set_imaging
+
+<ApiMetaBar kind="command" timeout="2000 ms" resource="camera_device · queue" overloads="Dual overloads" />
+
+Write imaging settings and return the applied state.
+
+```cpp
+[[nodiscard]] ::fabot::camera::ImagingState set_imaging(
+    const ::fabot::camera::ColorImagingControl& color,
+    const ::fabot::camera::DepthImagingControl& depth,
+    ::fabot::camera::AutoExposureStrategy ae_strategy,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{2000}) const;
+
+[[nodiscard]] ::fabot::camera::ImagingState set_imaging(
+    const ::fabot::camera::ImagingPatch& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{2000}) const;
+```
+
+| Parameter | Type | Required / default | Summary |
+|------|------|-------------|------|
+| `color` | `const ColorImagingControl&` | <ApiBadge kind="required" /> | Color exposure, white balance, power-line frequency |
+| `depth` | `const DepthImagingControl&` | <ApiBadge kind="required" /> | Depth exposure, emitter, LDP |
+| `ae_strategy` | `AutoExposureStrategy` | <ApiBadge kind="required" /> | Auto-exposure strategy |
+| `request` | `const ImagingPatch&` | <ApiBadge kind="required" /> | Request overload |
+| `timeout` | `std::chrono::milliseconds` | `2000 ms` | Call timeout |
+
+**Returns**: [`ImagingState`](#imagingstate)
+
+```cpp
+fabot::camera::ColorImagingControl color;
+color.exposure = std::make_unique<fabot::camera::SensorExposureControl>();
+color.exposure->exposure_us = 8000;
+fabot::camera::DepthImagingControl depth;
+auto applied = cam.set_imaging(
+    color, depth, fabot::camera::AutoExposureStrategy::MOTION_PRIORITY);
+```
+
+### Frame Capture
+
+#### capture
+
+<ApiMetaBar kind="command" timeout="10000 ms" overloads="Dual overloads" />
+
+Grab one multi-stream set. This call does not take `camera_device`. `streams` has no default; the list you pass is stored on the request. An empty brace argument is ambiguous between the two overloads. Use a named `std::vector<StreamKind>` or a named `CaptureOptions`.
+
+```cpp
+[[nodiscard]] ::fabot::camera::FrameSet capture(
+    const std::vector<::fabot::camera::StreamKind>& streams,
+    bool wait_for_fresh = true,
+    std::uint32_t max_age_ms = 500,
+    std::uint32_t timeout_ms = 8000,
+    ::fabot::camera::FrameTransportHint transport_hint =
+        ::fabot::camera::FrameTransportHint::AUTO,
+    const std::string& client_boot_id = "",
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
+
+[[nodiscard]] ::fabot::camera::FrameSet capture(
+    const ::fabot::camera::CaptureOptions& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
+```
+
+| Parameter | Type | Required / default | Summary |
+|------|------|-------------|------|
+| `streams` | `const std::vector<StreamKind>&` | <ApiBadge kind="required" /> | Streams to grab |
+| `wait_for_fresh` | `bool` | `true` | Wait for a new frame |
+| `max_age_ms` | `std::uint32_t` | `500` | Oldest acceptable cached frame, milliseconds |
+| `timeout_ms` | `std::uint32_t` | `8000` | Capture wait stored on the request, milliseconds |
+| `transport_hint` | `FrameTransportHint` | `AUTO` | Shared memory or inline |
+| `client_boot_id` | `const std::string&` | `""` | Empty is filled with the local boot id before send |
+| `request` | `const CaptureOptions&` | <ApiBadge kind="required" /> | Request overload |
+| `timeout` | `std::chrono::milliseconds` | `10000 ms` | Call timeout, separate from `timeout_ms` |
+
+**Returns**: [`FrameSet`](#type-frameset). A missing stream is an empty `unique_ptr`.
+
+## Channels
+
+Opening a channel takes a lease. Image, point-cloud, IMU, and `frameset` channels expose `id()`, `descriptor()`, `on_frame(cb)`, `renew()`, and `close()`. The callback argument is `std::variant<Frame, OperationError>`. `rtsp` / `webrtc` have no `on_frame`; read the endpoint with `info()`. The default is `qos = fabot::client::QosProfile::Latest`.
+
+The frame envelope is defined once: `channel_id` (`std::string`), `sequence` (`std::uint64_t`), `timestamp_us` (`std::uint64_t`), and `payload` (the type in the table, stored by value).
+
+| Method | Channel class | Payload | Summary |
+|------|--------|---------|------|
+| [`frameset`](#frameset) | `FramesetChannel` | [`FrameSet`](#type-frameset) | One multi-stream snapshot |
+| [`color`](#color) | `ColorChannel` | [`ImageFrame`](#imageframe) | Color |
+| [`depth`](#depth) | `DepthChannel` | [`ImageFrame`](#imageframe) | Raw depth optical frame |
+| [`registered_depth`](#registered_depth) | `RegisteredDepthChannel` | [`ImageFrame`](#imageframe) | Depth aligned to color |
+| [`infrared`](#infrared) | `InfraredChannel` | [`ImageFrame`](#imageframe) | Infrared |
+| [`infrared_left`](#infrared_left) | `InfraredLeftChannel` | [`ImageFrame`](#imageframe) | Left infrared |
+| [`infrared_right`](#infrared_right) | `InfraredRightChannel` | [`ImageFrame`](#imageframe) | Right infrared |
+| [`confidence`](#confidence) | `ConfidenceChannel` | [`ImageFrame`](#imageframe) | Confidence |
+| [`points`](#points) | `PointsChannel` | [`PointCloud`](#pointcloud) | Point cloud |
+| [`imu`](#imu) | `ImuChannel` | [`ImuSample`](#imusample) | IMU |
+| [`rtsp`](#rtsp) | `RtspChannel` | [`MediaEndpoint`](#mediaendpoint) | `info()`, no frame callback |
+| [`webrtc`](#webrtc) | `WebrtcChannel` | [`MediaEndpoint`](#mediaendpoint) | `info()`, no frame callback |
+
+#### frameset
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] FramesetChannel frameset(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+`FramesetChannelFrame::payload` is [`FrameSet`](#type-frameset). This channel decodes that `FrameSet` directly and does not later copy pixels out of shared memory into `data`.
+
+#### color
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] ColorChannel color(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+```cpp
+auto ch = robot.head_camera().color();
+auto sub = ch.on_frame([](fabot::camera::ColorChannelEvent ev) {
+    if (const auto* frame = std::get_if<fabot::camera::ColorChannelFrame>(&ev)) {
+        std::cout << frame->sequence << ' ' << frame->payload.width << '\n';
+    }
+});
+sub.reset();
+ch.close();
+```
+
+The other image channels use the same shape with their own `*ChannelEvent` / `*ChannelFrame` types. The payload stays [`ImageFrame`](#imageframe). `points` carries [`PointCloud`](#pointcloud), `imu` carries [`ImuSample`](#imusample), and `frameset` carries [`FrameSet`](#type-frameset).
+
+#### depth
+
+<ApiMetaBar kind="channel" />
+
+Raw depth, in a different frame from color.
+
+```cpp
+[[nodiscard]] DepthChannel depth(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+#### registered_depth
+
+<ApiMetaBar kind="channel" />
+
+Depth aligned to color. This stream can be empty when registration is off.
+
+```cpp
+[[nodiscard]] RegisteredDepthChannel registered_depth(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+#### infrared
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] InfraredChannel infrared(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+#### infrared_left
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] InfraredLeftChannel infrared_left(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+#### infrared_right
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] InfraredRightChannel infrared_right(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+#### confidence
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] ConfidenceChannel confidence(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+#### points
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] PointsChannel points(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+The payload is [`PointCloud`](#pointcloud).
+
+#### imu
+
+<ApiMetaBar kind="channel" />
+
+Samples appear only after the session was opened with `enable_imu == true`.
+
+```cpp
+[[nodiscard]] ImuChannel imu(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+The payload is [`ImuSample`](#imusample).
+
+#### rtsp
+
+<ApiMetaBar kind="channel" />
+
+RTSP preview endpoint. There is no `on_frame`.
+
+```cpp
+[[nodiscard]] RtspChannel rtsp(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+```cpp
+auto endpoint = robot.head_camera().rtsp().info();
+std::cout << endpoint.uri << ' ' << endpoint.width << '\n';
+```
+
+**`info()`**: [`MediaEndpoint`](#mediaendpoint)
+
+#### webrtc
+
+<ApiMetaBar kind="channel" />
+
+WebRTC preview endpoint. Read it the same way as [`rtsp`](#rtsp).
+
+```cpp
+[[nodiscard]] WebrtcChannel webrtc(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+## Events
+
+`robot.head_camera().events()` returns `fabot::camera::CameraEvents`. `subscribe` returns `fabot::client::SubscriptionToken`. The callback argument is `fabot::client::Result<T>`. Check success before reading the payload.
+
+:::warning Callback thread
+Event callbacks run on the SDK I/O thread. Keep them short, and do not call any blocking proxy method.
+:::
+
+| Entry | Callback argument | Payload | Summary |
+|------|----------|------|------|
+| `events().camera_session_changed().subscribe(cb)` | `Result<CameraSessionChangedEvent>` | `camera_session`: [`SessionState`](#sessionstate) | Session state changed |
+| `events().camera_calibration_changed().subscribe(cb)` | `Result<CameraCalibrationChangedEvent>` | `camera_calibration`: [`CameraCalibration`](#cameracalibration) | Calibration updated |
+| `events().camera_device_connection_changed().subscribe(cb)` | `Result<CameraDeviceConnectionChangedEvent>` | `camera_device_connection`: [`DeviceConnectionEvent`](#deviceconnectionevent) | Device connected or disconnected |
+| `events().fault_changed().subscribe(cb)` | `Result<FaultChangedEvent>` | `faults`: `Faults` | Fault set changed |
+| `events().lifecycle_changed().subscribe(cb)` | `Result<LifecycleChangedEvent>` | lifecycle snapshot | Lifecycle or health changed |
+| `events().subscribe(cb)` | `Result<fabot::client::Event>` | raw event | Every event on this slot |
+
+## Types & Enums
+
+Types live in `fabot::camera` and come in through the generated header included by `camera_proxy.hpp`. Values below are the empty-object defaults. `std::string` defaults to empty. Pointers default to empty.
+
+### Session and Device
+
+#### SessionState
+
+| Field | Type | Default | Summary |
+|------|------|------|------|
+| `slot` | `std::string` | `""` | Slot id |
+| `state` | [`DeviceState`](#devicestate) | `UNKNOWN` | Session state |
+| `sync_mode` | [`HardwareSyncMode`](#hardwaresyncmode) | `STANDALONE` | Hardware sync role |
+| `registration_mode` | [`RegistrationMode`](#registrationmode) | `NONE` | Pixel registration |
+| `enable_stream_sync` | `bool` | `true` | Time pairing |
+| `calibration_generation` | `std::uint64_t` | `0` | Calibration generation |
+| `active_streams` | `std::vector<std::unique_ptr<ActiveStreamStatus>>` | empty | Streams that are open |
+| `awaiting_external_trigger` | `bool` | `false` | Waiting for an external trigger |
+| `temperature_c` | `float` | `0` | Degrees Celsius |
+| `status_message` | `std::string` | `""` | Status text |
+
+#### ActiveStreamStatus
+
+| Field | Type | Default | Summary |
+|------|------|------|------|
+| `profile` | `std::unique_ptr<StreamProfile>` | empty | Config of this stream |
+| `measured_fps` | `float` | `0` | Measured frame rate |
+| `delivered_frames` | `std::uint64_t` | `0` | Frames delivered |
+| `dropped_frames` | `std::uint64_t` | `0` | Frames dropped |
+| `last_stamp_ns` | `std::uint64_t` | `0` | Latest frame timestamp, nanoseconds |
+
+#### DeviceInfo
+
+| Field | Type | Default | Summary |
+|------|------|------|------|
+| `slot` | `std::string` | `""` | Slot id |
+| `vendor` | `std::string` | `""` | Vendor |
+| `model` | `std::string` | `""` | Model |
+| `serial_number` | `std::string` | `""` | Serial number |
+| `firmware_version` | `std::string` | `""` | Firmware version |
+| `connection_type` | [`ConnectionType`](#connectiontype) | `UNKNOWN` | Physical link |
+| `supported_streams` | `std::vector<StreamKind>` | empty | Supported streams |
+| `supported_profiles` | `std::vector<std::unique_ptr<StreamProfile>>` | empty | Supported profiles |
+| `supports_hardware_registration` | `bool` | `false` | Hardware registration |
+| `supports_software_registration` | `bool` | `false` | Software registration |
+| `supports_hardware_sync` | `bool` | `false` | Hardware sync |
+| `supports_software_trigger` | `bool` | `false` | Software trigger |
+| `has_imu` | `bool` | `false` | IMU present |
+| `has_emitter` | `bool` | `false` | IR emitter present |
+
+#### StreamProfile
+
+| Field | Type | Default | Summary |
+|------|------|------|------|
+| `stream` | [`StreamKind`](#streamkind) | `UNKNOWN` | Stream |
+| `width` | `std::uint32_t` | `0` | Width, pixels |
+| `height` | `std::uint32_t` | `0` | Height, pixels |
+| `fps` | `std::uint32_t` | `0` | Frame rate |
+| `format` | [`PixelFormat`](#pixelformat) | `UNKNOWN` | Pixel format |
+
+#### DeviceConnectionEvent
+
+| Field | Type | Default | Summary |
+|------|------|------|------|
+| `slot` | `std::string` | `""` | Slot id |
+| `connected` | `bool` | `false` | Connected now |
+| `serial_number` | `std::string` | `""` | Serial number |
+| `state` | [`DeviceState`](#devicestate) | `UNKNOWN` | Device state at the change |
+| `timestamp_ns` | `std::uint64_t` | `0` | Timestamp, nanoseconds |
+
+#### SessionConfig
+
+Request body for `open`.
+
+| Field | Type | Default | Summary |
+|------|------|------|------|
+| `profiles` | `std::vector<std::unique_ptr<StreamProfile>>` | empty | Stream configs; an empty list is sent as empty |
+| `enable_stream_sync` | `bool` | `true` | Time pairing |
+| `registration_mode` | [`RegistrationMode`](#registrationmode) | `NONE` | Pixel registration |
+| `enable_imu` | `bool` | `false` | Enable the IMU |
+
+### Calibration Data
+
+#### CameraCalibration
+
+| Field | Type | Default | Summary |
+|------|------|------|------|
+| `slot` | `std::string` | `""` | Slot id |
+| `generation` | `std::uint64_t` | `0` | Calibration generation |
+| `depth_scale` | `float` | `0.001` | Meters per LSB |
+| `min_depth_m` | `float` | `0.02` | Minimum valid depth, meters |
+| `max_depth_m` | `float` | `10` | Maximum valid depth, meters |
+| `color` | `std::unique_ptr<OpticalIntrinsics>` | empty | Color intrinsics |
+| `depth` | `std::unique_ptr<OpticalIntrinsics>` | empty | Raw depth intrinsics |
+| `registered_depth` | `std::unique_ptr<OpticalIntrinsics>` | empty | Aligned depth intrinsics |
+| `infrared` | `std::unique_ptr<OpticalIntrinsics>` | empty | Infrared intrinsics |
+| `infrared_left` | `std::unique_ptr<OpticalIntrinsics>` | empty | Left infrared intrinsics |
+| `infrared_right` | `std::unique_ptr<OpticalIntrinsics>` | empty | Right infrared intrinsics |
+| `depth_to_color` | `std::unique_ptr<fabot::types::Transform3d>` | empty | Depth optical frame to color |
+| `infrared_left_to_right` | `std::unique_ptr<fabot::types::Transform3d>` | empty | Left infrared to right infrared |
+| `imu_to_color` | `std::unique_ptr<fabot::types::Transform3d>` | empty | IMU to color optical frame |
+| `stereo_baseline` | `std::unique_ptr<StereoBaseline>` | empty | Stereo baseline |
+
+#### OpticalIntrinsics
+
+| Field | Type | Default | Summary |
+|------|------|------|------|
+| `stream` | [`StreamKind`](#streamkind) | `UNKNOWN` | Stream these intrinsics belong to |
+| `registered_to` | [`StreamKind`](#streamkind) | `UNKNOWN` | Registration target |
+| `frame_id` | `std::string` | `""` | Optical frame name |
+| `width` | `std::uint32_t` | `0` | Width, pixels |
+| `height` | `std::uint32_t` | `0` | Height, pixels |
+| `fx` / `fy` / `cx` / `cy` | `float` | `0` | Focal length and principal point, pixels |
+| `distortion_model` | [`DistortionModel`](#distortionmodel) | `UNKNOWN` | Distortion model |
+| `distortion` | `std::vector<float>` | empty | Distortion coefficients |
+| `rectification_matrix` | `std::vector<float>` | empty | Rectification matrix, row-major |
+| `projection_matrix` | `std::vector<float>` | empty | Projection matrix, row-major |
+| `binning_x` | `std::uint32_t` | `1` | Horizontal binning |
+| `binning_y` | `std::uint32_t` | `1` | Vertical binning |
+| `roi` | `std::unique_ptr<RegionOfInterest>` | empty | Region of interest |
+
+#### RegionOfInterest
+
+`x_offset`, `y_offset`, `width`, and `height` are `std::uint32_t`, default `0`. `do_rectify` defaults to `false`.
+
+#### StereoBaseline
+
+`baseline_m` and `reference_plane_distance_m` are `float`, default `0`, in meters.
+
+### Imaging Controls
+
+#### ImagingState
+
+| Field | Type | Default | Summary |
+|------|------|------|------|
+| `slot` | `std::string` | `""` | Slot id |
+| `color` | `std::unique_ptr<ColorImagingControl>` | empty | Color imaging |
+| `depth` | `std::unique_ptr<DepthImagingControl>` | empty | Depth imaging |
+| `ae_strategy` | [`AutoExposureStrategy`](#autoexposurestrategy) | `STANDARD` | Auto-exposure strategy |
+
+#### ImagingPatch
+
+Request body for `set_imaging`.
+
+| Field | Type | Default | Summary |
+|------|------|------|------|
+| `color` | `std::unique_ptr<ColorImagingControl>` | empty | Color imaging |
+| `depth` | `std::unique_ptr<DepthImagingControl>` | empty | Depth imaging |
+| `ae_strategy` | [`AutoExposureStrategy`](#autoexposurestrategy) | `KEEP` | Default leaves the strategy unspecified |
+
+#### ColorImagingControl
+
+| Field | Type | Default | Summary |
+|------|------|------|------|
+| `exposure` | `std::unique_ptr<SensorExposureControl>` | empty | Exposure and gain |
+| `white_balance_mode` | [`WhiteBalanceMode`](#whitebalancemode) | `KEEP` | White balance mode |
+| `white_balance_k` | `std::int32_t` | `-1` | Color temperature, kelvin; `-1` means unspecified |
+| `power_line_frequency` | [`PowerLineFrequency`](#powerlinefrequency) | `KEEP` | Anti-flicker |
+
+#### DepthImagingControl
+
+| Field | Type | Default | Summary |
+|------|------|------|------|
+| `exposure` | `std::unique_ptr<SensorExposureControl>` | empty | Exposure and gain |
+| `emitter` | [`TriState`](#tristate) | `KEEP` | IR emitter |
+| `emitter_power` | `std::int32_t` | `-1` | Emitter power; `-1` means unspecified |
+| `ldp` | [`TriState`](#tristate) | `KEEP` | Laser close-range protection |
+
+#### SensorExposureControl
+
+| Field | Type | Default | Summary |
+|------|------|------|------|
+| `mode` | [`ExposureMode`](#exposuremode) | `KEEP` | Auto or manual |
+| `exposure_us` | `std::int32_t` | `-1` | Exposure, microseconds; `-1` means unspecified |
+| `gain` | `std::int32_t` | `-1` | Gain; `-1` means unspecified |
+| `ae_max_exposure_us` | `std::int32_t` | `-1` | Auto-exposure cap, microseconds |
+| `target_brightness` | `std::int32_t` | `-1` | Target brightness |
+| `roi` | `std::unique_ptr<ExposureRoi>` | empty | Metering window |
+
+#### ExposureRoi
+
+`left`, `top`, `right`, and `bottom` are `std::int32_t`, default `-1`.
+
+### Frames and Options
+
+<a id="type-frameset"></a>
+
+#### FrameSet
+
+| Field | Type | Default | Summary |
+|------|------|------|------|
+| `slot` | `std::string` | `""` | Slot id |
+| `sequence` | `std::uint64_t` | `0` | Sequence |
+| `stamp_ns` | `std::uint64_t` | `0` | Nanoseconds; `0` means latest |
+| `clock_domain` | `std::string` | `""` | Clock domain |
+| `sync_status` | [`SyncStatus`](#syncstatus) | `UNKNOWN` | Multi-stream time pairing |
+| `calibration_generation` | `std::uint64_t` | `0` | Calibration generation |
+| `color` | `std::unique_ptr<ImageFrame>` | empty | Color |
+| `depth` | `std::unique_ptr<ImageFrame>` | empty | Raw depth |
+| `registered_depth` | `std::unique_ptr<ImageFrame>` | empty | Aligned depth |
+| `infrared` | `std::unique_ptr<ImageFrame>` | empty | Infrared |
+| `infrared_left` | `std::unique_ptr<ImageFrame>` | empty | Left infrared |
+| `infrared_right` | `std::unique_ptr<ImageFrame>` | empty | Right infrared |
+| `confidence` | `std::unique_ptr<ImageFrame>` | empty | Confidence |
+
+#### ImageFrame
+
+`data` is `std::vector<std::uint8_t>`, row-major. `capture`, and the `color`, `depth`, `registered_depth`, infrared, and `confidence` channels, copy shared-memory or inline bytes into `data`. The `frameset` channel decodes a `FrameSet` directly and does not run that step.
+
+| Field | Type | Default | Summary |
+|------|------|------|------|
+| `slot` | `std::string` | `""` | Slot id |
+| `stream` | [`StreamKind`](#streamkind) | `UNKNOWN` | Stream |
+| `registered_to` | [`StreamKind`](#streamkind) | `UNKNOWN` | Registration target |
+| `sequence` | `std::uint64_t` | `0` | Sequence |
+| `frame_id` | `std::string` | `""` | Optical frame |
+| `stamp_ns` | `std::uint64_t` | `0` | Nanoseconds; `0` means latest |
+| `clock_domain` | `std::string` | `""` | Clock domain |
+| `clock_quality` | [`ClockQuality`](#clockquality) | `UNKNOWN` | Timestamp quality |
+| `sensor_stamp_ns` | `std::uint64_t` | `0` | Sensor time, nanoseconds |
+| `host_receive_stamp_ns` | `std::uint64_t` | `0` | Host receive time, nanoseconds |
+| `exposure_duration_us` | `std::uint32_t` | `0` | Exposure, microseconds |
+| `trigger_id` | `std::uint64_t` | `0` | Trigger sequence |
+| `calibration_generation` | `std::uint64_t` | `0` | Calibration generation |
+| `width` / `height` | `std::uint32_t` | `0` | Width and height, pixels |
+| `format` | [`PixelFormat`](#pixelformat) | `UNKNOWN` | Pixel format |
+| `step` | `std::uint32_t` | `0` | Bytes per row |
+| `is_bigendian` | `bool` | `false` | Big-endian pixels |
+| `depth_scale` | `float` | `0` | Meters per LSB |
+| `data` | `std::vector<std::uint8_t>` | empty | Pixel bytes |
+
+#### CaptureOptions
+
+| Field | Type | Default | Summary |
+|------|------|------|------|
+| `streams` | `std::vector<StreamKind>` | empty | Streams to grab |
+| `wait_for_fresh` | `bool` | `true` | Wait for a new frame |
+| `max_age_ms` | `std::uint32_t` | `500` | Max cached-frame age, milliseconds |
+| `timeout_ms` | `std::uint32_t` | `8000` | Capture wait, milliseconds; not the call timeout |
+| `transport_hint` | [`FrameTransportHint`](#frametransporthint) | `AUTO` | Transport |
+| `client_boot_id` | `std::string` | `""` | Client boot id |
+
+#### PointCloud
+
+`positions` is `std::vector<float>`. `colors` is `std::vector<std::uint8_t>`. The type does not define a coordinate stride or color-channel order beyond `decimation`.
+
+| Field | Type | Default | Summary |
+|------|------|------|------|
+| `slot` | `std::string` | `""` | Slot id |
+| `sequence` | `std::uint64_t` | `0` | Sequence |
+| `source_sequence` | `std::uint64_t` | `0` | Source frame sequence |
+| `frame_id` | `std::string` | `""` | Frame |
+| `stamp_ns` | `std::uint64_t` | `0` | Nanoseconds |
+| `clock_domain` | `std::string` | `""` | Clock domain |
+| `clock_quality` | [`ClockQuality`](#clockquality) | `UNKNOWN` | Timestamp quality |
+| `calibration_generation` | `std::uint64_t` | `0` | Calibration generation |
+| `decimation` | `std::uint32_t` | `1` | Decimation step |
+| `positions` | `std::vector<float>` | empty | Coordinates |
+| `colors` | `std::vector<std::uint8_t>` | empty | Color bytes |
+
+#### ImuSample
+
+| Field | Type | Default | Summary |
+|------|------|------|------|
+| `slot` | `std::string` | `""` | Slot id |
+| `sequence` | `std::uint64_t` | `0` | Sequence |
+| `frame_id` | `std::string` | `""` | Frame |
+| `stamp_ns` | `std::uint64_t` | `0` | Nanoseconds |
+| `clock_domain` | `std::string` | `""` | Clock domain |
+| `clock_quality` | [`ClockQuality`](#clockquality) | `UNKNOWN` | Timestamp quality |
+| `sensor_stamp_ns` | `std::uint64_t` | `0` | Sensor time, nanoseconds |
+| `linear_acceleration` | `std::unique_ptr<fabot::types::Vector3d>` | empty | Linear acceleration, m/s² |
+| `angular_velocity` | `std::unique_ptr<fabot::types::Vector3d>` | empty | Angular velocity, rad/s |
+| `temperature_c` | `float` | `0` | Degrees Celsius |
+
+#### MediaEndpoint
+
+| Field | Type | Default | Summary |
+|------|------|------|------|
+| `slot` | `std::string` | `""` | Slot id |
+| `uri` | `std::string` | `""` | Preview URI |
+| `protocol` | [`MediaProtocol`](#mediaprotocol) | `UNKNOWN` | Protocol |
+| `codec` | [`VideoCodec`](#videocodec) | `H264` | Codec |
+| `width` / `height` / `fps` | `std::uint32_t` | `0` | Width, height, frame rate |
+| `bitrate_bps` | `std::uint32_t` | `0` | Bitrate, bits per second |
+| `lease_id` | `std::string` | `""` | Lease id |
+| `pipeline_generation` | `std::uint64_t` | `0` | Pipeline generation; renegotiate when it changes |
+
+### Camera Enumerations
+
+#### StreamKind
+
+| Member | Value | Summary |
+|------|----|------|
+| `UNKNOWN` | `0` | Unspecified |
+| `COLOR` | `1` | Color |
+| `DEPTH` | `2` | Raw depth |
+| `REGISTERED_DEPTH` | `3` | Depth aligned to color |
+| `INFRARED` | `4` | Infrared |
+| `INFRARED_LEFT` | `5` | Left infrared |
+| `INFRARED_RIGHT` | `6` | Right infrared |
+| `CONFIDENCE` | `7` | Confidence |
+| `THERMAL` | `8` | Thermal. The enum has this value; this capability has no thermal channel method |
+
+#### DeviceState
+
+`UNKNOWN` = `0`, `DISCONNECTED` = `1`, `IDLE` = `2`, `STREAMING` = `3`, `FAULT` = `4`.
+
+#### HardwareSyncMode
+
+`UNKNOWN` = `0`, `STANDALONE` = `1` (struct default), `PRIMARY` = `2`, `SECONDARY` = `3`, `HARDWARE_TRIGGER` = `4`, `SOFTWARE_TRIGGER` = `5`. There is no separate trigger command. `SessionState::awaiting_external_trigger` reports whether the device is waiting.
+
+#### RegistrationMode
+
+`NONE` = `0`, `HARDWARE` = `1`, `SOFTWARE` = `2`.
+
+#### SyncStatus
+
+`UNKNOWN` = `0`, `UNSYNCHRONIZED` = `1`, `APPROXIMATE` = `2`, `SYNCHRONIZED` = `3`, `HARDWARE_LOCKED` = `4`.
+
+#### FrameTransportHint
+
+`AUTO` = `0`: prefer shared memory when it can be mapped, otherwise inline, then one inline retry after a failed shared-memory read. `SHM_ONLY` = `1`: ask for shared memory only; a failed read still retries once as inline. `INLINE_REQUIRED` = `2`: pixels stay in the response.
+
+#### PixelFormat
+
+| Member | Value | Member | Value |
+|------|----|------|----|
+| `UNKNOWN` | `0` | `YUV422_YUYV` | `9` |
+| `RGB8` | `1` | `YUV422_UYVY` | `10` |
+| `BGR8` | `2` | `NV12` | `11` |
+| `RGBA8` | `3` | `BAYER_RGGB8` | `12` |
+| `BGRA8` | `4` | `BAYER_BGGR8` | `13` |
+| `MONO8` | `5` | `BAYER_GBRG8` | `14` |
+| `MONO16` | `6` | `BAYER_GRBG8` | `15` |
+| `DEPTH_U16` | `7` | `JPEG` | `16` |
+| `DEPTH_F32` | `8` | `PNG` | `17` |
+
+#### ClockQuality
+
+`UNKNOWN` = `0`, `HARDWARE_PTP` = `1`, `SDK_GLOBAL_FIT` = `2`, `HOST_FALLBACK` = `3`, `SENSOR_RAW` = `4`.
+
+#### ConnectionType
+
+`UNKNOWN` = `0`, `USB2` = `1`, `USB3` = `2`, `GMSL2` = `3`, `ETHERNET` = `4`, `MIPI_CSI` = `5`, `VIRTUAL` = `6`.
+
+#### AutoExposureStrategy
+
+`KEEP` = `0` (default of `ImagingPatch`), `STANDARD` = `1` (default of `ImagingState`), `MOTION_PRIORITY` = `2`.
+
+#### ExposureMode
+
+`KEEP` = `0`, `AUTO` = `1`, `MANUAL` = `2`.
+
+#### WhiteBalanceMode
+
+`KEEP` = `0`, `AUTO` = `1`, `MANUAL` = `2`.
+
+#### PowerLineFrequency
+
+`KEEP` = `0`, `DISABLED` = `1`, `HZ_50` = `2`, `HZ_60` = `3`, `AUTO` = `4`.
+
+#### TriState
+
+`KEEP` = `0`, `DISABLED` = `1`, `ENABLED` = `2`.
+
+#### DistortionModel
+
+`UNKNOWN` = `0`, `NONE` = `1`, `PLUMB_BOB` = `2`, `RATIONAL_POLYNOMIAL` = `3`, `INVERSE_BROWN_CONRADY` = `4`, `KANNALA_BRANDT4` = `5`, `OMNIDIRECTIONAL` = `6`.
+
+#### MediaProtocol
+
+`UNKNOWN` = `0`, `RTSP` = `1`, `WEBRTC_WHEP` = `2`.
+
+#### VideoCodec
+
+`UNKNOWN` = `0`, `H264` = `1`, `H265` = `2`, `AV1` = `3`, `MJPEG` = `4`. `MediaEndpoint::codec` defaults to `H264`.
+
+### Status Bag
+
+Include `#include <fabot/capabilities/camera/camera_status.hpp>`. `get_slot_status()` returns `fabot::client::StatusBag`. Pass the status text in `payload.data` to `fabot::camera::parse_status`. Empty text returns a default `Status`.
+
+#### Status
+
+This is not [`SessionState`](#sessionstate). Fields are enumerators, not strings. The text stored in the bag is listed in the summary.
+
+| Field | Type | Default | Summary |
+|------|------|------|------|
+| `state` | [`State`](#state) | `Disconnected` | Text `disconnected` / `idle` / `streaming` / `fault` |
+| `sync_mode` | [`SyncMode`](#syncmode) | `Standalone` | Text `standalone` / `primary` / `secondary` / `hardware_trigger` / `software_trigger` |
+| `registration_mode` | [`StatusRegistrationMode`](#statusregistrationmode) | `None` | Text `none` / `hardware` / `software` |
+| `color_active` | `bool` | `false` | Color is streaming |
+| `depth_active` | `bool` | `false` | Depth is streaming |
+| `infrared_active` | `bool` | `false` | Infrared is streaming |
+| `imu_active` | `bool` | `false` | IMU is streaming |
+| `calibration_generation` | `std::uint64_t` | `0` | Calibration generation |
+| `temperature_c` | `double` | `0` | Degrees Celsius |
+
+#### State
+
+`Disconnected`, `Idle`, `Streaming`, `Fault`. The stored text is `disconnected`, `idle`, `streaming`, `fault`.
+
+#### SyncMode
+
+`Standalone`, `Primary`, `Secondary`, `HardwareTrigger`, `SoftwareTrigger`.
+
+#### StatusRegistrationMode
+
+`None`, `Hardware`, `Software`.
+
+#### FaultRecord
+
+`get_faults()` returns `Faults`: `revision` (`std::uint64_t`) and `records`. Each `FaultRecord` has `code` (`std::uint32_t`), `source`, `state` (`std::uint8_t`), `severity` (`std::uint8_t`), and `timestamp_us` (`std::uint64_t`). Records with `code == 0` are not kept.
+
+<ApiDetails summary="Shared types used by this module">
+
+- Geometry: `fabot::types::Transform3d`, `fabot::types::Vector3d`
+- Calls: `fabot::types::Empty`, `fabot::client::QosProfile`, `fabot::client::Result`, `fabot::client::StatusBag`
+- Lifecycle: `fabot::client::CapabilityLifecycleSnapshot`, `fabot::client::SlotHealth`
+
+See [Shared types](./types.md).
+
+</ApiDetails>
+
+## Status, Faults & Concurrency
+
+### Reading Status
+
+Session detail comes from [`get_state()`](#get_state). The lightweight bag comes from `get_slot_status()` plus `parse_status`, which returns [`Status`](#status). Empty status text yields the default struct and does not throw.
+
+### Resource Locking
+
+| Resource | Policy | Holders | Unlocked |
+|------|------|----------|----------|
+| `camera_device` | `queue` | `open`, `close`, `set_imaging` | `get_info`, `get_state`, `capture`, `get_calibration`, `get_imaging`, every channel |
+
+Each of the five slots has its own queue. Holders on one slot run in submission order.
+
+### Common Cases
+
+- **Empty frame**: the `unique_ptr` is empty, or `ImageFrame::data` is empty.
+- **Call failure**: transport and timeout throw. If the session is not streaming, read `SessionState::state` and `status_message`.
+- **Stale calibration**: call `get_calibration()` again when `calibration_generation` changes.
+- **Fault bag**: `get_faults()` returns [`Faults`](#faultrecord).
+
+<ApiDetails summary="Shared proxy members (every capability slot)">
+
+`CameraProxy` also exposes this surface. See [C++ API overview · The shared proxy skeleton](./index.md#the-shared-proxy-skeleton):
+
+- **Health and lifecycle**: `health()`, `get_lifecycle()`, `get_slot_status()`, `get_faults()`, `self_check()`, `ping()`
+- **Handles**: `handle()`, `events()`
+
+</ApiDetails>
+
+## See Also
+
+- [C++ camera example](../examples/camera.md)
+- [Commands and the error model](../usage/basics/commands-operations.md)
+- [Shared types](./types.md)
+- [Python camera reference](../../python/reference/camera.md)

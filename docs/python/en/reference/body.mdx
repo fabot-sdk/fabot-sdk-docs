@@ -1,0 +1,595 @@
+---
+title: Body
+status: draft
+description: Torso reference. Four-DoF joint targets, a degenerate waist pose (x reach / z lift / phi pitch), waist velocity servo, and BodyMode constraints. Slot robot.body. Motion Operations take resource body (queue) with a 60-second default deadline.
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# Body
+
+<ApiHeader
+  id="body"
+  slots={['robot.body']}
+  domain="motion"
+  version="1.1.0"
+  resource="body (queue)"
+  importPath="from fabot.capabilities.body import BodyMode, WaistPose, WaistTwist, ArrivalThresholds"
+  summary="Torso (waist) control: joint targets, a degenerate planar pose, velocity servo, and the constraint mode used under whole-body control. Six motion Operations take resource body (queue) with a 60-second default deadline."
+  traits={[
+    { label: '24 Commands', kind: 'command' },
+    { label: '6 Operations', kind: 'operation' },
+    { label: '2 Channels', kind: 'channel' },
+    { label: '1 Frame Property', kind: 'property' },
+  ]}
+/>
+
+## Core Concepts & Working Model
+
+The torso slot is `robot.body`. Joint targets are the waist's four degrees of freedom. Planar tasks use the three fields of `WaistPose` instead of a full `Pose3d`.
+
+```mermaid
+flowchart LR
+    Read["State, mode, and limits\nCommand · no lock"] --> Ctrl["Torso controller"]
+    Servo["Waist servo\nservo_pose / servo_waist_twist\nCommand · no lock"] --> Ctrl
+    Motion["Joint and waist motion\nmove_joint / move_waist / move_pose\nOperation"] --> Queue["Resource body (queue, 60 s)"]
+    Queue --> Ctrl
+    Ctrl --> Streams["Channels\njoint / pose"]
+```
+
+- **Waist coordinates**: `WaistPose.x` is forward reach (m), `z` is lift (m), and `phi` is pitch (rad). `WaistTwist` is the matching set of normalized speed ratios. `lift`, `turn`, and `pitch` each lie in [-1, 1].
+- **`BodyMode`** selects how the torso joins whole-body control. `FREE` treats it as a redundant degree of freedom. `RELATIVE` holds an upright or relative orientation. `TRACKING` follows a 6D pose. `LOCK` freezes the current joints and pose. `HEAD_COUPLED` moves with the head. `CUSTOM_LOCK` locks degrees of freedom with a custom axis mask.
+- **Frames and units**:
+  - An empty `frame_id` uses the slot base. `base_frame` defaults to `base_link`.
+  - An empty `end_frame` uses the active tool TCP, or the flange when no tool is mounted.
+  - Position is **metres**, joint angles and `phi` are **radians**, linear speed is **m/s**, angular speed is **rad/s**, and durations are **seconds** (`timeout_ms` is milliseconds).
+- **`TimingMode`**: `DEFAULT` uses slot limits and `get_default_duration()`. `DURATION` requires `duration > 0`. `VELOCITY` requires `velocity > 0`.
+- **Arrival thresholds**: the readable [`ArrivalThresholds`](#arrivalthresholds) stores only `joint_tolerance` and `wait_timeout`. Pose motions can still pass `position_tolerance` / `orientation_tolerance` on that call. `0` keeps the default.
+- **Resource**: the six `move_*` calls take `body` with policy `queue`. `default_timeout_ms` is **60000** (60 seconds). They accept `cancel()`. Queries, mode, limits, and both servos do not take the lock. A servo sends one target and does not build a trajectory.
+
+## Quick Start
+
+```python
+from fabot import Robot
+from fabot.capabilities.body import WaistPose
+from fabot.types import TimingMode
+
+with Robot.connect() as robot:
+    robot.wait_ready(["body"])
+    op = robot.body.move_waist(
+        WaistPose(x=0.05, z=0.10, phi=0.0),
+        mode=TimingMode.DURATION,
+        duration=3.0,
+    )
+    result = op.wait(timeout=15.0)
+    print(result.success, result.status_message)
+    print(robot.body.get_pose().z)
+```
+
+## API Quick Index
+
+### State & Mode
+
+| Entry | Kind | Default timeout | Description |
+|-------|------|-----------------|-------------|
+| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | Read the torso joint sample (alias `get_joints`) |
+| [`get_pose`](#get_pose) | <ApiBadge kind="command" /> | `1000 ms` | Read the torso pose as `Pose3d` |
+| [`get_mode`](#get_mode) / [`set_mode`](#set_mode) | <ApiBadge kind="command" /> | `1000 ms` | Read or switch `BodyMode` |
+
+### Limits & Arrival Thresholds
+
+| Entry | Kind | Default timeout | Description |
+|-------|------|-----------------|-------------|
+| [Motion limits and default duration (16 commands)](#motion-limits--default-duration) | <ApiBadge kind="command" /> | `1000 ms` | Joint / linear / angular velocity and acceleration, joint jerk, and the default duration |
+| [`get_arrival_thresholds`](#get_arrival_thresholds) / [`set_arrival_thresholds`](#set_arrival_thresholds) | <ApiBadge kind="command" /> | `1000 ms` | Read or replace joint tolerance and extra wait (memory only) |
+
+### Real-time Servo
+
+| Entry | Kind | Default timeout | Description |
+|-------|------|-----------------|-------------|
+| [`servo_waist_twist`](#servo_waist_twist) | <ApiBadge kind="command" /> | `1000 ms` | Waist speed servo. Each ratio is in [-1, 1] |
+| [`servo_pose`](#servo_pose) | <ApiBadge kind="command" /> | `1000 ms` | Send one pose target and read back the applied pose |
+
+### Motion, Channels & Events
+
+| Entry | Kind | Resource | Description |
+|-------|------|----------|-------------|
+| [`move_joint`](#move_joint) | <ApiBadge kind="operation" /> | `body` | Joint-space motion. Default deadline 60 s |
+| [`move_joint_path`](#move_joint_path) | <ApiBadge kind="operation" /> | `body` | Joint waypoints (at least 2). Default deadline 60 s |
+| [`move_waist`](#move_waist) | <ApiBadge kind="operation" /> | `body` | Absolute waist planar pose. Default deadline 60 s |
+| [`move_waist_relative`](#move_waist_relative) | <ApiBadge kind="operation" /> | `body` | Waist planar increment. Default deadline 60 s |
+| [`move_pose`](#move_pose) | <ApiBadge kind="operation" /> | `body` | Absolute end pose. Default deadline 60 s |
+| [`move_pose_relative`](#move_pose_relative) | <ApiBadge kind="operation" /> | `body` | End-pose increment. Default deadline 60 s |
+| [`joint`](#joint) / [`pose`](#pose) | <ApiBadge kind="channel" /> | — | `JointState` / `Pose3d` streams |
+| [`fault_changed`](#events) / [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | Fault set and lifecycle changes |
+
+## Proxy Properties
+
+| Property | Type | Default | Description |
+|----------|------|---------|-------------|
+| `base_frame` | `str` | `base_link` | Torso slot base frame |
+
+## Methods & Operations
+
+> Parameters before `*` may be positional or keyword. Parameters after `*` are keyword-only. Documented field names are snake_case (`frame_id`, `wait_timeout`, `end_frame`). Generated objects also accept the camelCase aliases (`frameId`, `waitTimeout`, `endFrame`). Later sections use snake_case only.
+
+### State & Mode
+
+#### get_joint
+
+<ApiMetaBar kind="command" timeout="1000 ms" alias="get_joints" />
+
+Read the torso joint sample: position (rad), velocity, effort, and timestamp.
+
+```python
+get_joint(*, timeout_ms: int = 1000) -> JointState
+```
+
+**Returns**: [`JointState`](./types.md)
+
+#### get_pose
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+```python
+get_pose(*, frame_id: str = "", end_frame: str = "", timeout_ms: int = 1000) -> Pose3d
+```
+
+| Parameter | Type | Required / default | Description |
+|-----------|------|--------------------|-------------|
+| `frame_id` | `str` | `""` | Reference frame. Empty uses the slot base (`base_frame`, default `base_link`) |
+| `end_frame` | `str` | `""` | Controlled end. Empty uses the active TCP, or the flange when no tool is mounted |
+| `timeout_ms` | `int` | `1000` | Call timeout (ms) |
+
+**Returns**: [`Pose3d`](./types.md)
+
+#### get_mode
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Read the torso constraint mode used under whole-body control. The proxy unwraps `Mode` into `BodyMode`.
+
+```python
+get_mode(*, timeout_ms: int = 1000) -> BodyMode
+```
+
+**Returns**: [`BodyMode`](#bodymode)
+
+#### set_mode
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+```python
+set_mode(mode: BodyMode, *, timeout_ms: int = 1000) -> BodyMode
+```
+
+| Parameter | Type | Required / default | Description |
+|-----------|------|--------------------|-------------|
+| `mode` | [`BodyMode`](#bodymode) | <ApiBadge kind="required" /> | Constraint mode |
+| `timeout_ms` | `int` | `1000` | Call timeout (ms) |
+
+### Motion Limits & Default Duration
+
+Sixteen scalar commands share one signature. Every default timeout is **1000 ms**. Each `set_*` returns the clipped applied value (`Float64` unwrapped to `float`).
+
+```python
+get_<param>(*, timeout_ms: int = 1000) -> float
+set_<param>(value: float, *, timeout_ms: int = 1000) -> float
+```
+
+| Getter | Setter | Unit | Description |
+|--------|--------|------|-------------|
+| `get_joint_velocity_limit` | `set_joint_velocity_limit` | `rad/s` | Joint angular speed cap |
+| `get_linear_velocity_limit` | `set_linear_velocity_limit` | `m/s` | Linear speed cap |
+| `get_angular_velocity_limit` | `set_angular_velocity_limit` | `rad/s` | Angular speed cap |
+| `get_joint_acceleration_limit` | `set_joint_acceleration_limit` | `rad/s²` | Joint angular acceleration cap |
+| `get_linear_acceleration_limit` | `set_linear_acceleration_limit` | `m/s²` | Linear acceleration cap |
+| `get_angular_acceleration_limit` | `set_angular_acceleration_limit` | `rad/s²` | Angular acceleration cap |
+| `get_joint_jerk_limit` | `set_joint_jerk_limit` | `rad/s³` | Joint jerk cap |
+| `get_default_duration` | `set_default_duration` | `s` | Duration used by `TimingMode.DEFAULT` |
+
+```python
+applied = robot.body.set_joint_velocity_limit(0.5)
+```
+
+### Arrival Thresholds
+
+#### get_arrival_thresholds
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+```python
+get_arrival_thresholds(*, timeout_ms: int = 1000) -> ArrivalThresholds
+```
+
+**Returns**: [`ArrivalThresholds`](#arrivalthresholds)
+
+#### set_arrival_thresholds
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Replace the joint arrival tolerance and the extra wait. The write stays in memory and is not persisted. The return value has no pose-tolerance fields.
+
+```python
+set_arrival_thresholds(
+    *,
+    joint_tolerance: float = 0.02,
+    wait_timeout: float = 5.0,
+    timeout_ms: int = 1000,
+) -> ArrivalThresholds
+```
+
+| Parameter | Type | Required / default | Description |
+|-----------|------|--------------------|-------------|
+| `joint_tolerance` | `float` | `0.02` | Joint arrival tolerance (rad); finite and positive |
+| `wait_timeout` | `float` | `5.0` | Extra arrival wait after the motion duration (s) |
+| `timeout_ms` | `int` | `1000` | Call timeout (ms) |
+
+### Real-time Servo
+
+Both servos are short-period commands. They do not create an Operation and they do not take the `body` lock.
+
+:::warning Servo safety
+Stop tracking by sending zero speed or switching back to a trajectory. Do not rely on client disconnect to stop the waist. See [Concurrency and Safety](../usage/basics/concurrency-and-safety.md).
+:::
+
+#### servo_waist_twist
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+All three arguments are normalized speed ratios in [-1, 1], and all three are keyword-only.
+
+```python
+servo_waist_twist(*, lift: float, turn: float, pitch: float, timeout_ms: int = 1000) -> WaistTwist
+```
+
+| Parameter | Type | Required / default | Description |
+|-----------|------|--------------------|-------------|
+| `lift` | `float` | <ApiBadge kind="required" /> | Lift ratio. Positive is up, negative is down |
+| `turn` | `float` | <ApiBadge kind="required" /> | Yaw ratio. Positive turns left, negative turns right |
+| `pitch` | `float` | <ApiBadge kind="required" /> | Pitch ratio. Positive pitches forward, negative pitches back |
+| `timeout_ms` | `int` | `1000` | Call timeout (ms) |
+
+**Returns**: [`WaistTwist`](#waisttwist)
+
+#### servo_pose
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Send one pose-servo target and return the pose that was applied. Pass a `Pose3d`, or pass the components.
+
+```python
+servo_pose(
+    target: Pose3d | None = None,
+    *,
+    x: float = 0.0,
+    y: float = 0.0,
+    z: float = 0.0,
+    qx: float = 0.0,
+    qy: float = 0.0,
+    qz: float = 0.0,
+    qw: float = 1.0,
+    frame_id: str = "",
+    stamp_ns: int = 0,
+    timeout_ms: int = 1000,
+) -> Pose3d
+```
+
+| Parameter | Type | Required / default | Description |
+|-----------|------|--------------------|-------------|
+| `target` | `Pose3d \| None` | `None` | Full target. When set, it wins over the components below |
+| `x` / `y` / `z` | `float` | `0.0` | Position (m) |
+| `qx` / `qy` / `qz` / `qw` | `float` | `0.0` / `0.0` / `0.0` / `1.0` | Orientation quaternion |
+| `frame_id` | `str` | `""` | Reference frame. Empty uses the slot base |
+| `stamp_ns` | `int` | `0` | Goal time (ns). `0` means latest |
+| `timeout_ms` | `int` | `1000` | Call timeout (ms) |
+
+**Returns**: [`Pose3d`](./types.md)
+
+### Motion Operations
+
+Each `move_*` returns a handle immediately, takes `body` (`queue`), and has `default_timeout_ms` 60000. The handle exposes `id`, `get()`, `wait()`, `cancel()`, and `events()`, and works as an iterator and a `with` context. See [Commands and Operations](../usage/basics/commands-operations.md).
+
+:::note Shared motion timing parameters (all 6 `move_*` Operations)
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `mode` | `TimingMode` | `TimingMode.DEFAULT` (`0`) | `DEFAULT` uses the slot default; `DURATION` uses `duration`; `VELOCITY` solves a time lower bound |
+| `duration` | `float` | `0.0` | Total duration (s). Required and `> 0` only when `mode=DURATION` |
+| `velocity` | `float` | `0.0` | Speed bound. Required and `> 0` when `mode=VELOCITY` (`rad/s` for joints, `m/s` linear for poses) |
+| `acceleration` | `float` | `0.0` | Acceleration bound (optional for `mode=VELOCITY`) |
+| `jerk` | `float` | `0.0` | Jerk bound (optional for `mode=VELOCITY`) |
+| `wait_timeout` | `float` | `0.0` | Extra arrival wait after the trajectory (s). `0` uses the slot default |
+:::
+
+#### move_joint
+
+<ApiMetaBar kind="operation" resource="body · queue" cancellable />
+
+Joint-space motion. The target is the torso's four joint angles.
+
+```python
+move_joint(
+    target: JointPositions,
+    *,
+    tolerance: float = 0.0,
+    duration: float = 0.0,
+    wait_timeout: float = 0.0,
+    mode: TimingMode = TimingMode.DEFAULT,
+    velocity: float = 0.0,
+    acceleration: float = 0.0,
+    jerk: float = 0.0,
+) -> MoveJointOperation
+```
+
+| Specific parameter | Type | Required / default | Description |
+|--------------------|------|--------------------|-------------|
+| `target` | [`JointPositions`](./types.md) | <ApiBadge kind="required" /> | Target joint angles (rad) |
+| `tolerance` | `float` | `0.0` | Joint arrival tolerance (rad). `0` uses the slot default |
+
+**Returns**: `MoveJointOperation`
+
+#### move_joint_path
+
+<ApiMetaBar kind="operation" resource="body · queue" cancellable />
+
+Follow joint waypoints. Provide at least two. The current joints connect to the first waypoint.
+
+```python
+move_joint_path(
+    waypoints: list[JointPositions],
+    *,
+    tolerance: float = 0.0,
+    duration: float = 0.0,
+    wait_timeout: float = 0.0,
+    mode: TimingMode = TimingMode.DEFAULT,
+    velocity: float = 0.0,
+    acceleration: float = 0.0,
+    jerk: float = 0.0,
+) -> MoveJointPathOperation
+```
+
+| Specific parameter | Type | Required / default | Description |
+|--------------------|------|--------------------|-------------|
+| `waypoints` | `list[JointPositions]` | <ApiBadge kind="required" /> | Waypoints, at least 2. Elements are [`JointPositions`](./types.md) |
+| `tolerance` | `float` | `0.0` | Final joint tolerance (rad). `0` uses the slot default |
+
+**Returns**: `MoveJointPathOperation`
+
+#### move_waist
+
+<ApiMetaBar kind="operation" resource="body · queue" cancellable />
+
+Absolute motion in the degenerate waist plane: `x` reach, `z` lift, `phi` pitch.
+
+```python
+move_waist(
+    target: WaistPose,
+    *,
+    position_tolerance: float = 0.0,
+    orientation_tolerance: float = 0.0,
+    duration: float = 0.0,
+    wait_timeout: float = 0.0,
+    mode: TimingMode = TimingMode.DEFAULT,
+    velocity: float = 0.0,
+    acceleration: float = 0.0,
+    jerk: float = 0.0,
+) -> MoveWaistOperation
+```
+
+| Specific parameter | Type | Required / default | Description |
+|--------------------|------|--------------------|-------------|
+| `target` | [`WaistPose`](#waistpose) | <ApiBadge kind="required" /> | Absolute waist pose |
+| `position_tolerance` | `float` | `0.0` | Position tolerance (m). `0` uses the default |
+| `orientation_tolerance` | `float` | `0.0` | Orientation tolerance. `0` uses the default |
+
+**Returns**: `MoveWaistOperation`
+
+#### move_waist_relative
+
+<ApiMetaBar kind="operation" resource="body · queue" cancellable />
+
+`target` is an increment from the current waist pose. Parameters match [`move_waist`](#move_waist).
+
+```python
+move_waist_relative(
+    target: WaistPose,
+    *,
+    position_tolerance: float = 0.0,
+    orientation_tolerance: float = 0.0,
+    duration: float = 0.0,
+    wait_timeout: float = 0.0,
+    mode: TimingMode = TimingMode.DEFAULT,
+    velocity: float = 0.0,
+    acceleration: float = 0.0,
+    jerk: float = 0.0,
+) -> MoveWaistRelativeOperation
+```
+
+**Returns**: `MoveWaistRelativeOperation`
+
+#### move_pose
+
+<ApiMetaBar kind="operation" resource="body · queue" cancellable />
+
+Absolute end pose. The reference frame is `target.frame_id`. An empty frame defaults to `base_link`.
+
+```python
+move_pose(
+    target: Pose3d,
+    *,
+    end_frame: str = "",
+    position_tolerance: float = 0.0,
+    orientation_tolerance: float = 0.0,
+    duration: float = 0.0,
+    wait_timeout: float = 0.0,
+    mode: TimingMode = TimingMode.DEFAULT,
+    velocity: float = 0.0,
+    acceleration: float = 0.0,
+    jerk: float = 0.0,
+) -> MovePoseOperation
+```
+
+| Specific parameter | Type | Required / default | Description |
+|--------------------|------|--------------------|-------------|
+| `target` | [`Pose3d`](./types.md) | <ApiBadge kind="required" /> | Absolute target pose |
+| `end_frame` | `str` | `""` | Controlled end. Empty uses the TCP or the flange |
+| `position_tolerance` | `float` | `0.0` | Position tolerance (m). `0` uses the default |
+| `orientation_tolerance` | `float` | `0.0` | Orientation tolerance. `0` uses the default |
+
+**Returns**: `MovePoseOperation`
+
+#### move_pose_relative
+
+<ApiMetaBar kind="operation" resource="body · queue" cancellable />
+
+`target` is an increment from the current end pose. Parameters match [`move_pose`](#move_pose).
+
+```python
+move_pose_relative(
+    target: Pose3d,
+    *,
+    end_frame: str = "",
+    position_tolerance: float = 0.0,
+    orientation_tolerance: float = 0.0,
+    duration: float = 0.0,
+    wait_timeout: float = 0.0,
+    mode: TimingMode = TimingMode.DEFAULT,
+    velocity: float = 0.0,
+    acceleration: float = 0.0,
+    jerk: float = 0.0,
+) -> MovePoseRelativeOperation
+```
+
+**Returns**: `MovePoseRelativeOperation`
+
+## Channels
+
+The default is `qos_profile="latest"`. Frame fields live on the linked types. See [Events and Channels](../usage/data/events-channels.md).
+
+| Method | Channel class | Frame payload | Description |
+|--------|---------------|---------------|-------------|
+| [`joint`](#joint) | `JointChannel` | [`JointState`](./types.md) | Torso joint stream |
+| [`pose`](#pose) | `PoseChannel` | [`Pose3d`](./types.md) | Torso pose stream |
+
+#### joint
+
+<ApiMetaBar kind="channel" />
+
+```python
+joint(qos_profile: str = "latest") -> JointChannel
+```
+
+#### pose
+
+<ApiMetaBar kind="channel" />
+
+```python
+pose(qos_profile: str = "latest") -> PoseChannel
+```
+
+```python
+with robot.body.joint(qos_profile="latest") as ch:
+    for frame in ch.frames(poll_timeout_ms=100, timeout_ms=2000):
+        print(frame.sequence, frame.payload.positions)
+```
+
+## Events
+
+This module has no capability-specific events. Subscribe on `robot.body.events`.
+
+:::warning Callback thread
+Callbacks run on the SDK I/O thread. Keep them short and do not call blocking APIs.
+:::
+
+| Entry | Event type | Payload | Description |
+|-------|------------|---------|-------------|
+| `events.fault_changed` | `FaultChangedEvent` | `event.faults`: `Faults` | Torso fault set changed |
+| `events.lifecycle_changed` | `LifecycleChangedEvent` | `event.lifecycle`: `CapabilityLifecycleSnapshot` | Lifecycle or health changed |
+| `events.subscribe(cb)` | Wildcard | Raw `Event` | Every event on this slot |
+
+## Types & Enums
+
+### BodyMode
+
+| Value | Number | Description |
+|-------|--------|-------------|
+| `FREE` | `0` | Torso moves freely as a redundant degree of freedom for the arms |
+| `RELATIVE` | `1` | Hold the torso upright or under a relative orientation constraint |
+| `TRACKING` | `2` | Track an explicit 6D torso pose |
+| `LOCK` | `3` | Lock the current torso joints and pose |
+| `HEAD_COUPLED` | `4` | Move the torso together with the head |
+| `CUSTOM_LOCK` | `5` | Lock torso degrees of freedom with a custom axis mask |
+
+The request wrapper `Mode` has a single field `mode` (default `FREE`). `get_mode` / `set_mode` return `BodyMode`. The current proxy has no separate method that writes the axis mask.
+
+### WaistPose
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `x` | `float` | `0.0` | Forward reach, metres |
+| `z` | `float` | `0.0` | Lift, metres |
+| `phi` | `float` | `0.0` | Pitch, radians |
+
+### WaistTwist
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `lift` | `float` | `0.0` | Lift ratio in [-1, 1]. Positive is up |
+| `turn` | `float` | `0.0` | Yaw ratio in [-1, 1]. Positive turns left |
+| `pitch` | `float` | `0.0` | Pitch ratio in [-1, 1]. Positive pitches forward |
+
+### ArrivalThresholds
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `joint_tolerance` | `float` | `0.02` | Joint arrival tolerance (rad); finite and positive |
+| `wait_timeout` | `float` | `5.0` | Extra arrival wait after the motion duration (s) |
+
+There is no `pose_position_tolerance` or `pose_orientation_tolerance`. `set_arrival_thresholds()` returns this struct.
+
+<ApiDetails summary="Shared types used by this module">
+
+- `JointState`, `JointPositions`, `Pose3d`
+- `TimingMode` (`DEFAULT` / `DURATION` / `VELOCITY`), `Progress`, `Outcome`
+
+Fields are in [Shared Types & Enums](./types.md).
+
+</ApiDetails>
+
+## Status, Faults & Concurrency
+
+### Status
+
+This module has no `status()` bag. Read joints and pose with `get_joint()` / `get_pose()` or the channels. Read availability with `health()` / `lifecycle()`.
+
+### Resource Locking
+
+| Resource | Policy | Default deadline | Holders | Unlocked |
+|----------|--------|------------------|---------|----------|
+| `body` | `queue` | `60000 ms` | All 6 `move_*` Operations | Queries, mode, limits, arrival thresholds, `servo_pose`, `servo_waist_twist` |
+
+Motions on the lock run in submission order. Each handle accepts `cancel()`.
+
+### Common Errors & Faults
+
+- **Invalid arguments**: `duration <= 0` when `mode=DURATION`, `velocity <= 0` when `mode=VELOCITY`, or fewer than 2 waypoints on `move_joint_path`.
+- **Fault bag**: `robot.body.faults()` returns `Faults`. Format text with `Catalogs.format_fault(record)`. See [Catalogs](./catalogs.md) and [Error Codes](./error-codes.md).
+
+<ApiDetails summary="Shared Proxy members (common to every capability slot)">
+
+`BodyProxy` also exposes the standard Proxy skeleton. See [Reference Overview · Common Proxy Surface](./index.md#common-proxy-surface):
+
+- **Health and lifecycle**: `health() -> SlotHealth`, `lifecycle() -> CapabilityLifecycleSnapshot`, `faults() -> Faults`, `self_check(...)`, `ping(...)`
+- **Identity and configuration**: `slot_id`, `handle`, `has_adapter`, `as_adapter(type)`, `get_config()`, `set_config(cfg)`, `edit_config()`
+
+</ApiDetails>
+
+## See Also
+
+- [Body Example](../examples/body.md)
+- [Arms](./arms.md) · [Arm](./arm.md) · [Motion](./motion.md)
+- [Frames API](./frames.md) · [Shared Types & Enums](./types.md)
+- [C++ Body Reference](../../cpp/reference/body.md)

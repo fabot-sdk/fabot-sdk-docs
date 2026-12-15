@@ -1,0 +1,151 @@
+---
+title: Power
+status: draft
+description: "C++ power reference: two rails expose only a status bag. Read level, voltage, current, temperature, and charging state from robot.status() fields power_1 and power_2. No Commands, Operations, or data channels. This proxy has no id()."
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# Power
+
+<ApiHeader
+  id="power"
+  slots={['robot.power_1()', 'robot.power_2()']}
+  domain="power"
+  version="1.1.0"
+  resource="none"
+  importPath="#include <fabot/capabilities/power/power_status.hpp>"
+  summary="The two power rails publish read-only status only. Read level, voltage, current, temperature, and charging state from power_1 and power_2 on robot.status(). There are no commands and no data channels."
+  traits={[
+    { label: 'No Commands', kind: 'neutral' },
+    { label: 'No Operations', kind: 'neutral' },
+    { label: 'No Channels', kind: 'neutral' },
+    { label: 'Has status bag', kind: 'property' },
+  ]}
+/>
+
+## Core Concepts & Working Model
+
+Power only publishes a read-only status bag. It accepts no control commands. Each rail has its own bag:
+
+```mermaid
+flowchart LR
+    Pack["battery measurement"] --> Bag["Status bag"]
+    Bag --> P1["robot.status power_1"]
+    Bag --> P2["robot.status power_2"]
+```
+
+- **Two independent slots.** `robot.power_1()` and `robot.power_2()` are the same proxy type. Python exposes a read-only `id` (`"1"` and `"2"`). This C++ proxy has no `id()`; the two accessors are how the rails are distinguished.
+- **Read the robot-wide status.** `robot.status()` returns `RobotStatus`. `power_1` and `power_2` are both [`Status`](#status). On a single-battery robot, `power_2` stays at the defaults. Treat that bag as an empty shell.
+- **Units are fixed by the API.** `energy` is state of charge in percent, `current` is amperes, `voltage` is volts, and `temperature` is degrees Celsius. Do not rescale them for display.
+- **Out-of-range values are reported as-is.** The semantic range of `energy` is `0`–`100`. A value outside that range is returned unchanged.
+- **All defaults means unavailable.** When the battery is absent, every field stays at its default. Do not read the zeros as a real measurement.
+- **No resource lock.** There is no Command and no Operation.
+
+## Quick Start
+
+```cpp
+#include <iostream>
+#include <fabot/robot.hpp>
+
+int main() {
+    auto conn = fabot::Robot::connect("127.0.0.1", 7557).get();
+    if (!conn) return 1;
+    auto robot = std::move(conn.value());
+    robot.wait_ready({"power_1"});
+
+    const auto state = robot.status();
+    const auto& p1 = state.power_1;
+    if (p1.energy == 0 && p1.voltage == 0.0 && p1.current == 0.0
+        && p1.temperature == 0 && !p1.is_charging) {
+        std::cerr << "power_1 status is still the empty default\n";
+        return 1;
+    }
+    std::cout << p1.energy << " % " << p1.voltage << " V "
+              << p1.current << " A " << p1.temperature << " C "
+              << (p1.is_charging ? "charging" : "not charging") << '\n';
+    return 0;
+}
+```
+
+## API Quick Index
+
+| Entry | Kind | Default timeout | Resource | Summary |
+|-------|------|-----------------|----------|---------|
+| [`robot.status().power_1`](#status) | <ApiBadge kind="property" /> | — | — | First rail's [`Status`](#status); the second rail is `power_2` |
+| [`fault_changed`](#events) | <ApiBadge kind="event" /> | — | — | Fault set changed (`Result<FaultChangedEvent>`) |
+| [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | — | Lifecycle changed (`Result<LifecycleChangedEvent>`) |
+
+## Methods
+
+This module has no Commands and no Operations. `PowerProxy` has no per-field getters. The measurements live on [`Status`](#status) and are read through `robot.status()`.
+
+## Channels
+
+This module **has no data channels**.
+
+## Events
+
+`robot.power_1().events()` returns `fabot::power::PowerEvents` by value. The second rail uses `robot.power_2().events()`. `subscribe` returns `fabot::client::SubscriptionToken`; destroying or releasing the token unsubscribes.
+
+:::warning Callback thread
+Callbacks run on the SDK I/O thread. Keep them short and **do not call synchronous proxy methods** from a callback. Each callback argument is a `fabot::client::Result<T>`; check it before reading the value.
+:::
+
+| Entry | Callback argument | Summary |
+|-------|-------------------|---------|
+| `robot.power_1().events().fault_changed().subscribe(cb)` | `Result<fabot::power::FaultChangedEvent>` | This rail's fault set changed |
+| `robot.power_1().events().lifecycle_changed().subscribe(cb)` | `Result<fabot::client::LifecycleChangedEvent>` | This rail's lifecycle or health changed |
+| `robot.power_1().events().subscribe(cb)` | `Result<fabot::client::Event>` | Wildcard subscription for this slot |
+
+## Types & Enums
+
+The status bag is declared in `<fabot/capabilities/power/power_status.hpp>` under namespace `fabot::power`. `parse_status` decodes a raw slot status bag into the same struct.
+
+### Status
+
+Fields of `RobotStatus::power_1` and `RobotStatus::power_2`.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `energy` | `std::int32_t` | `0` | State of charge. Semantic range `0`–`100`, unit percent. Out-of-range values are returned unchanged |
+| `current` | `double` | `0.0` | Current in amperes (A) |
+| `voltage` | `double` | `0.0` | Voltage in volts (V) |
+| `temperature` | `std::int32_t` | `0` | Temperature in degrees Celsius |
+| `is_charging` | `bool` | `false` | Whether the rail is charging |
+
+## Status, Faults & Concurrency
+
+### Resource Locking
+
+| Resource | Policy | Members acquiring it | Lock-free |
+|----------|--------|----------------------|-----------|
+| (none declared) | — | — | `robot.status()` and the shared queries |
+
+There is no Command and no Operation, so nothing queues or is rejected for a lock.
+
+### Errors & Faults
+
+- **All defaults**: when all five fields are still at their defaults, treat the bag as battery-absent.
+- **Single-battery robots**: `power_2` stays at the defaults. That is an empty shell, not a second battery reading zero.
+- **Slot faults**: `robot.power_1().get_faults()` returns `fabot::power::Faults`. The same call on `power_2` is independent.
+
+<ApiDetails summary="Shared Proxy members (common to every capability slot)">
+
+`PowerProxy` exposes the common capability Proxy skeleton. See [C++ API Reference Overview · The Shared Proxy Skeleton](./index.md#the-shared-proxy-skeleton):
+
+- **Health and lifecycle**: `health()`, `get_lifecycle()`, `get_slot_status()`, `get_faults()`, `self_check()`, `ping()`
+- **Handle and configuration**: `handle()`, `events()`, `get_config()`, `set_config()`
+
+`get_slot_status()` returns the raw slot bag. `fabot::power::parse_status` decodes it into [`Status`](#status). Day-to-day reads should use `robot.status()`.
+
+</ApiDetails>
+
+## See Also
+
+- [C++ Power Example](../examples/power.md)
+- [C++ API Reference Overview](./index.md)
+- [Differences from Python](../usage/testing/migration.md)
+- [Python Power Reference](../../python/reference/power.md)

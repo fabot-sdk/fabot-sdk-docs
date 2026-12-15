@@ -1,0 +1,581 @@
+---
+title: 语音 Voice
+status: draft
+description: 语音硬件能力参考：音量与静音、唤醒词、麦克风采集与扬声器播放。槽位 robot.voice。listen 占用 speaker 与 microphone，播放与唤醒词配置占用 speaker，策略都是 reject。语义转写不在本模块。
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# 语音 Voice
+
+<ApiHeader
+  id="voice"
+  slots={['robot.voice']}
+  domain="interaction"
+  version="1.1.0"
+  resource="speaker, microphone (reject)"
+  importPath="from fabot.capabilities.voice import CaptureChunk, CaptureEnd, CaptureSummary, PlaybackEvent, PlaybackState, VoiceActivity, VoiceStatus, VoiceStatusApplied, WakeEvent"
+  summary="控制语音硬件：音量、静音、唤醒词、一段式采集，以及文件播放或分块推流。转写、意图和语义播报不在本模块。"
+  traits={[
+    { label: '8 Commands', kind: 'command' },
+    { label: '3 Operations', kind: 'operation' },
+    { label: '3 Channels', kind: 'channel' },
+    { label: '支持 status()', kind: 'property' },
+  ]}
+/>
+
+## 核心概念与工作模型
+
+本模块只覆盖麦克风、扬声器和唤醒硬件。转写与语义播报在技能 `robot.skills.voice_aiui`，见 [技能与扩展](../usage/configuration/skills.md)。
+
+```mermaid
+flowchart LR
+    Ctrl["音量、静音、停止、状态\nCommand · 无锁"] --> Dev["语音设备"]
+    WakeCfg["configure_wakeword"] --> Spk["speaker · reject"]
+    Play["play_audio / begin_playback / write_audio"] --> Spk
+    Listen["listen"] --> Both["speaker + microphone · reject"]
+    Spk --> Dev
+    Both --> Dev
+    Dev --> Ch["wake / capture / playback 通道"]
+```
+
+- **音量与静音是两件事**：[`set_volume`](#set_volume) 的线性增益必须在 **[0.0, 1.0]**，超出范围会被拒绝。音量为 `0.0` 不是静音。[`set_mute(False)`](#set_mute) 会恢复静音前的那档音量。
+- **唤醒词**：[`configure_wakeword`](#configure_wakeword) 把短语写到唤醒板，重新上电后仍然有效。`keyword` 是小写、带调号、用空格分开的拼音，例如 `ji4 ling2 xian1 sheng1`。空串或格式不对会被拒绝。`threshold` 取值 **[0, 4095]**，默认 `1000`，越大越难触发。它不改变 [`set_wakeword_enabled`](#set_wakeword_enabled) 的开关。
+- **采集**：[`listen`](#listen) 在 `wake_cue` 为真时先播放唤醒提示音，再向 [`capture`](#capture) 通道推 PCM，直到静音检测、时长上限、[`stop`](#stop) / [`stop_capture`](#stop_capture) 或 [`cancel()`](#listen)。`session_id` 由调用方指定，并原样出现在每一块上。采集块固定为 **16 kHz、单声道、有符号 16 位小端**。
+- **播放有两条路**：[`play_audio`](#play_audio) 播放机器人能访问的 URI。实时音频用 [`begin_playback`](#begin_playback) 开会话，再用 [`write_audio`](#write_audio) 推块；`final=True` 表示这块入队后结束会话。进度看 [`playback`](#playback) 通道，不要看 Operation 的 feedback。
+- **资源是拒绝不是排队**：`listen` 在结束前占用 `speaker` 和 `microphone`。`play_audio` 与 `configure_wakeword` 在结束前占用 `speaker`。`begin_playback` 与 `write_audio` 在这次调用期间占用 `speaker`。策略都是 `reject`：锁被占用时新的调用立刻被拒绝，不会排队。音量、静音、停止、状态和 `stop_capture` 不占这些资源。
+- **两套超时**：Command 的 `timeout_ms` 只限制这一次 RPC。`listen` 的服务端时限 `default_timeout_ms` 是 **60000 ms**，`play_audio` 与 `configure_wakeword` 是 **30000 ms**。三个 Operation 的 feedback 都是空消息。终态结果分别是 [`CaptureSummary`](#capturesummary)、[`Outcome`](./types.md)、[`WakewordApplied`](#wakewordapplied)。客户端 `wait()` / `get()` 的超时另外计算。
+- **两份“活动”字段不要混用**：[`get_status()`](#get_status) 里的 `activity` 是整型 [`VoiceActivity`](#voiceactivity)。[`status()`](#status) 里的 `activity` 是字符串枚举 [`Activity`](#activity)（`idle` / `listening` / `speaking`）。
+
+字段以下划线命名（如 `session_id`、`wake_cue`、`sample_rate`、`buffered_bytes`），同时接受驼峰别名（`sessionId`、`wakeCue`、`sampleRate`、`bufferedBytes`）。
+
+## 快速上手
+
+```python
+from fabot import Robot
+
+with Robot.connect() as robot:
+    robot.wait_ready(["voice"])
+
+    applied = robot.voice.set_volume(0.4)
+    if applied.outcome and not applied.outcome.success:
+        raise RuntimeError(applied.outcome.status_message)
+
+    op = robot.voice.play_audio("file:///opt/fabot/assets/hello.wav")
+    result = op.wait(timeout=15.0)
+    if result is None or not result.success:
+        message = result.status_message if result else "播放失败"
+        raise RuntimeError(message)
+    print(robot.voice.status().activity)
+```
+
+`play_audio` 的 URI 由机器人主机读取，不是本进程里的文件对象。
+
+## API 速查索引
+
+### 音量、静音与状态
+
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`set_volume`](#set_volume) | <ApiBadge kind="command" /> | `3000 ms` | — | 线性增益 [0.0, 1.0] |
+| [`set_mute`](#set_mute) | <ApiBadge kind="command" /> | `1000 ms` | — | 静音或恢复静音前音量 |
+| [`stop`](#stop) | <ApiBadge kind="command" /> | `1000 ms` | — | 停止当前播放或采集 |
+| [`get_status`](#get_status) | <ApiBadge kind="command" /> | `1000 ms` | — | 完整快照；别名 `get_state` |
+
+### 唤醒词与采集
+
+| 入口 | 类型 | 超时 / 时限 | 资源锁 | 说明 |
+|------|------|-------------|--------|------|
+| [`set_wakeword_enabled`](#set_wakeword_enabled) | <ApiBadge kind="command" /> | `timeout_ms=1000` | — | 只切换开关 |
+| [`configure_wakeword`](#configure_wakeword) | <ApiBadge kind="operation" /> | `default_timeout_ms=30000` | `speaker` | 写短语和阈值，结果为 [`WakewordApplied`](#wakewordapplied) |
+| [`listen`](#listen) | <ApiBadge kind="operation" /> | `default_timeout_ms=60000` | `speaker` + `microphone` | 采集一轮，结果为 [`CaptureSummary`](#capturesummary) |
+| [`stop_capture`](#stop_capture) | <ApiBadge kind="command" /> | `timeout_ms=3000` | — | 按 `session_id` 正常结束；未知会话当作空操作接受 |
+
+### 播放、通道与事件
+
+| 入口 | 类型 | 超时 / 时限 | 资源锁 | 说明 |
+|------|------|-------------|--------|------|
+| [`play_audio`](#play_audio) | <ApiBadge kind="operation" /> | `default_timeout_ms=30000` | `speaker` | 播放一个 URI |
+| [`begin_playback`](#begin_playback) | <ApiBadge kind="command" /> | `timeout_ms=3000` | `speaker` | 打开推流会话，默认 16000 Hz、单声道 |
+| [`write_audio`](#write_audio) | <ApiBadge kind="command" /> | `timeout_ms=3000` | `speaker` | 写入一块 PCM；`final=True` 结束会话 |
+| [`wake`](#wake) / [`capture`](#capture) / [`playback`](#playback) | <ApiBadge kind="channel" /> | — | — | 唤醒、采集块、播放状态 |
+| [`audio_wake_word_detected`](#事件) | <ApiBadge kind="event" /> | — | — | 唤醒词命中，payload 为 [`WakeEvent`](#wakeevent) |
+| [`fault_changed`](#事件) / [`lifecycle_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 故障集合与生命周期 |
+
+## 方法与操作
+
+> `*` 之后只能按关键字传入。返回体里的 `outcome` 可能为空，先判断再读 `success`。
+
+### 音量静音与停止
+
+#### set_volume
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+设置线性增益。不占用 `speaker`。
+
+```python
+set_volume(volume: float, *, timeout_ms: int = 3000) -> VoiceStatusApplied
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `volume` | `float` | <ApiBadge kind="required" /> | 必须在 [0.0, 1.0]。`0.0` 不是静音 |
+| `timeout_ms` | `int` | `3000` | 单次 RPC 超时（毫秒） |
+
+**返回**：[`VoiceStatusApplied`](#voicestatusapplied)
+
+#### set_mute
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+静音或取消静音。取消静音会恢复静音前的音量，而不是把音量写成 1。
+
+```python
+set_mute(muted: bool, *, timeout_ms: int = 1000) -> VoiceStatusApplied
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `muted` | `bool` | <ApiBadge kind="required" /> | `True` 静音，`False` 取消静音 |
+| `timeout_ms` | `int` | `1000` | 单次 RPC 超时（毫秒） |
+
+**返回**：[`VoiceStatusApplied`](#voicestatusapplied)
+
+#### stop
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+停止当前播放或采集。不占用 `speaker` / `microphone`，因此可以在 `listen` 或 `play_audio` 占锁时调用。
+
+```python
+stop(*, timeout_ms: int = 1000) -> VoiceStatusApplied
+```
+
+**返回**：[`VoiceStatusApplied`](#voicestatusapplied)
+
+#### get_status
+
+<ApiMetaBar kind="command" timeout="1000 ms" alias="get_state" />
+
+读取语音硬件快照。`get_state` 是别名。不占资源。它比 [`status()`](#status) 多音量、静音和唤醒词开关。
+
+```python
+get_status(*, timeout_ms: int = 1000) -> VoiceStatusApplied
+```
+
+**返回**：[`VoiceStatusApplied`](#voicestatusapplied)
+
+### 唤醒词配置
+
+#### set_wakeword_enabled
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+只切换唤醒检测开关，不修改已经写入的短语。
+
+```python
+set_wakeword_enabled(enabled: bool, *, timeout_ms: int = 1000) -> VoiceStatusApplied
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `enabled` | `bool` | <ApiBadge kind="required" /> | 是否启用唤醒词 |
+| `timeout_ms` | `int` | `1000` | 单次 RPC 超时（毫秒） |
+
+**返回**：[`VoiceStatusApplied`](#voicestatusapplied)
+
+#### configure_wakeword
+
+<ApiMetaBar kind="operation" timeout="deadline 30000 ms" resource="speaker · reject" cancellable />
+
+把唤醒短语和阈值写到唤醒板。调用立即返回句柄，占 `speaker`，策略 `reject`，服务端时限 30 秒。feedback 为空。终态结果是 [`WakewordApplied`](#wakewordapplied)：`confirmed` 只有在板子确认应用了短语时才为真；只收到传输层确认时 `confirmed` 仍为假，需要实际说一遍来核对。
+
+```python
+configure_wakeword(*, keyword: str, threshold: int = 1000) -> ConfigureWakewordOperation
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `keyword` | `str` | <ApiBadge kind="required" /> | 小写调号拼音，空格分隔，如 `ji4 ling2 xian1 sheng1` |
+| `threshold` | `int` | `1000` | 灵敏度，[0, 4095]，越大越难触发 |
+
+句柄提供 `id` / `get()` / `wait()` / `cancel()` / `events()`。`wait()` 在成功终态返回 [`WakewordApplied`](#wakewordapplied)。
+
+### 采集会话
+
+#### listen
+
+<ApiMetaBar kind="operation" timeout="deadline 60000 ms" resource="speaker + microphone · reject" cancellable />
+
+采集一轮。占 `speaker` 和 `microphone`，策略 `reject`，服务端时限 60 秒。feedback 为空，音频在 [`capture`](#capture) 通道里。终态结果是 [`CaptureSummary`](#capturesummary)。`outcome.success` 只在原因是 `FAILED` 时为假；静音结束、达到时长或被停止，仍可以是成功。
+
+```python
+listen(*, session_id: str, wake_cue: bool = True, max_seconds: float = 0.0) -> ListenOperation
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `session_id` | `str` | <ApiBadge kind="required" /> | 调用方指定，并回写到每一块 |
+| `wake_cue` | `bool` | `True` | 为真时先播放唤醒提示音 |
+| `max_seconds` | `float` | `0.0` | 大于 0 时作为本轮最长秒数。默认 0 不另加这条上限 |
+
+```python
+from fabot.capabilities.voice import CaptureEnd
+
+ch = robot.voice.capture(qos_profile="realtime")
+op = robot.voice.listen(session_id="demo-1", wake_cue=True, max_seconds=5.0)
+chunks = bytearray()
+for frame in ch.frames(poll_timeout_ms=100, timeout_ms=8000):
+    if frame.payload.data:
+        chunks.extend(frame.payload.data)
+summary = op.wait(timeout=10.0)
+if summary is None or (summary.outcome and not summary.outcome.success):
+    raise RuntimeError("采集失败")
+print(summary.voiced, summary.bytes, CaptureEnd.SILENCE)
+ch.close()
+```
+
+#### stop_capture
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+请求正在进行的这一轮采集正常结束（相当于说完）。未知或已经结束的 `session_id` 会被接受，当作空操作。不占 `microphone` 锁。
+
+```python
+stop_capture(*, session_id: str, timeout_ms: int = 3000) -> CaptureAccepted
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `session_id` | `str` | <ApiBadge kind="required" /> | 要结束的采集会话 |
+| `timeout_ms` | `int` | `3000` | 单次 RPC 超时（毫秒） |
+
+**返回**：[`CaptureAccepted`](#captureaccepted)
+
+### 音频播放
+
+#### play_audio
+
+<ApiMetaBar kind="operation" timeout="deadline 30000 ms" resource="speaker · reject" cancellable />
+
+播放一个机器人能访问的音频 URI。占 `speaker`，策略 `reject`，服务端时限 30 秒。feedback 为空，终态结果是 [`Outcome`](./types.md)。播放过程看 [`playback`](#playback) 通道。
+
+```python
+play_audio(uri: str) -> PlayAudioOperation
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `uri` | `str` | <ApiBadge kind="required" /> | `file://` 或设备侧能解析的地址 |
+
+#### begin_playback
+
+<ApiMetaBar kind="command" timeout="3000 ms" resource="speaker · reject" />
+
+打开一次推流播放。这次调用占用 `speaker`。随后用相同的 `session_id` 调用 [`write_audio`](#write_audio)。
+
+```python
+begin_playback(
+    *,
+    session_id: str,
+    sample_rate: int = 16000,
+    channels: int = 1,
+    timeout_ms: int = 3000,
+) -> PlaybackAccepted
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `session_id` | `str` | <ApiBadge kind="required" /> | 调用方指定的会话号 |
+| `sample_rate` | `int` | `16000` | 采样率（赫兹） |
+| `channels` | `int` | `1` | 声道数 |
+| `timeout_ms` | `int` | `3000` | 单次 RPC 超时（毫秒） |
+
+**返回**：[`PlaybackAccepted`](#playbackaccepted)
+
+#### write_audio
+
+<ApiMetaBar kind="command" timeout="3000 ms" resource="speaker · reject" />
+
+写入一块 PCM。全部参数都是关键字参数。`final=True` 时，这块入队之后会话结束。`data` 是字节值列表。
+
+```python
+write_audio(
+    *,
+    session_id: str,
+    sequence: int,
+    final: bool,
+    data: list[int],
+    timeout_ms: int = 3000,
+) -> PlaybackAccepted
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `session_id` | `str` | <ApiBadge kind="required" /> | 必须与 `begin_playback` 一致 |
+| `sequence` | `int` | <ApiBadge kind="required" /> | 块序号，从 0 递增 |
+| `final` | `bool` | <ApiBadge kind="required" /> | 为真时这块入队后关闭会话 |
+| `data` | `list[int]` | <ApiBadge kind="required" /> | PCM 字节 |
+| `timeout_ms` | `int` | `3000` | 单次 RPC 超时（毫秒） |
+
+**返回**：[`PlaybackAccepted`](#playbackaccepted)
+
+## 数据通道
+
+打开即建立租约。默认 `qos_profile="latest"`，采集建议 `"realtime"`，也可传 `"reliable"`。通用机制见 [事件与数据通道](../usage/data/events-channels.md)。
+
+| 方法 | 通道类 | 帧 payload | 说明 |
+|------|--------|------------|------|
+| [`wake`](#wake) | `WakeChannel` | [`WakeEvent`](#wakeevent) | 唤醒命中 |
+| [`capture`](#capture) | `CaptureChannel` | [`CaptureChunk`](#capturechunk) | 采集 PCM 块 |
+| [`playback`](#playback) | `PlaybackChannel` | [`PlaybackEvent`](#playbackevent) | 播放状态 |
+
+#### wake
+
+<ApiMetaBar kind="channel" />
+
+```python
+wake(qos_profile: str = "latest") -> WakeChannel
+```
+
+#### capture
+
+<ApiMetaBar kind="channel" />
+
+```python
+capture(qos_profile: str = "latest") -> CaptureChannel
+```
+
+#### playback
+
+<ApiMetaBar kind="channel" />
+
+```python
+playback(qos_profile: str = "latest") -> PlaybackChannel
+```
+
+## 事件
+
+先订阅本模块的 `audio_wake_word_detected`，再是共有的 `fault_changed` 与 `lifecycle_changed`。唤醒也可以走 [`wake`](#wake) 通道，那是帧流，不是这条事件。
+
+:::warning 回调线程约束
+事件回调在 SDK I/O 线程执行，必须保持轻量，禁止调用任何阻塞 API（包括 `robot.voice.set_volume()`）。
+:::
+
+| 入口 | 事件类型 | payload | 说明 |
+|------|----------|---------|------|
+| `robot.voice.events.audio_wake_word_detected` | `AudioWakeWordDetectedEvent` | `event.audio_wake_word_detected`：[`WakeEvent`](#wakeevent) | 检测到唤醒词 |
+| `robot.voice.events.fault_changed` | `FaultChangedEvent` | `event.faults`：`Faults` | 故障集合变化 |
+| `robot.voice.events.lifecycle_changed` | `LifecycleChangedEvent` | `event.lifecycle`：`CapabilityLifecycleSnapshot` | 生命周期或健康度变化 |
+| `robot.voice.events.subscribe(cb)` | 通配订阅 | 原始 `Event` | 该槽位全部事件 |
+
+## 数据类型与枚举
+
+`Outcome` 与 `Empty` 见 [通用类型与枚举](./types.md)。三个 Operation 的 feedback 都是空消息。
+
+### VoiceStatusApplied
+
+`set_volume`、`set_mute`、`set_wakeword_enabled`、`stop`、`get_status` 的返回体。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `outcome` | `Outcome \| None` | `None` | 本次调用结果 |
+| `status` | [`VoiceStatus`](#voicestatus) `\| None` | `None` | 调用后的硬件快照 |
+
+### VoiceStatus
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `activity` | [`VoiceActivity`](#voiceactivity) (`int`) | `0` (`UNKNOWN`) | 硬件平面上的活动 |
+| `volume` | `float` | `0.0` | 当前线性增益 |
+| `muted` | `bool` | `False` | 是否静音 |
+| `wakeword_enabled` | `bool` | `True` | 唤醒词开关 |
+
+### VoiceActivity
+
+整型常量，不是 `Enum` 子类。这是快照里的 `activity`，不是 [`status()`](#status) 的字符串枚举。
+
+| 常量 | 值 | 说明 |
+|------|----|------|
+| `UNKNOWN` | `0` | 尚未观测到 |
+| `IDLE` | `1` | 空闲 |
+| `LISTENING` | `2` | 正在采集 |
+| `SPEAKING` | `3` | 正在播放 |
+
+### Status
+
+`robot.voice.status()` 的轻量状态袋，并聚合进 `robot.status().voice`。只有活动一项。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `activity` | [`Activity`](#activity) | `Activity.Idle` | `"idle"` / `"listening"` / `"speaking"` |
+
+### Activity
+
+`StrEnum`。与 [`VoiceActivity`](#voiceactivity) 不是同一套值。
+
+| 成员 | 值 | 说明 |
+|------|----|------|
+| `Idle` | `"idle"` | 空闲 |
+| `Listening` | `"listening"` | 采集中 |
+| `Speaking` | `"speaking"` | 播放中 |
+
+### CaptureSummary
+
+`listen` 的终态结果。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `outcome` | `Outcome \| None` | `None` | 仅当 `reason` 为 `FAILED` 时 `success` 为假 |
+| `session_id` | `str` | `""` | 会话号 |
+| `voiced` | `bool` | `False` | 是否检测到人声 |
+| `bytes` | `int` | `0` | 采集到的字节数 |
+| `duration_ms` | `int` | `0` | 采集时长（毫秒） |
+| `reason` | [`CaptureEnd`](#captureend) (`int`) | `0` | 结束原因 |
+
+### CaptureChunk
+
+`capture` 通道的 payload。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `session_id` | `str` | `""` | 会话号 |
+| `sequence` | `int` | `0` | 从 0 递增 |
+| `sample_rate` | `int` | `16000` | 固定 16000 Hz |
+| `channels` | `int` | `1` | 固定单声道 |
+| `timestamp_us` | `int` | `0` | 采样时间（微秒） |
+| `data` | `list[int] \| None` | `None` | PCM 字节；16 kHz、单声道、s16le |
+
+### CaptureAccepted
+
+`stop_capture` 的返回体。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `outcome` | `Outcome \| None` | `None` | 调用结果 |
+| `session_id` | `str` | `""` | 回显的会话号 |
+| `accepted` | `bool` | `False` | 是否接受。未知或已结束的会话也会被接受 |
+
+### PlaybackAccepted
+
+`begin_playback` 与 `write_audio` 的返回体。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `outcome` | `Outcome \| None` | `None` | 调用结果 |
+| `session_id` | `str` | `""` | 会话号 |
+| `accepted` | `bool` | `False` | 是否接受 |
+| `buffered_bytes` | `int` | `0` | 已缓冲字节数 |
+
+### PlaybackEvent
+
+`playback` 通道的 payload。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `session_id` | `str` | `""` | 会话号 |
+| `state` | [`PlaybackState`](#playbackstate) (`int`) | `0` | 播放阶段 |
+| `timestamp_us` | `int` | `0` | 时间戳（微秒） |
+
+### WakeEvent
+
+唤醒通道的帧，也是 `audio_wake_word_detected` 的 payload。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `keyword` | `str` | `""` | 命中的唤醒词 |
+| `timestamp_us` | `int` | `0` | 时间戳（微秒） |
+
+### WakewordApplied
+
+`configure_wakeword` 的终态结果。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `outcome` | `Outcome \| None` | `None` | 串口写入完成时 `success` 为真 |
+| `keyword` | `str` | `""` | 写下去的短语 |
+| `threshold` | `int` | `1000` | 生效阈值 |
+| `confirmed` | `bool` | `False` | 仅当板子确认应用了短语时为真 |
+
+### CaptureEnd
+
+整型常量。
+
+| 常量 | 值 | 说明 |
+|------|----|------|
+| `UNKNOWN` | `0` | 未知 |
+| `SILENCE` | `1` | 静音超时结束 |
+| `MAX_DURATION` | `2` | 达到最长时长 |
+| `NO_SPEECH` | `3` | 未检测到人声 |
+| `STOPPED` | `4` | 被调用方停止 |
+| `FAILED` | `5` | 失败。只有这一项让 `outcome.success` 为假 |
+
+### PlaybackState
+
+整型常量。
+
+| 常量 | 值 | 说明 |
+|------|----|------|
+| `UNKNOWN` | `0` | 未知 |
+| `STARTED` | `1` | 开始播放 |
+| `FINISHED` | `2` | 播放完成 |
+| `INTERRUPTED` | `3` | 被打断 |
+| `FAILED` | `4` | 失败 |
+
+<ApiDetails summary="命令与 Operation 的请求体">
+
+这些对象由对应方法的参数填入，一般不必手写。字段默认值如下：
+
+- `Volume`：`volume: float = 0.0`
+- `Mute`：`muted: bool = False`
+- `Wakeword`：`enabled: bool = True`
+- `WakewordConfiguration`：`keyword: str = ""`，`threshold: int = 1000`
+- `CaptureOptions`：`session_id: str = ""`，`wake_cue: bool = True`，`max_seconds: float = 0.0`
+- `CaptureControl`：`session_id: str = ""`
+- `AudioPlayback`：`uri: str = ""`
+- `PlaybackOptions`：`session_id: str = ""`，`sample_rate: int = 16000`，`channels: int = 1`
+- `PlaybackChunk`：`session_id: str = ""`，`sequence: int = 0`，`final: bool = False`，`data: list[int] | None = None`
+
+</ApiDetails>
+
+## 状态、故障与资源并发
+
+### 状态说明
+
+`status()` 只有 [`Activity`](#activity)。音量、静音、唤醒词开关和整型活动值在 [`get_status()`](#get_status) 的 [`VoiceStatus`](#voicestatus) 里。
+
+### 资源锁与并发
+
+| 资源 | 策略 | 占用成员 | 不占资源 |
+|------|------|----------|----------|
+| `speaker` | `reject` | `listen`、`play_audio`、`configure_wakeword`、`begin_playback`、`write_audio` | `set_volume`、`set_mute`、`stop`、`get_status`、`set_wakeword_enabled`、`stop_capture` |
+| `microphone` | `reject` | `listen` | 上表其余成员 |
+
+`listen` 同时占两把锁，直到采集结束。锁被占用时，另一个需要同一资源的调用立刻被拒绝，不会排队。`stop()` 与 `stop_capture()` 不占锁，用来结束当前会话。
+
+### 错误与故障排查
+
+- **音量或唤醒词非法**：音量不在 [0.0, 1.0]，短语为空或不是调号拼音，阈值不在 [0, 4095]，调用会被拒绝。
+- **资源冲突**：正在采集时再 `play_audio`，或正在播放时再 `listen`，会因为 `reject` 失败。
+- **`confirmed == False`**：`configure_wakeword` 的传输已经完成，但板子没有确认短语。需要再说一遍核对。
+- **故障袋**：`robot.voice.faults()` 返回 `Faults`。文本用 `Catalogs.format_fault(record)`，见 [文本目录 Catalogs](./catalogs.md) 与 [诊断码参考](./error-codes.md)。
+
+<ApiDetails summary="公共 Proxy 成员（所有能力槽位通用）">
+
+`robot.voice` 同时具备标准能力 Proxy 的公共成员，详见 [参考总览 · 统一的 Proxy 骨架](./index.md#统一的-proxy-骨架)：
+
+- **健康与生命周期**：`health() -> SlotHealth`、`lifecycle() -> CapabilityLifecycleSnapshot`、`faults() -> Faults`、`self_check(...)`、`ping(...)`
+- **标识与配置**：`slot_id`、`handle`、`has_adapter`、`as_adapter(type)`、`get_config()`、`set_config(cfg)`、`edit_config()`
+
+</ApiDetails>
+
+## 相关
+
+- [语音使用示例](../examples/voice.md)
+- [技能与扩展](../usage/configuration/skills.md)
+- [命令与长时操作](../usage/basics/commands-operations.md)
+- [事件与数据通道](../usage/data/events-channels.md)
+- [C++ 语音参考](../../cpp/reference/voice.md)

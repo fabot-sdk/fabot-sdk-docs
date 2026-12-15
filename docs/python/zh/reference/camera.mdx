@@ -1,0 +1,987 @@
+---
+title: 相机 Camera
+status: draft
+description: "相机能力参考：五个槽位共用同一套 API。会话开关、流与抓帧、标定与成像、共享内存或内联传输、12 路通道，以及状态袋字段。"
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# 相机 Camera
+
+<ApiHeader
+  id="camera"
+  slots={['robot.head_camera', 'robot.chest_camera', 'robot.waist_camera', 'robot.left_wrist_camera', 'robot.right_wrist_camera']}
+  domain="perception"
+  version="1.1.0"
+  resource="camera_device (queue)"
+  importPath="from fabot.capabilities.camera import StreamKind, DeviceState, FrameTransportHint"
+  summary="彩色、深度、配准深度、红外、置信度、点云与 IMU，以及标定、成像控制和一次多流抓帧。五个槽位同一套 API，各自独立。"
+  traits={[
+    { label: '8 Commands', kind: 'command' },
+    { label: '无 Operation', kind: 'neutral' },
+    { label: '12 Channels', kind: 'channel' },
+    { label: '3 坐标系属性', kind: 'property' },
+    { label: '支持 status()', kind: 'property' },
+  ]}
+/>
+
+## 核心概念与工作模型
+
+五个槽位（`head_camera`、`chest_camera`、`waist_camera`、`left_wrist_camera`、`right_wrist_camera`）各持有自己的会话和 `camera_device` 队列，可以同时开流。同一槽位上的 `open`、`close`、`set_imaging` 按提交顺序排队。
+
+能力激活后设备通常已经在出流。要改分辨率、配准、多流时间配对或 IMU 时再调用 `open()`；`close()` 停止该槽位的全部流。
+
+```mermaid
+flowchart LR
+    Session["会话\nopen / close / get_state"] --> Streams["流\ncolor · depth · infrared · imu"]
+    Streams --> Grab["抓帧 capture\nFrameSet"]
+    Streams --> Live["通道\n持续读取"]
+    Calib["标定与成像"] --> Session
+```
+
+- **会话、流、抓帧是三层**。`open` / `close` / `get_state` 管会话。流是设备正在输出的彩色、深度、红外、IMU 等。`capture` 按请求取回一帧 `FrameSet`；通道则持续推出同一类数据。
+- **空间配准和时间配对是两件事**。`registration_mode` 决定是否产出配准到彩色的深度。`enable_stream_sync` 决定 `FrameSet.sync_status` 是否把多流配成同一时刻。`depth` 始终是原始深度光学系；配准深度只出现在 `registered_depth` 和 `FrameSet.registered_depth`。
+- **传输**。`FrameTransportHint.AUTO` 在本机可以映射共享内存时优先走共享内存，否则改为内联。从共享内存读出像素失败时，只要当前提示还不是 `INLINE_REQUIRED`，客户端会改成内联并重试一次。`SHM_ONLY` 表示请求只要共享内存，但读出失败时同样会走这一次内联重试。`INLINE_REQUIRED` 把像素放进响应体，不再改道。空的 `client_boot_id` 会在发送前填上本机启动标识。调用方拿到的 `ImageFrame.data` 已经是像素字节。
+- **这些命令没有 `Outcome` 包装**。传输或超时抛出异常。某路流没数据时，`FrameSet` 上对应成员为 `None`，或 `ImageFrame.data` 为空。
+- **单位**。`stamp_ns`、`sensor_stamp_ns`、`host_receive_stamp_ns` 为纳秒，`0` 表示最新。曝光为微秒。温度 `temperature_c` 为摄氏度。深度范围为米。`depth_scale` 为米 / LSB。IMU 线加速度为米/秒²，角速度为弧度/秒。
+
+`SessionState` 是会话命令的返回体。`status()` 是另一份轻量状态袋，字段见 [Status](#status)，不要和 `SessionState.state` 混用。
+
+## 快速上手
+
+```python
+from fabot import Robot
+from fabot.capabilities.camera import DeviceState
+
+with Robot.connect() as robot:
+    robot.wait_ready(["head_camera"])
+    cam = robot.head_camera
+
+    state = cam.open()
+    print(state.state, state.status_message, cam.color_frame)
+    if state.state != DeviceState.STREAMING:
+        raise RuntimeError(state.status_message or "camera session is not streaming")
+
+    frames = cam.capture()
+    color = frames.color
+    if color is None or not color.data:
+        print("empty color frame", frames.sequence, frames.sync_status)
+    else:
+        print(frames.sequence, color.width, color.height, len(color.data))
+
+    cam.close()
+```
+
+## API 速查索引
+
+### 会话
+
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`get_info`](#get_info) | <ApiBadge kind="command" /> | `1000 ms` | — | 设备身份、支持的流与 profile |
+| [`get_state`](#get_state) | <ApiBadge kind="command" /> | `1000 ms` | — | 当前会话快照 |
+| [`open`](#open) | <ApiBadge kind="command" /> | `5000 ms` | `camera_device` | 按 profile 打开或重开会话 |
+| [`close`](#close) | <ApiBadge kind="command" /> | `3000 ms` | `camera_device` | 关闭会话并停止全部流 |
+
+### 成像与标定
+
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`get_calibration`](#get_calibration) | <ApiBadge kind="command" /> | `1000 ms` | — | 内参、外参与深度量程；别名 `get_intrinsics` |
+| [`get_imaging`](#get_imaging) | <ApiBadge kind="command" /> | `1000 ms` | — | 读取曝光、白平衡、发射器等成像参数 |
+| [`set_imaging`](#set_imaging) | <ApiBadge kind="command" /> | `2000 ms` | `camera_device` | 写入成像参数并返回生效状态 |
+
+### 抓帧
+
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`capture`](#capture) | <ApiBadge kind="command" /> | `8000 ms` | — | 抓取一帧多流 `FrameSet`；`timeout_ms` 同时是调用超时 |
+
+### 通道与事件
+
+| 入口 | 类型 | 说明 |
+|------|------|------|
+| [`frameset`](#frameset) | <ApiBadge kind="channel" /> | 多流成帧，payload 为 `FrameSet` |
+| [`color`](#color) / [`depth`](#depth) / [`registered_depth`](#registered_depth) | <ApiBadge kind="channel" /> | 彩色、原始深度、配准深度，payload 为 `ImageFrame` |
+| [`infrared`](#infrared) / [`infrared_left`](#infrared_left) / [`infrared_right`](#infrared_right) / [`confidence`](#confidence) | <ApiBadge kind="channel" /> | 红外与置信度，payload 为 `ImageFrame` |
+| [`points`](#points) / [`imu`](#imu) | <ApiBadge kind="channel" /> | 点云 `PointCloud`、IMU `ImuSample` |
+| [`rtsp`](#rtsp) / [`webrtc`](#webrtc) | <ApiBadge kind="channel" /> | 预览端点，读取 `info` 得到 `MediaEndpoint` |
+| [`camera_session_changed`](#事件) / [`camera_calibration_changed`](#事件) / [`camera_device_connection_changed`](#事件) | <ApiBadge kind="event" /> | 会话、标定、设备连断 |
+
+## 代理属性
+
+三个只读坐标系名，随槽位变化，可直接交给 `robot.frames`：
+
+| 属性 | 类型 | 取值规则 |
+|------|------|----------|
+| `color_frame` | `str` | 槽位 id 加 `_color_optical_frame` |
+| `depth_frame` | `str` | 槽位 id 加 `_depth_optical_frame` |
+| `imu_frame` | `str` | 槽位 id 加 `_imu_frame` |
+
+五个槽位 id 为 `head_camera`、`chest_camera`、`waist_camera`、`left_wrist_camera`、`right_wrist_camera`。头部彩色系是 `head_camera_color_optical_frame`，腕部和腰部把同一前缀换成各自的槽位 id。
+
+## 方法
+
+> 参数名与默认值以签名块为准。`*` 之后只能按关键字传入。结构字段用下划线名（如 `frame_id`），同时接受驼峰别名（如 `frameId`）。
+
+### 会话
+
+#### get_info
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+读取厂商、型号、序列号、连接方式和设备声明支持的流。
+
+```python
+get_info(*, timeout_ms: int = 1000) -> DeviceInfo
+```
+
+**返回**：[`DeviceInfo`](#deviceinfo)
+
+#### get_state
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+读取当前会话：开关、同步角色、配准、标定代际、活跃流与温度。
+
+```python
+get_state(*, timeout_ms: int = 1000) -> SessionState
+```
+
+**返回**：[`SessionState`](#sessionstate)
+
+#### open
+
+<ApiMetaBar kind="command" timeout="5000 ms" resource="camera_device · queue" />
+
+打开或重开会话。`profiles` 为 `None` 时不写该字段，沿用设备缺省配置。
+
+```python
+open(*, profiles: list[StreamProfile] | None = None, enable_stream_sync: bool = True, registration_mode: RegistrationMode = RegistrationMode.NONE, enable_imu: bool = False, timeout_ms: int = 5000) -> SessionState
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `profiles` | `list[StreamProfile] \| None` | `None` | 要打开的流配置；`None` 表示不改写，沿用设备缺省 |
+| `enable_stream_sync` | `bool` | `True` | 是否做多流时间配对 |
+| `registration_mode` | `RegistrationMode` | `NONE` | 像素配准方式 |
+| `enable_imu` | `bool` | `False` | 是否打开 IMU |
+| `timeout_ms` | `int` | `5000` | 调用超时（毫秒） |
+
+**返回**：[`SessionState`](#sessionstate)
+
+#### close
+
+<ApiMetaBar kind="command" timeout="3000 ms" resource="camera_device · queue" />
+
+关闭会话并停止该槽位全部流。
+
+```python
+close(*, timeout_ms: int = 3000) -> SessionState
+```
+
+**返回**：[`SessionState`](#sessionstate)
+
+### 成像与标定
+
+:::note 成像哨兵
+`set_imaging` 的彩色、深度和自动曝光策略都要显式传入。控制体里的 `KEEP` 以及 `-1` 是生成类型的缺省哨兵，表示该字段不指定新值。`get_imaging` 返回的 `ae_strategy` 缺省则是 `STANDARD`。
+:::
+
+#### get_calibration
+
+<ApiMetaBar kind="command" timeout="1000 ms" alias="get_intrinsics" />
+
+读取内参、深度到彩色 / 左右红外 / IMU 到彩色的外参、双目基线、深度换算系数和有效深度范围。`get_intrinsics` 与本方法是同一个函数。`generation` 变化后应重新读取。
+
+```python
+get_calibration(*, timeout_ms: int = 1000) -> CameraCalibration
+```
+
+**返回**：[`CameraCalibration`](#cameracalibration)
+
+#### get_imaging
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+读取当前彩色、深度成像参数和自动曝光策略。
+
+```python
+get_imaging(*, timeout_ms: int = 1000) -> ImagingState
+```
+
+**返回**：[`ImagingState`](#imagingstate)
+
+#### set_imaging
+
+<ApiMetaBar kind="command" timeout="2000 ms" resource="camera_device · queue" />
+
+写入成像参数并返回生效后的状态。三个业务参数都没有缺省值。
+
+```python
+set_imaging(*, color: ColorImagingControl, depth: DepthImagingControl, ae_strategy: AutoExposureStrategy, timeout_ms: int = 2000) -> ImagingState
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `color` | `ColorImagingControl` | <ApiBadge kind="required" /> | 彩色曝光、白平衡、工频 |
+| `depth` | `DepthImagingControl` | <ApiBadge kind="required" /> | 深度曝光、发射器、LDP |
+| `ae_strategy` | `AutoExposureStrategy` | <ApiBadge kind="required" /> | 自动曝光策略 |
+| `timeout_ms` | `int` | `2000` | 调用超时（毫秒） |
+
+**返回**：[`ImagingState`](#imagingstate)
+
+```python
+from fabot.capabilities.camera import (
+    AutoExposureStrategy,
+    ColorImagingControl,
+    DepthImagingControl,
+    SensorExposureControl,
+)
+
+state = cam.set_imaging(
+    color=ColorImagingControl(exposure=SensorExposureControl(exposure_us=8000)),
+    depth=DepthImagingControl(),
+    ae_strategy=AutoExposureStrategy.MOTION_PRIORITY,
+)
+```
+
+### 抓帧
+
+#### capture
+
+<ApiMetaBar kind="command" timeout="8000 ms" />
+
+抓取一帧多流集合。这里的 `timeout_ms` 既写入抓帧选项，也作为本次调用超时，默认都是 `8000`。不占用 `camera_device`。
+
+```python
+capture(*, streams: list[StreamKind] | None = None, wait_for_fresh: bool = True, max_age_ms: int = 500, timeout_ms: int = 8000, transport_hint: FrameTransportHint = FrameTransportHint.AUTO, client_boot_id: str = "") -> FrameSet
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `streams` | `list[StreamKind] \| None` | `None` | 要抓的流；`None` 不写该字段，由设备返回当前可用流 |
+| `wait_for_fresh` | `bool` | `True` | 是否等待新帧 |
+| `max_age_ms` | `int` | `500` | 可接受的缓存帧年龄（毫秒） |
+| `timeout_ms` | `int` | `8000` | 抓帧等待时间，同时作为调用超时（毫秒） |
+| `transport_hint` | `FrameTransportHint` | `AUTO` | 共享内存或内联 |
+| `client_boot_id` | `str` | `""` | 客户端启动标识；空串会在发送前填上本机值 |
+
+**返回**：[`FrameSet`](#type-frameset)。缺流的成员为 `None`。
+
+## 数据通道
+
+打开通道即建立租约。图像、点云、IMU 和 `frameset` 支持 `frames()` 迭代、`next()` 取一帧、`renew()` 续租、`close()` 或 `with` 释放。`frames(poll_timeout_ms=1000)` 的单次轮询默认 1000 毫秒；`next()` 在两个超时都省略时默认等待 5 秒，并直接返回 payload。`rtsp` / `webrtc` 没有帧迭代，用 `info` 读取端点。默认 `qos_profile="latest"`。通用机制见 [事件与数据通道](../usage/data/events-channels.md)。
+
+帧信封只定义一次。各通道的业务字段见 payload 类型，不要在每个通道下重复。
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `channel_id` | `str` | 通道 id |
+| `sequence` | `int` | 通道序号 |
+| `timestamp_us` | `int` | 通道时间戳（微秒） |
+| `payload` | 见下表 | `frames()` 放在信封里；`next()` 直接返回这一列 |
+
+| 方法 | 通道类 | payload | 说明 |
+|------|--------|---------|------|
+| [`frameset`](#frameset) | `FramesetChannel` | [`FrameSet`](#type-frameset) | 同一时刻的多流快照 |
+| [`color`](#color) | `ColorChannel` | [`ImageFrame`](#imageframe) | 彩色 |
+| [`depth`](#depth) | `DepthChannel` | [`ImageFrame`](#imageframe) | 原始深度光学系 |
+| [`registered_depth`](#registered_depth) | `RegisteredDepthChannel` | [`ImageFrame`](#imageframe) | 配准到彩色的深度 |
+| [`infrared`](#infrared) | `InfraredChannel` | [`ImageFrame`](#imageframe) | 红外 |
+| [`infrared_left`](#infrared_left) | `InfraredLeftChannel` | [`ImageFrame`](#imageframe) | 左红外 |
+| [`infrared_right`](#infrared_right) | `InfraredRightChannel` | [`ImageFrame`](#imageframe) | 右红外 |
+| [`confidence`](#confidence) | `ConfidenceChannel` | [`ImageFrame`](#imageframe) | 置信度 |
+| [`points`](#points) | `PointsChannel` | [`PointCloud`](#pointcloud) | 点云 |
+| [`imu`](#imu) | `ImuChannel` | [`ImuSample`](#imusample) | IMU |
+| [`rtsp`](#rtsp) | `RtspChannel` | [`MediaEndpoint`](#mediaendpoint) | `info`，不是帧迭代 |
+| [`webrtc`](#webrtc) | `WebrtcChannel` | [`MediaEndpoint`](#mediaendpoint) | `info`，不是帧迭代 |
+
+#### frameset
+
+<ApiMetaBar kind="channel" />
+
+```python
+frameset(qos_profile: str = "latest") -> FramesetChannel
+```
+
+`frames()` 的 payload 与 `next()` 的返回值都是 [`FrameSet`](#type-frameset)。这一路直接解码 `FrameSet`，之后不会再从共享内存把像素补进 `data`。
+
+#### color
+
+<ApiMetaBar kind="channel" />
+
+```python
+color(qos_profile: str = "latest") -> ColorChannel
+```
+
+payload 为 [`ImageFrame`](#imageframe)。
+
+```python
+with cam.color(qos_profile="latest") as ch:
+    for frame in ch.frames(poll_timeout_ms=100, timeout_ms=2000):
+        print(frame.sequence, frame.payload.width, frame.payload.height)
+        break
+```
+
+#### depth
+
+<ApiMetaBar kind="channel" />
+
+原始深度，坐标系与彩色不同。读法与 [`color`](#color) 相同。
+
+```python
+depth(qos_profile: str = "latest") -> DepthChannel
+```
+
+#### registered_depth
+
+<ApiMetaBar kind="channel" />
+
+配准到彩色的深度。未开启配准时这一路可能为空。读法与 [`color`](#color) 相同。
+
+```python
+registered_depth(qos_profile: str = "latest") -> RegisteredDepthChannel
+```
+
+#### infrared
+
+<ApiMetaBar kind="channel" />
+
+```python
+infrared(qos_profile: str = "latest") -> InfraredChannel
+```
+
+payload 为 [`ImageFrame`](#imageframe)。读法与 [`color`](#color) 相同。
+
+#### infrared_left
+
+<ApiMetaBar kind="channel" />
+
+```python
+infrared_left(qos_profile: str = "latest") -> InfraredLeftChannel
+```
+
+payload 为 [`ImageFrame`](#imageframe)。读法与 [`color`](#color) 相同。
+
+#### infrared_right
+
+<ApiMetaBar kind="channel" />
+
+```python
+infrared_right(qos_profile: str = "latest") -> InfraredRightChannel
+```
+
+payload 为 [`ImageFrame`](#imageframe)。读法与 [`color`](#color) 相同。
+
+#### confidence
+
+<ApiMetaBar kind="channel" />
+
+```python
+confidence(qos_profile: str = "latest") -> ConfidenceChannel
+```
+
+payload 为 [`ImageFrame`](#imageframe)。读法与 [`color`](#color) 相同。
+
+#### points
+
+<ApiMetaBar kind="channel" />
+
+```python
+points(qos_profile: str = "latest") -> PointsChannel
+```
+
+`next()` 返回 [`PointCloud`](#pointcloud)。读法与 [`color`](#color) 相同。
+
+#### imu
+
+<ApiMetaBar kind="channel" />
+
+需要会话里 `enable_imu=True` 才会有采样。读法与 [`color`](#color) 相同。
+
+```python
+imu(qos_profile: str = "latest") -> ImuChannel
+```
+
+`next()` 返回 [`ImuSample`](#imusample)。
+
+#### rtsp
+
+<ApiMetaBar kind="channel" />
+
+RTSP 预览端点。没有 `frames()` / `next()`。
+
+```python
+rtsp(qos_profile: str = "latest") -> RtspChannel
+```
+
+```python
+endpoint = cam.rtsp().info
+print(endpoint.uri, endpoint.protocol, endpoint.width, endpoint.height)
+```
+
+**`info`**：[`MediaEndpoint`](#mediaendpoint)
+
+#### webrtc
+
+<ApiMetaBar kind="channel" />
+
+WebRTC 预览端点。读取方式与 [`rtsp`](#rtsp) 相同，`info` 同为 [`MediaEndpoint`](#mediaendpoint)。
+
+```python
+webrtc(qos_profile: str = "latest") -> WebrtcChannel
+```
+
+## 事件
+
+通过 `cam.events` 订阅。回调收到的是已经解码的事件对象，带 `header`（`EventHeader`）。
+
+:::warning 回调线程约束
+事件回调在 SDK I/O 线程执行，必须保持轻量，禁止调用任何阻塞 API。
+:::
+
+| 入口 | 事件类型 | 载荷字段 | 说明 |
+|------|----------|----------|------|
+| `events.camera_session_changed` | `CameraSessionChangedEvent` | `camera_session`：[`SessionState`](#sessionstate) | 会话状态变化 |
+| `events.camera_calibration_changed` | `CameraCalibrationChangedEvent` | `camera_calibration`：[`CameraCalibration`](#cameracalibration) | 标定更新；收到后重新读取内参与外参 |
+| `events.camera_device_connection_changed` | `CameraDeviceConnectionChangedEvent` | `camera_device_connection`：[`DeviceConnectionEvent`](#deviceconnectionevent) | 设备连接或断开 |
+| `events.fault_changed` | `FaultChangedEvent` | `faults`：`Faults` | 故障集合变化 |
+| `events.lifecycle_changed` | `LifecycleChangedEvent` | `lifecycle`：`CapabilityLifecycleSnapshot` | 生命周期或健康度变化 |
+| `events.subscribe(cb)` | 通配订阅 | 原始 `Event` | 该槽位的全部事件 |
+
+## 数据类型与枚举
+
+字段用下划线名，驼峰名为同一字段的别名。下面的缺省值是构造空对象时的初值；设备返回的快照会覆盖它们。字符串缺省为 `None`。
+
+### 会话与设备
+
+#### SessionState
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `slot` | `str \| None` | `None` | 槽位 id |
+| `state` | [`DeviceState`](#devicestate) | `UNKNOWN` | 会话状态 |
+| `sync_mode` | [`HardwareSyncMode`](#hardwaresyncmode) | `STANDALONE` | 硬件同步角色 |
+| `registration_mode` | [`RegistrationMode`](#registrationmode) | `NONE` | 像素配准 |
+| `enable_stream_sync` | `bool` | `True` | 是否做多流时间配对 |
+| `calibration_generation` | `int` | `0` | 标定代际 |
+| `active_streams` | `list[ActiveStreamStatus] \| None` | `None` | 当前活跃流 |
+| `awaiting_external_trigger` | `bool` | `False` | 是否在等外部触发 |
+| `temperature_c` | `float` | `0.0` | 摄氏度 |
+| `status_message` | `str \| None` | `None` | 状态说明 |
+
+#### ActiveStreamStatus
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `profile` | [`StreamProfile`](#streamprofile) `\| None` | `None` | 该流的配置 |
+| `measured_fps` | `float` | `0.0` | 实测帧率 |
+| `delivered_frames` | `int` | `0` | 已交付帧数 |
+| `dropped_frames` | `int` | `0` | 丢弃帧数 |
+| `last_stamp_ns` | `int` | `0` | 最近一帧时间戳（纳秒） |
+
+#### DeviceInfo
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `slot` | `str \| None` | `None` | 槽位 id |
+| `vendor` | `str \| None` | `None` | 厂商 |
+| `model` | `str \| None` | `None` | 型号 |
+| `serial_number` | `str \| None` | `None` | 序列号 |
+| `firmware_version` | `str \| None` | `None` | 固件版本 |
+| `connection_type` | [`ConnectionType`](#connectiontype) | `UNKNOWN` | 物理连接 |
+| `supported_streams` | `list[StreamKind] \| None` | `None` | 支持的流 |
+| `supported_profiles` | `list[StreamProfile] \| None` | `None` | 支持的 profile |
+| `supports_hardware_registration` | `bool` | `False` | 是否支持硬件配准 |
+| `supports_software_registration` | `bool` | `False` | 是否支持软件配准 |
+| `supports_hardware_sync` | `bool` | `False` | 是否支持硬件同步 |
+| `supports_software_trigger` | `bool` | `False` | 是否支持软件触发 |
+| `has_imu` | `bool` | `False` | 是否带 IMU |
+| `has_emitter` | `bool` | `False` | 是否带红外发射器 |
+
+#### StreamProfile
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `stream` | [`StreamKind`](#streamkind) | `UNKNOWN` | 流类型 |
+| `width` | `int` | `0` | 宽（像素） |
+| `height` | `int` | `0` | 高（像素） |
+| `fps` | `int` | `0` | 帧率 |
+| `format` | [`PixelFormat`](#pixelformat) | `UNKNOWN` | 像素格式 |
+
+#### DeviceConnectionEvent
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `slot` | `str \| None` | `None` | 槽位 id |
+| `connected` | `bool` | `False` | 当前是否已连接 |
+| `serial_number` | `str \| None` | `None` | 序列号 |
+| `state` | [`DeviceState`](#devicestate) | `UNKNOWN` | 连接变化时的设备状态 |
+| `timestamp_ns` | `int` | `0` | 时间戳（纳秒） |
+
+#### SessionConfig
+
+`open` 的请求体。直接调用 `open(...)` 时不必手写它。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `profiles` | `list[StreamProfile] \| None` | `None` | 流配置 |
+| `enable_stream_sync` | `bool` | `True` | 多流时间配对 |
+| `registration_mode` | [`RegistrationMode`](#registrationmode) | `NONE` | 像素配准 |
+| `enable_imu` | `bool` | `False` | 是否打开 IMU |
+
+### 标定
+
+#### CameraCalibration
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `slot` | `str \| None` | `None` | 槽位 id |
+| `generation` | `int` | `0` | 标定代际 |
+| `depth_scale` | `float` | `0.001` | 米 / LSB |
+| `min_depth_m` | `float` | `0.02` | 有效深度下限（米） |
+| `max_depth_m` | `float` | `10.0` | 有效深度上限（米） |
+| `color` | [`OpticalIntrinsics`](#opticalintrinsics) `\| None` | `None` | 彩色内参 |
+| `depth` | [`OpticalIntrinsics`](#opticalintrinsics) `\| None` | `None` | 原始深度内参 |
+| `registered_depth` | [`OpticalIntrinsics`](#opticalintrinsics) `\| None` | `None` | 配准深度内参 |
+| `infrared` | [`OpticalIntrinsics`](#opticalintrinsics) `\| None` | `None` | 红外内参 |
+| `infrared_left` | [`OpticalIntrinsics`](#opticalintrinsics) `\| None` | `None` | 左红外内参 |
+| `infrared_right` | [`OpticalIntrinsics`](#opticalintrinsics) `\| None` | `None` | 右红外内参 |
+| `depth_to_color` | [`Transform3d`](./types.md) `\| None` | `None` | 深度光学系到彩色光学系 |
+| `infrared_left_to_right` | [`Transform3d`](./types.md) `\| None` | `None` | 左红外到右红外 |
+| `imu_to_color` | [`Transform3d`](./types.md) `\| None` | `None` | IMU 到彩色光学系 |
+| `stereo_baseline` | [`StereoBaseline`](#stereobaseline) `\| None` | `None` | 双目基线 |
+
+#### OpticalIntrinsics
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `stream` | [`StreamKind`](#streamkind) | `UNKNOWN` | 这组内参所属的流 |
+| `registered_to` | [`StreamKind`](#streamkind) | `UNKNOWN` | 配准目标；`UNKNOWN` 表示未配准 |
+| `frame_id` | `str \| None` | `None` | 光学坐标系名 |
+| `width` | `int` | `0` | 宽（像素） |
+| `height` | `int` | `0` | 高（像素） |
+| `fx` | `float` | `0.0` | 焦距 x（像素） |
+| `fy` | `float` | `0.0` | 焦距 y（像素） |
+| `cx` | `float` | `0.0` | 主点 x（像素） |
+| `cy` | `float` | `0.0` | 主点 y（像素） |
+| `distortion_model` | [`DistortionModel`](#distortionmodel) | `UNKNOWN` | 畸变模型 |
+| `distortion` | `list[float] \| None` | `None` | 畸变系数 |
+| `rectification_matrix` | `list[float] \| None` | `None` | 校正矩阵，按行展开 |
+| `projection_matrix` | `list[float] \| None` | `None` | 投影矩阵，按行展开 |
+| `binning_x` | `int` | `1` | 水平合并 |
+| `binning_y` | `int` | `1` | 垂直合并 |
+| `roi` | [`RegionOfInterest`](#regionofinterest) `\| None` | `None` | 感兴趣区域 |
+
+#### RegionOfInterest
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `x_offset` | `int` | `0` | 左上角 x |
+| `y_offset` | `int` | `0` | 左上角 y |
+| `width` | `int` | `0` | 宽 |
+| `height` | `int` | `0` | 高 |
+| `do_rectify` | `bool` | `False` | 是否做校正 |
+
+#### StereoBaseline
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `baseline_m` | `float` | `0.0` | 基线长度（米） |
+| `reference_plane_distance_m` | `float` | `0.0` | 参考平面距离（米） |
+
+### 成像控制
+
+#### ImagingState
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `slot` | `str \| None` | `None` | 槽位 id |
+| `color` | [`ColorImagingControl`](#colorimagingcontrol) `\| None` | `None` | 彩色成像 |
+| `depth` | [`DepthImagingControl`](#depthimagingcontrol) `\| None` | `None` | 深度成像 |
+| `ae_strategy` | [`AutoExposureStrategy`](#autoexposurestrategy) | `STANDARD` | 自动曝光策略 |
+
+#### ImagingPatch
+
+`set_imaging` 的请求体。便捷调用会替你填好这三个字段。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `color` | [`ColorImagingControl`](#colorimagingcontrol) `\| None` | `None` | 彩色成像 |
+| `depth` | [`DepthImagingControl`](#depthimagingcontrol) `\| None` | `None` | 深度成像 |
+| `ae_strategy` | [`AutoExposureStrategy`](#autoexposurestrategy) | `KEEP` | 缺省表示不指定新策略 |
+
+#### ColorImagingControl
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `exposure` | [`SensorExposureControl`](#sensorexposurecontrol) `\| None` | `None` | 曝光与增益 |
+| `white_balance_mode` | [`WhiteBalanceMode`](#whitebalancemode) | `KEEP` | 白平衡模式 |
+| `white_balance_k` | `int` | `-1` | 色温（K）；`-1` 表示不指定 |
+| `power_line_frequency` | [`PowerLineFrequency`](#powerlinefrequency) | `KEEP` | 工频抗闪 |
+
+#### DepthImagingControl
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `exposure` | [`SensorExposureControl`](#sensorexposurecontrol) `\| None` | `None` | 曝光与增益 |
+| `emitter` | [`TriState`](#tristate) | `KEEP` | 红外发射器开关 |
+| `emitter_power` | `int` | `-1` | 发射器功率；`-1` 表示不指定 |
+| `ldp` | [`TriState`](#tristate) | `KEEP` | 激光近距保护 |
+
+#### SensorExposureControl
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `mode` | [`ExposureMode`](#exposuremode) | `KEEP` | 自动或手动 |
+| `exposure_us` | `int` | `-1` | 曝光（微秒）；`-1` 表示不指定 |
+| `gain` | `int` | `-1` | 增益；`-1` 表示不指定 |
+| `ae_max_exposure_us` | `int` | `-1` | 自动曝光上限（微秒）；`-1` 表示不指定 |
+| `target_brightness` | `int` | `-1` | 目标亮度；`-1` 表示不指定 |
+| `roi` | [`ExposureRoi`](#exposureroi) `\| None` | `None` | 测光区域 |
+
+#### ExposureRoi
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `left` | `int` | `-1` | 左边界；`-1` 表示不指定 |
+| `top` | `int` | `-1` | 上边界 |
+| `right` | `int` | `-1` | 右边界 |
+| `bottom` | `int` | `-1` | 下边界 |
+
+### 帧与抓帧选项
+
+<a id="type-frameset"></a>
+
+#### FrameSet
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `slot` | `str \| None` | `None` | 槽位 id |
+| `sequence` | `int` | `0` | 序号 |
+| `stamp_ns` | `int` | `0` | 时间戳（纳秒）；`0` 表示最新 |
+| `clock_domain` | `str \| None` | `None` | 时戳所在时基 |
+| `sync_status` | [`SyncStatus`](#syncstatus) | `UNKNOWN` | 多流时间配对结果 |
+| `calibration_generation` | `int` | `0` | 标定代际 |
+| `color` | [`ImageFrame`](#imageframe) `\| None` | `None` | 彩色；缺流为 `None` |
+| `depth` | [`ImageFrame`](#imageframe) `\| None` | `None` | 原始深度 |
+| `registered_depth` | [`ImageFrame`](#imageframe) `\| None` | `None` | 配准深度 |
+| `infrared` | [`ImageFrame`](#imageframe) `\| None` | `None` | 红外 |
+| `infrared_left` | [`ImageFrame`](#imageframe) `\| None` | `None` | 左红外 |
+| `infrared_right` | [`ImageFrame`](#imageframe) `\| None` | `None` | 右红外 |
+| `confidence` | [`ImageFrame`](#imageframe) `\| None` | `None` | 置信度 |
+
+#### ImageFrame
+
+`capture` 以及 `color`、`depth`、`registered_depth`、红外和 `confidence` 通道，会把共享内存或内联字节写入 `data`，写入之后 `data` 是 `bytearray`。`frameset` 通道直接解码 `FrameSet`，不再做这一步。`to_numpy()` 按 `format`、`width`、`height`、`step` 还原成数组。`to_meters(intrinsics=None)` 把 `DEPTH_U16` 或 `DEPTH_F32` 换成米；`depth_scale` 小于等于 0 时，先看传入内参，再退回 `0.001`。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `slot` | `str \| None` | `None` | 槽位 id |
+| `stream` | [`StreamKind`](#streamkind) | `UNKNOWN` | 流类型 |
+| `registered_to` | [`StreamKind`](#streamkind) | `UNKNOWN` | 配准目标 |
+| `sequence` | `int` | `0` | 序号 |
+| `frame_id` | `str \| None` | `None` | 光学坐标系 |
+| `stamp_ns` | `int` | `0` | 时间戳（纳秒）；`0` 表示最新 |
+| `clock_domain` | `str \| None` | `None` | 时基 |
+| `clock_quality` | [`ClockQuality`](#clockquality) | `UNKNOWN` | 时戳质量 |
+| `sensor_stamp_ns` | `int` | `0` | 传感器采集时刻（纳秒） |
+| `host_receive_stamp_ns` | `int` | `0` | 主机接收时刻（纳秒） |
+| `exposure_duration_us` | `int` | `0` | 曝光时长（微秒） |
+| `trigger_id` | `int` | `0` | 触发序号 |
+| `calibration_generation` | `int` | `0` | 标定代际 |
+| `width` | `int` | `0` | 宽（像素） |
+| `height` | `int` | `0` | 高（像素） |
+| `format` | [`PixelFormat`](#pixelformat) | `UNKNOWN` | 像素格式 |
+| `step` | `int` | `0` | 每行字节数 |
+| `is_bigendian` | `bool` | `False` | 是否大端 |
+| `depth_scale` | `float` | `0.0` | 米 / LSB；深度帧以外可为 0 |
+| `data` | 字节序列 `\| None` | `None` | 行优先像素；空表示没有像素 |
+
+:::note 深度反投影
+`fabot.capabilities.camera` 还导出 `select_depth_intrinsics(depth, intrinsics)` 和 `deproject_depth_to_points(depth, intrinsics, *, stride=1, max_depth=None, max_depth_m=None, transform=None)`。后者按针孔模型把深度变成米制点，不去畸变；`DEPTH_U16` 乘 `depth_scale`，`DEPTH_F32` 已经是米。
+:::
+
+#### CaptureOptions
+
+`capture` 的请求体。便捷调用会填这些字段。Python 的 `timeout_ms` 同时用作调用超时。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `streams` | `list[StreamKind] \| None` | `None` | 要抓的流 |
+| `wait_for_fresh` | `bool` | `True` | 是否等待新帧 |
+| `max_age_ms` | `int` | `500` | 缓存帧最大年龄（毫秒） |
+| `timeout_ms` | `int` | `8000` | 抓帧等待（毫秒） |
+| `transport_hint` | [`FrameTransportHint`](#frametransporthint) | `AUTO` | 传输方式 |
+| `client_boot_id` | `str \| None` | `None` | 客户端启动标识 |
+
+#### PointCloud
+
+`positions` 是打包的浮点坐标，`colors` 是打包的颜色字节。类型本身没有再规定步长或通道顺序。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `slot` | `str \| None` | `None` | 槽位 id |
+| `sequence` | `int` | `0` | 序号 |
+| `source_sequence` | `int` | `0` | 源帧序号 |
+| `frame_id` | `str \| None` | `None` | 坐标系 |
+| `stamp_ns` | `int` | `0` | 时间戳（纳秒） |
+| `clock_domain` | `str \| None` | `None` | 时基 |
+| `clock_quality` | [`ClockQuality`](#clockquality) | `UNKNOWN` | 时戳质量 |
+| `calibration_generation` | `int` | `0` | 标定代际 |
+| `decimation` | `int` | `1` | 抽样步长 |
+| `positions` | `list[float] \| None` | `None` | 坐标 |
+| `colors` | `list[int] \| None` | `None` | 颜色字节 |
+
+#### ImuSample
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `slot` | `str \| None` | `None` | 槽位 id |
+| `sequence` | `int` | `0` | 序号 |
+| `frame_id` | `str \| None` | `None` | 坐标系，通常即 `imu_frame` |
+| `stamp_ns` | `int` | `0` | 时间戳（纳秒） |
+| `clock_domain` | `str \| None` | `None` | 时基 |
+| `clock_quality` | [`ClockQuality`](#clockquality) | `UNKNOWN` | 时戳质量 |
+| `sensor_stamp_ns` | `int` | `0` | 传感器时刻（纳秒） |
+| `linear_acceleration` | [`Vector3d`](./types.md) `\| None` | `None` | 线加速度（米/秒²） |
+| `angular_velocity` | [`Vector3d`](./types.md) `\| None` | `None` | 角速度（弧度/秒） |
+| `temperature_c` | `float` | `0.0` | 摄氏度 |
+
+#### MediaEndpoint
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `slot` | `str \| None` | `None` | 槽位 id |
+| `uri` | `str \| None` | `None` | 预览地址 |
+| `protocol` | [`MediaProtocol`](#mediaprotocol) | `UNKNOWN` | 协议 |
+| `codec` | [`VideoCodec`](#videocodec) | `H264` | 编码 |
+| `width` | `int` | `0` | 宽（像素） |
+| `height` | `int` | `0` | 高（像素） |
+| `fps` | `int` | `0` | 帧率 |
+| `bitrate_bps` | `int` | `0` | 码率（比特/秒） |
+| `lease_id` | `str \| None` | `None` | 租约 id |
+| `pipeline_generation` | `int` | `0` | 管线代际；变化后需要重新协商 |
+
+### 枚举
+
+#### StreamKind
+
+| 成员 | 值 | 说明 |
+|------|----|------|
+| `UNKNOWN` | `0` | 未指定 |
+| `COLOR` | `1` | 彩色 |
+| `DEPTH` | `2` | 原始深度 |
+| `REGISTERED_DEPTH` | `3` | 配准到彩色的深度 |
+| `INFRARED` | `4` | 红外 |
+| `INFRARED_LEFT` | `5` | 左红外 |
+| `INFRARED_RIGHT` | `6` | 右红外 |
+| `CONFIDENCE` | `7` | 置信度 |
+| `THERMAL` | `8` | 热成像。枚举有此值，本能力没有对应通道方法 |
+
+#### DeviceState
+
+| 成员 | 值 | 说明 |
+|------|----|------|
+| `UNKNOWN` | `0` | 未知 |
+| `DISCONNECTED` | `1` | 未连接 |
+| `IDLE` | `2` | 已连接但未出流 |
+| `STREAMING` | `3` | 正在出流 |
+| `FAULT` | `4` | 故障 |
+
+#### HardwareSyncMode
+
+| 成员 | 值 | 说明 |
+|------|----|------|
+| `UNKNOWN` | `0` | 未知 |
+| `STANDALONE` | `1` | 独立，缺省值 |
+| `PRIMARY` | `2` | 主设备 |
+| `SECONDARY` | `3` | 从设备 |
+| `HARDWARE_TRIGGER` | `4` | 硬件触发 |
+| `SOFTWARE_TRIGGER` | `5` | 软件触发 |
+
+没有单独的触发命令。是否在等触发看 `SessionState.awaiting_external_trigger`。
+
+#### RegistrationMode
+
+| 成员 | 值 | 说明 |
+|------|----|------|
+| `NONE` | `0` | 不做配准 |
+| `HARDWARE` | `1` | 硬件配准 |
+| `SOFTWARE` | `2` | 软件配准 |
+
+#### SyncStatus
+
+| 成员 | 值 | 说明 |
+|------|----|------|
+| `UNKNOWN` | `0` | 未知 |
+| `UNSYNCHRONIZED` | `1` | 未配对 |
+| `APPROXIMATE` | `2` | 近似同时 |
+| `SYNCHRONIZED` | `3` | 已配对 |
+| `HARDWARE_LOCKED` | `4` | 硬件锁定同步 |
+
+#### FrameTransportHint
+
+| 成员 | 值 | 说明 |
+|------|----|------|
+| `AUTO` | `0` | 能用共享内存则优先共享内存，否则内联；读出失败再重试一次内联 |
+| `SHM_ONLY` | `1` | 请求只走共享内存；读出失败时仍会改成内联并重试一次 |
+| `INLINE_REQUIRED` | `2` | 像素在响应体内，不再改走共享内存 |
+
+#### PixelFormat
+
+| 成员 | 值 | 成员 | 值 |
+|------|----|------|----|
+| `UNKNOWN` | `0` | `YUV422_YUYV` | `9` |
+| `RGB8` | `1` | `YUV422_UYVY` | `10` |
+| `BGR8` | `2` | `NV12` | `11` |
+| `RGBA8` | `3` | `BAYER_RGGB8` | `12` |
+| `BGRA8` | `4` | `BAYER_BGGR8` | `13` |
+| `MONO8` | `5` | `BAYER_GBRG8` | `14` |
+| `MONO16` | `6` | `BAYER_GRBG8` | `15` |
+| `DEPTH_U16` | `7` | `JPEG` | `16` |
+| `DEPTH_F32` | `8` | `PNG` | `17` |
+
+#### ClockQuality
+
+| 成员 | 值 | 说明 |
+|------|----|------|
+| `UNKNOWN` | `0` | 未知 |
+| `HARDWARE_PTP` | `1` | 硬件 PTP |
+| `SDK_GLOBAL_FIT` | `2` | SDK 全局拟合 |
+| `HOST_FALLBACK` | `3` | 主机时钟回退 |
+| `SENSOR_RAW` | `4` | 传感器原始时钟 |
+
+#### ConnectionType
+
+| 成员 | 值 | 说明 |
+|------|----|------|
+| `UNKNOWN` | `0` | 未知 |
+| `USB2` | `1` | USB 2 |
+| `USB3` | `2` | USB 3 |
+| `GMSL2` | `3` | GMSL2 |
+| `ETHERNET` | `4` | 以太网 |
+| `MIPI_CSI` | `5` | MIPI CSI |
+| `VIRTUAL` | `6` | 虚拟设备 |
+
+#### AutoExposureStrategy
+
+| 成员 | 值 | 说明 |
+|------|----|------|
+| `KEEP` | `0` | 不指定新策略。`ImagingPatch` 的缺省 |
+| `STANDARD` | `1` | 标准策略。`ImagingState` 的缺省 |
+| `MOTION_PRIORITY` | `2` | 运动优先 |
+
+#### ExposureMode
+
+`KEEP` = `0`，`AUTO` = `1`，`MANUAL` = `2`。
+
+#### WhiteBalanceMode
+
+`KEEP` = `0`，`AUTO` = `1`，`MANUAL` = `2`。
+
+#### PowerLineFrequency
+
+`KEEP` = `0`，`DISABLED` = `1`，`HZ_50` = `2`，`HZ_60` = `3`，`AUTO` = `4`。
+
+#### TriState
+
+`KEEP` = `0`，`DISABLED` = `1`，`ENABLED` = `2`。用于发射器和 LDP。
+
+#### DistortionModel
+
+| 成员 | 值 | 成员 | 值 |
+|------|----|------|----|
+| `UNKNOWN` | `0` | `INVERSE_BROWN_CONRADY` | `4` |
+| `NONE` | `1` | `KANNALA_BRANDT4` | `5` |
+| `PLUMB_BOB` | `2` | `OMNIDIRECTIONAL` | `6` |
+| `RATIONAL_POLYNOMIAL` | `3` |  |  |
+
+#### MediaProtocol
+
+`UNKNOWN` = `0`，`RTSP` = `1`，`WEBRTC_WHEP` = `2`。
+
+#### VideoCodec
+
+`UNKNOWN` = `0`，`H264` = `1`，`H265` = `2`，`AV1` = `3`，`MJPEG` = `4`。`MediaEndpoint.codec` 缺省为 `H264`。
+
+### 状态袋
+
+#### Status
+
+`status()` 的返回体，与 [`SessionState`](#sessionstate) 不是同一个类型。字符串枚举的取值就是下面这些文本。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `state` | [`State`](#state) | `Disconnected`（`disconnected`） | 连接与出流概况 |
+| `sync_mode` | [`SyncMode`](#syncmode) | `Standalone`（`standalone`） | 同步角色 |
+| `registration_mode` | [`StatusRegistrationMode`](#statusregistrationmode) | `None_`（`none`） | 配准概况 |
+| `color_active` | `bool` | `False` | 彩色是否在出 |
+| `depth_active` | `bool` | `False` | 深度是否在出 |
+| `infrared_active` | `bool` | `False` | 红外是否在出 |
+| `imu_active` | `bool` | `False` | IMU 是否在出 |
+| `calibration_generation` | `int` | `0` | 标定代际，范围 0 到 2^64−1 |
+| `temperature_c` | `float` | `0.0` | 摄氏度 |
+
+#### State
+
+`Disconnected` = `disconnected`，`Idle` = `idle`，`Streaming` = `streaming`，`Fault` = `fault`。
+
+#### SyncMode
+
+`Standalone` = `standalone`，`Primary` = `primary`，`Secondary` = `secondary`，`HardwareTrigger` = `hardware_trigger`，`SoftwareTrigger` = `software_trigger`。
+
+#### StatusRegistrationMode
+
+`None_` = `none`，`Hardware` = `hardware`，`Software` = `software`。成员名是 `None_`，因为 `None` 不能用作标识符。
+
+<ApiDetails summary="本模块引用的公共类型">
+
+- 几何：`Transform3d`、`Vector3d`
+- 事件与生命周期：`Event`、`EventHeader`、`CapabilityLifecycleSnapshot`
+- 探测：`PingReport`、`SelfCheckReport`
+
+字段见 [通用类型与枚举](./types.md)。
+
+</ApiDetails>
+
+## 状态、故障与资源并发
+
+### 状态说明
+
+`status()` 返回 [`Status`](#status)。载荷为空时抛出 `RuntimeError`，不会返回一份全缺省的对象。会话细节仍以 [`get_state()`](#get_state) 为准。
+
+### 资源锁与并发
+
+| 资源 | 策略 | 占用成员 | 不占资源 |
+|------|------|----------|----------|
+| `camera_device` | `queue` | `open`、`close`、`set_imaging` | `get_info`、`get_state`、`capture`、`get_calibration`、`get_imaging`、全部通道 |
+
+五个槽位各有自己的队列，可以同时开流。同一槽位上的占用命令按提交顺序排队。
+
+### 常见情况
+
+- **帧是空的**：`FrameSet` 上该流为 `None`，或 `ImageFrame.data` 为空。这不是单独的结果码。
+- **调用失败**：传输或超时抛出异常。会话拒绝或未出流时，先看 `SessionState.state` 和 `status_message`。
+- **标定过期**：`calibration_generation` 变化后重新 `get_calibration()`。代际不一致时，`select_depth_intrinsics` 会拒绝这帧深度。
+- **故障袋**：`faults()` 返回 `Faults`（`revision` 与 `records`）。每条 `FaultState` 含 `code`、`source`、`state`、`severity`、`timestamp_us`。可读文本用 `Catalogs.format_fault(record)`，见 [文本目录 Catalogs](./catalogs.md) 与 [诊断码参考](./error-codes.md)。
+
+<ApiDetails summary="公共 Proxy 成员（所有能力槽位通用）">
+
+`CameraProxy` 同时带有标准能力骨架，详见 [参考总览 · 统一的 Proxy 骨架](./index.md#统一的-proxy-骨架)：
+
+- **健康与生命周期**：`health()`、`lifecycle()`、`faults()`、`self_check(...)`、`ping(...)`
+- **标识与配置**：`slot_id`、`handle`、`events`、`has_adapter`、`as_adapter(type)`、`get_config()`、`set_config(cfg)`、`edit_config()`
+
+</ApiDetails>
+
+## 相关
+
+- [相机示例](../examples/camera.md)
+- [事件与数据通道](../usage/data/events-channels.md)
+- [状态、故障与生命周期](../usage/data/status-faults.md)
+- [坐标系](./frames.md) · [通用类型与枚举](./types.md)
+- [C++ 相机参考](../../cpp/reference/camera.md)

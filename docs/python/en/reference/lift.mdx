@@ -1,0 +1,504 @@
+---
+title: Lift
+status: draft
+description: "Lift capability reference: height and enable, velocity/acceleration/jerk limits, default duration, absolute and relative moves, homing, and setting the current position as zero. Slot robot.lift; heights are metres. The three motion Operations take resource lift (queue) with a 60 s server deadline; Commands use their own timeout_ms and do not enter that queue."
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# Lift
+
+<ApiHeader
+  id="lift"
+  slots={['robot.lift']}
+  domain="motion"
+  version="1.0.0"
+  resource="lift (queue)"
+  importPath="from fabot.capabilities.lift import HeightMove, HomeMove, LiftEvent, LiftState, Status"
+  summary="Drive the lift axis: read height and enable, set velocity, acceleration, jerk, and the default duration, run absolute or relative height moves and homing, and mark the current position as zero."
+  traits={[
+    { label: '14 Commands', kind: 'command' },
+    { label: '3 Operations', kind: 'operation' },
+    { label: '1 Channel', kind: 'channel' },
+    { label: 'status() available', kind: 'property' },
+  ]}
+/>
+
+## Core Concepts & Working Model
+
+The lift is a single vertical axis. Reads and short writes go straight to the controller. The three height moves share one `lift` lock and run in submission order.
+
+```mermaid
+flowchart LR
+    Read["Reads and limits\nCommand · no lock"] --> Ctrl["Lift controller"]
+    Servo["servo_height / stop / set_height_zero\nCommand · no lock"] --> Ctrl
+    Motion["move_height / move_height_relative / move_home\nOperation"] --> Queue["Resource lift (queue)"]
+    Queue --> Ctrl
+    Ctrl --> Stream["height channel\nLiftState"]
+    Ctrl --> Ev["lift_state_changed"]
+```
+
+- **Units**: height in **metres (m)**, velocity in **m/s**, acceleration in **m/s²**, jerk in **m/s³**. Move durations and `wait_timeout` are **seconds**. A Command's `timeout_ms` is milliseconds and is not the Operation deadline.
+- **Two clocks**: `timeout_ms` bounds one RPC. The three motion Operations return a handle immediately. Their server deadline `default_timeout_ms` is **60000 ms**; when it elapses the server moves the task to a terminal state. How long the client keeps waiting is a separate `wait()` / `get()` timeout.
+- **Enable**: a position command and [`move_home`](#move_home) recover faults and enable the drive on their own. Call [`set_enable(True)`](#set_enable) only when you need to enable by hand. `set_enable(False)` releases torque and does not move the axis. On `not_enabled`, check the link and the e-stop before forcing enable.
+- **Homing**: after [`move_home`](#move_home) succeeds, [`LiftState.homed`](#liftstate) is true. Absolute targets require that flag when `require_homed` is set. The flag is stored in `home.yaml` on the robot and survives power loss. It is cleared only after encoder faults `0x7321`–`0x7328`. The template stroke is `0`–`0.30` m.
+- **Timing** ([`TimingMode`](./types.md)):
+  - `TimingMode.DEFAULT` (integer `0`) uses the slot limits and [`get_default_duration()`](#motion-limits-and-default-duration).
+  - `TimingMode.DURATION` runs for `duration` seconds, which must be `> 0`.
+  - `TimingMode.VELOCITY` solves a time-optimal lower bound from `velocity` (must be `> 0`) and optional `acceleration` / `jerk`.
+- **Zero is a sentinel**: `tolerance`, `wait_timeout`, `velocity`, `acceleration`, `jerk`, and `duration` all default to `0.0`. `tolerance == 0` and `wait_timeout == 0` mean "use the slot default" (the template wait budget is 15 s), not "zero tolerance" or "time out immediately". `duration` and `velocity` must be positive only in the matching `TimingMode`.
+- **A servo target does not expire**: [`servo_height()`](#servo_height) sends one setpoint and does not open a session. Call [`stop()`](#stop) to end following.
+
+Documented field names are snake_case (`fault_code`, `stamp_ns`, `wait_timeout`). The same objects also accept the camelCase aliases (`faultCode`, `stampNs`, `waitTimeout`).
+
+## Quick Start
+
+```python
+from fabot import Robot
+
+with Robot.connect() as robot:
+    robot.wait_ready(["lift"])
+
+    state = robot.lift.get_height()
+    if not state.homed:
+        home = robot.lift.move_home(wait_timeout=30.0)
+        home_result = home.wait(timeout=35.0)
+        if home_result is None or not home_result.success:
+            message = home_result.status_message if home_result else "move_home failed"
+            raise RuntimeError(message)
+
+    op = robot.lift.move_height(0.20, tolerance=0.005, wait_timeout=20.0)
+    result = op.wait(timeout=25.0)
+    if result is None or not result.success:
+        message = result.status_message if result else "move_height failed"
+        raise RuntimeError(message)
+
+    done = robot.lift.get_height()
+    print(done.height, done.homed, robot.lift.status().moving)
+```
+
+`wait(timeout=...)` only bounds the client. Lengthen the move itself with `wait_timeout` on the call.
+
+## API Quick Index
+
+### State, Enable, and Limits
+
+| Entry | Kind | Default timeout | Description |
+|-------|------|-----------------|-------------|
+| [`get_height`](#get_height) | <ApiBadge kind="command" /> | `1000 ms` | Read [`LiftState`](#liftstate), including the fault code and sample time |
+| [`get_enable`](#get_enable) / [`set_enable`](#set_enable) | <ApiBadge kind="command" /> | `1000 / 3000 ms` | Read or set enable; the proxy returns a `bool` |
+| [Motion limits and default duration (8 commands)](#motion-limits-and-default-duration) | <ApiBadge kind="command" /> | `1000 ms` | Velocity, acceleration, and jerk caps, plus the `TimingMode.DEFAULT` duration |
+
+### Servo, Stop, and Height Moves
+
+| Entry | Kind | Timeout / deadline | Resource | Description |
+|-------|------|--------------------|----------|-------------|
+| [`servo_height`](#servo_height) | <ApiBadge kind="command" /> | `timeout_ms=1000` | — | Send one height target and return the applied value |
+| [`stop`](#stop) | <ApiBadge kind="command" /> | `timeout_ms=2000` | — | Stop motion and return an [`Outcome`](./types.md) |
+| [`set_height_zero`](#set_height_zero) | <ApiBadge kind="command" /> | `timeout_ms=2000` | — | Mark the current position as zero |
+| [`move_height`](#move_height) | <ApiBadge kind="operation" /> | `default_timeout_ms=60000` | `lift` | Absolute height |
+| [`move_height_relative`](#move_height_relative) | <ApiBadge kind="operation" /> | `default_timeout_ms=60000` | `lift` | Offset from the current height; up is positive |
+| [`move_home`](#move_home) | <ApiBadge kind="operation" /> | `default_timeout_ms=60000` | `lift` | Home the axis |
+
+### Channel and Events
+
+| Entry | Kind | Description |
+|-------|------|-------------|
+| [`height`](#height) | <ApiBadge kind="channel" /> | Height stream; frame payload is [`LiftState`](#liftstate) |
+| [`lift_state_changed`](#events) | <ApiBadge kind="event" /> | State event; `lift_state` is a [`LiftEvent`](#liftevent) |
+| [`fault_changed`](#events) / [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | Fault-set and lifecycle changes |
+
+Every Command accepts `timeout_ms` to override that call. Operations do not take `timeout_ms`. See [Commands and Operations](../usage/basics/commands-operations.md).
+
+## Methods & Operations
+
+> Names and defaults in the signature blocks are authoritative. Parameters after `*` are keyword-only. The proxy unwraps `Float64` to `float`. Setters return the value the controller actually applied.
+
+### State and Enable
+
+#### get_height
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Read one height sample. This call does not take the `lift` lock. Compared with [`status()`](#status), the sample also carries `fault_code` and `stamp_ns`.
+
+```python
+get_height(*, timeout_ms: int = 1000) -> LiftState
+```
+
+**Returns**: [`LiftState`](#liftstate)
+
+#### get_enable
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Read the enable bit. The `Enable` response is unwrapped to `bool`.
+
+```python
+get_enable(*, timeout_ms: int = 1000) -> bool
+```
+
+#### set_enable
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+Set enable. `True` enables by hand; `False` releases torque. The call does not move the axis and returns the enable bit that was applied.
+
+```python
+set_enable(enabled: bool, *, timeout_ms: int = 3000) -> bool
+```
+
+| Parameter | Type | Required / default | Description |
+|-----------|------|--------------------|-------------|
+| `enabled` | `bool` | <ApiBadge kind="required" /> | Requested enable state |
+| `timeout_ms` | `int` | `3000` | RPC timeout (milliseconds) |
+
+:::note Enable is usually automatic
+A position command or `move_home` recovers faults and enables the drive. Application code normally does not call `set_enable(True)`.
+:::
+
+### Motion Limits and Default Duration
+
+These eight scalar commands share one signature. The default timeout is **`1000 ms`**, and none of them take the `lift` lock. A limit stays in effect until the next write and applies to later moves.
+
+```python
+get_<param>(*, timeout_ms: int = 1000) -> float
+set_<param>(value: float, *, timeout_ms: int = 1000) -> float
+```
+
+| Getter | Setter | Unit | Description |
+|--------|--------|------|-------------|
+| `get_velocity_limit` | `set_velocity_limit` | `m/s` | Velocity cap |
+| `get_acceleration_limit` | `set_acceleration_limit` | `m/s²` | Acceleration cap |
+| `get_jerk_limit` | `set_jerk_limit` | `m/s³` | Jerk cap |
+| `get_default_duration` | `set_default_duration` | `s` | Duration used by `TimingMode.DEFAULT` |
+
+```python
+applied = robot.lift.set_velocity_limit(0.05)
+seconds = robot.lift.get_default_duration()
+```
+
+### Servo, Stop, and Zero
+
+#### servo_height
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Send one height target and return the applied height. The call does not take the `lift` lock, and the target is not cancelled when the RPC returns.
+
+```python
+servo_height(value: float, *, timeout_ms: int = 1000) -> float
+```
+
+| Parameter | Type | Required / default | Description |
+|-----------|------|--------------------|-------------|
+| `value` | `float` | <ApiBadge kind="required" /> | Target height (metres) |
+| `timeout_ms` | `int` | `1000` | RPC timeout (milliseconds) |
+
+:::warning The servo target does not expire on its own
+Call [`stop()`](#stop) to end following. Do not rely on dropping the connection. See [Servo and Safety](../usage/basics/concurrency-and-safety.md).
+:::
+
+#### stop
+
+<ApiMetaBar kind="command" timeout="2000 ms" />
+
+Stop the current motion. This Command does not enter the `lift` queue, so it can run while a motion Operation holds the lock.
+
+```python
+stop(*, timeout_ms: int = 2000) -> Outcome
+```
+
+**Returns**: [`Outcome`](./types.md)
+
+#### set_height_zero
+
+<ApiMetaBar kind="command" timeout="2000 ms" />
+
+Mark the current position as zero. This is a calibration: existing height readings shift together. It does not take the `lift` lock.
+
+```python
+set_height_zero(*, timeout_ms: int = 2000) -> Outcome
+```
+
+**Returns**: [`Outcome`](./types.md)
+
+### Height Motion Operations
+
+All three calls return an Operation handle immediately, take resource `lift` with policy `queue`, are cancellable, and have a server deadline of **60 seconds**. The handle exposes `id` / `get()` / `wait()` / `cancel()` / `events()`, and it works as an iterator and as a `with` context manager. Feedback is [`Progress`](./types.md). The terminal result is an [`Outcome`](./types.md).
+
+:::note Timing parameters shared by all three Operations
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `mode` | `TimingMode` | `TimingMode.DEFAULT` | `DEFAULT` uses the slot defaults; `DURATION` uses `duration`; `VELOCITY` solves from the velocity constraint |
+| `duration` | `float` | `0.0` | Total time (seconds). Used only when `mode=DURATION`, and it must be `> 0` |
+| `velocity` | `float` | `0.0` | Velocity constraint (m/s). Must be `> 0` when `mode=VELOCITY` |
+| `acceleration` | `float` | `0.0` | Optional acceleration constraint (m/s²) when `mode=VELOCITY` |
+| `jerk` | `float` | `0.0` | Optional jerk constraint (m/s³) when `mode=VELOCITY` |
+| `wait_timeout` | `float` | `0.0` | Wait budget for this move (seconds). `0` uses the slot default (15 s in the template) |
+| `tolerance` | `float` | `0.0` | Arrival tolerance (metres). `0` uses the controller default |
+:::
+
+#### move_height
+
+<ApiMetaBar kind="operation" resource="lift · queue" cancellable />
+
+Move to an absolute height. When `require_homed` is set, the move is not executed until the axis has been homed.
+
+```python
+move_height(
+    target: float,
+    *,
+    tolerance: float = 0.0,
+    wait_timeout: float = 0.0,
+    mode: TimingMode = TimingMode.DEFAULT,
+    velocity: float = 0.0,
+    acceleration: float = 0.0,
+    jerk: float = 0.0,
+    duration: float = 0.0,
+) -> MoveHeightOperation
+```
+
+| Specific parameter | Type | Required / default | Description |
+|--------------------|------|--------------------|-------------|
+| `target` | `float` | <ApiBadge kind="required" /> | Target height (metres) |
+
+**Returns**: `MoveHeightOperation`. Request fields are [`HeightMove`](#heightmove).
+
+#### move_height_relative
+
+<ApiMetaBar kind="operation" resource="lift · queue" cancellable />
+
+Move by an offset from the current height. Positive `target` is up, negative is down. The other parameters match [`move_height`](#move_height).
+
+```python
+move_height_relative(
+    target: float,
+    *,
+    tolerance: float = 0.0,
+    wait_timeout: float = 0.0,
+    mode: TimingMode = TimingMode.DEFAULT,
+    velocity: float = 0.0,
+    acceleration: float = 0.0,
+    jerk: float = 0.0,
+    duration: float = 0.0,
+) -> MoveHeightRelativeOperation
+```
+
+**Returns**: `MoveHeightRelativeOperation`. The request type is also [`HeightMove`](#heightmove).
+
+#### move_home
+
+<ApiMetaBar kind="operation" resource="lift · queue" cancellable />
+
+Run the homing move. On success, `LiftState.homed` is true. There is no `target` parameter.
+
+```python
+move_home(
+    *,
+    tolerance: float = 0.0,
+    wait_timeout: float = 0.0,
+    mode: TimingMode = TimingMode.DEFAULT,
+    velocity: float = 0.0,
+    acceleration: float = 0.0,
+    jerk: float = 0.0,
+    duration: float = 0.0,
+) -> MoveHomeOperation
+```
+
+**Returns**: `MoveHomeOperation`. Request fields are [`HomeMove`](#homemove).
+
+## Channels
+
+Opening the channel takes a lease and returns a `HeightChannel`. The default `qos_profile` is `"latest"`; `"realtime"` and `"reliable"` are the other accepted names. Iterate with `frames()`, take one frame with `next()`, renew with `renew()`, and release with `close()` or `with`. See [Events and Channels](../usage/data/events-channels.md).
+
+| Method | Channel | Frame payload | Description |
+|--------|---------|---------------|-------------|
+| [`height`](#height) | `HeightChannel` | [`LiftState`](#liftstate) | Height, velocity, enable, homed, moving, fault code, and sample time |
+
+#### height
+
+<ApiMetaBar kind="channel" />
+
+```python
+height(qos_profile: str = "latest") -> HeightChannel
+```
+
+```python
+with robot.lift.height(qos_profile="latest") as ch:
+    for frame in ch.frames(poll_timeout_ms=100, timeout_ms=2000):
+        print(frame.sequence, frame.payload.height, frame.payload.moving)
+```
+
+## Events
+
+Subscribe through `robot.lift.events`. The module event is `lift_state_changed`, followed by the shared `fault_changed` and `lifecycle_changed` events.
+
+:::warning Callback thread
+Callbacks run on the SDK I/O thread. Keep them short, and do not call blocking APIs (including synchronous commands such as `robot.lift.get_height()`).
+:::
+
+| Entry | Event type | Payload | Description |
+|-------|------------|---------|-------------|
+| `robot.lift.events.lift_state_changed` | `LiftStateChangedEvent` | `event.lift_state`: [`LiftEvent`](#liftevent) | Height, enable, or homed state changed |
+| `robot.lift.events.fault_changed` | `FaultChangedEvent` | `event.faults`: `Faults` | Fault set changed |
+| `robot.lift.events.lifecycle_changed` | `LifecycleChangedEvent` | `event.lifecycle`: `CapabilityLifecycleSnapshot` | Lifecycle or health changed |
+| `robot.lift.events.subscribe(cb)` | Wildcard | Raw `Event` | Every event on this slot |
+
+```python
+def on_lift(event):
+    print(event.header.timestamp_us, event.lift_state.kind, event.lift_state.height)
+
+token = robot.lift.events.lift_state_changed.subscribe(on_lift)
+token.close()
+```
+
+## Types & Enums
+
+Module-specific structs are defined once here. `Outcome`, `Progress`, `TimingMode`, and `Float64` are in [Common Types and Enums](./types.md).
+
+### LiftState
+
+Sample returned by `get_height()` and by the `height` channel.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `height` | `float` | `0.0` | Height (metres) |
+| `velocity` | `float` | `0.0` | Velocity (m/s) |
+| `enabled` | `bool` | `False` | Drive enabled |
+| `homed` | `bool` | `False` | Homing completed |
+| `moving` | `bool` | `False` | Axis is moving |
+| `fault_code` | `int` | `0` | Raw drive fault code; `0` means no fault |
+| `stamp_ns` | `int` | `0` | Sample time (nanoseconds) |
+
+### LiftEvent
+
+Payload of `lift_state_changed`.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `slot` | `str` | `""` | Slot name |
+| `kind` | `str \| None` | `None` | Event kind |
+| `height` | `float` | `0.0` | Height at the event (metres) |
+| `enabled` | `bool` | `False` | Enable bit |
+| `homed` | `bool` | `False` | Homed bit |
+| `message` | `str \| None` | `None` | Extra text |
+
+### HeightMove
+
+Request for `move_height` and `move_height_relative`. The Python methods fill it from keyword arguments, so callers usually do not construct it.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `target` | `float` | `0.0` | Absolute height, or a relative offset (metres) |
+| `tolerance` | `float` | `0.0` | Arrival tolerance (metres); `0` uses the default |
+| `wait_timeout` | `float` | `0.0` | Wait budget (seconds); `0` uses the default |
+| `mode` | `TimingMode` | `DEFAULT` (`0`) | Timing mode |
+| `velocity` | `float` | `0.0` | Velocity constraint (m/s) |
+| `acceleration` | `float` | `0.0` | Acceleration constraint (m/s²) |
+| `jerk` | `float` | `0.0` | Jerk constraint (m/s³) |
+| `duration` | `float` | `0.0` | Total duration (seconds) |
+
+### HomeMove
+
+Request for `move_home`. Same timing fields as [`HeightMove`](#heightmove), without `target`.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `tolerance` / `wait_timeout` / `mode` / `velocity` / `acceleration` / `jerk` / `duration` | same as [`HeightMove`](#heightmove) | same | Homing has no target height |
+
+### Status
+
+Lightweight bag from `robot.lift.status()`, also aggregated at `robot.status().lift`. It has no `fault_code` and no `stamp_ns`.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `height` | `float` | `0.0` | Height (metres) |
+| `velocity` | `float` | `0.0` | Velocity (m/s) |
+| `enabled` | `bool` | `False` | Enabled |
+| `homed` | `bool` | `False` | Homed |
+| `moving` | `bool` | `False` | Moving |
+
+## Status, Faults & Concurrency
+
+### Status Bag
+
+`status()` reads the bag above. For the fault code and sample time, call [`get_height()`](#get_height) or subscribe to [`height`](#height). `status()` still works when no adapter is bound and then returns the defaults; motion commands are dispatched and then fail.
+
+`LiftState.fault_code` is the raw drive code. `faults()` is the normalised fault set. When they disagree, trust the fault bag.
+
+### Resource Locking
+
+| Resource | Policy | Holders | Lock-free |
+|----------|--------|---------|-----------|
+| `lift` | `queue` | `move_height`, `move_height_relative`, `move_home` | Every Command, including `servo_height`, `stop`, `set_height_zero`, and the limit accessors |
+
+Only one height Operation runs at a time; later Operations wait. `stop()` is outside this lock and can interrupt the running move.
+
+### Common Fault Codes
+
+Lift faults use domain `0x03` and module `0x06`, so the full code is `0x0306xxxx` and `xxxx` is the reason:
+
+| Reason | key | Severity | Meaning |
+|--------|-----|----------|---------|
+| `0x0001` | `communication_loss` | FAULT | Communication lost |
+| `0x0002` | `driver_fault` | FAULT | Drive fault |
+| `0x0003` | `over_current` | FAULT | Over-current |
+| `0x0004` | `over_voltage` | FAULT | Over-voltage |
+| `0x0005` | `under_voltage` | FAULT | Under-voltage |
+| `0x0006` | `over_temperature` | FAULT | Over-temperature |
+| `0x0007` | `encoder_fault` | FAULT | Encoder fault |
+| `0x0008` | `overload_stall` | FAULT | Overload or stall |
+| `0x0009` | `over_speed` | FAULT | Over-speed |
+| `0x000A` | `following_error` | FAULT | Following error |
+| `0x000B` | `limit_triggered` | WARN | Limit triggered |
+| `0x000C` | `sto_triggered` | FAULT | STO asserted |
+| `0x000D` | `not_homed` | WARN | Not homed |
+| `0x000E` | `homing_failed` | FAULT | Homing failed |
+| `0x000F` | `stroke_out_of_range` | WARN | Stroke out of range |
+| `0x0010` | `duty_cycle_cooldown` | WARN | Duty-cycle cooldown |
+| `0x0011` | `not_enabled` | WARN | Not enabled |
+| `0x0012` | `command_rejected` | WARN | Command rejected |
+| `0x0013` | `move_timeout` | WARN | Move timed out |
+| `0x0014` | `estop_asserted` | FAULT | E-stop asserted |
+
+`not_homed`, `not_enabled`, `command_rejected`, `move_timeout`, and `stroke_out_of_range` are WARN: the command did not run, so fix the precondition and send it again. FAULT-level codes need the hardware or the drive handled first. Format a record with `Catalogs.format_fault(record)`; see [Catalogs](./catalogs.md) and [Error Codes](./error-codes.md).
+
+### Leadshine Adapter
+
+`robot.lift.as_adapter(LiftLeadshine)` returns the typed view when this slot is bound to the Leadshine lift. Those methods are absent on any other adapter. Portable code should stay on `LiftProxy`.
+
+| Method | Default timeout | Description |
+|--------|-----------------|-------------|
+| `clear_fault(timeout_ms=2000)` | `2000 ms` | Clear the drive fault; returns `Outcome` |
+| `get_drive_state(timeout_ms=3000)` | `3000 ms` | Read the raw drive state |
+| `get_diagnostics(timeout_ms=10000)` | `10000 ms` | Read diagnostics |
+| `probe_raw_inputs(timeout_ms=6000)` | `6000 ms` | Read raw inputs, for wiring checks |
+
+```python
+from fabot.adapters import LiftLeadshine
+
+lift = robot.lift.as_adapter(LiftLeadshine)
+cleared = lift.clear_fault()
+if not cleared.success:
+    raise RuntimeError(cleared.status_message)
+```
+
+<ApiDetails summary="Shared Proxy Members (common to all capability slots)">
+
+`robot.lift` also exposes the standard capability Proxy skeleton. See [Reference Overview · Common Proxy Surface](./index.md#common-proxy-surface):
+
+- **Health and lifecycle**: `health() -> SlotHealth`, `lifecycle() -> CapabilityLifecycleSnapshot`, `faults() -> Faults`, `self_check(...)`, `ping(...)`
+- **Identity and configuration**: `slot_id`, `handle`, `has_adapter`, `as_adapter(type)`, `get_config()`, `set_config(cfg)`, `edit_config()`
+
+</ApiDetails>
+
+## See Also
+
+- [Lift Example](../examples/lift.md)
+- [Commands and Operations](../usage/basics/commands-operations.md)
+- [Events and Channels](../usage/data/events-channels.md)
+- [Status, Faults, and Lifecycle](../usage/data/status-faults.md)
+- [C++ Lift Reference](../../cpp/reference/lift.md)

@@ -1,0 +1,350 @@
+---
+title: 夹爪 Gripper
+status: draft
+description: C++ 夹爪能力参考：GripperProxy 的 Command 双重载、只收请求体的 move_opening 与 move_joint、两条通道，以及左右夹爪各自的 gripper 队列。运动 Operation 没有默认服务端时限。
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# 夹爪 Gripper
+
+<ApiHeader
+  id="gripper"
+  slots={['robot.left_gripper()', 'robot.right_gripper()']}
+  domain="motion"
+  version="1.1.0"
+  resource="gripper (queue)"
+  importPath="#include <fabot/capabilities/gripper/gripper_proxy.hpp>"
+  summary="fabot::gripper::GripperProxy 控制单侧夹爪。每个 Command 都有便捷重载和 request 结构体重载。move_opening 与 move_joint 只接收请求体。左右夹爪 API 相同、锁各自独立。"
+  traits={[
+    { label: '14 Commands · 双重载', kind: 'command' },
+    { label: '2 Operations', kind: 'operation' },
+    { label: '2 Channels', kind: 'channel' },
+    { label: '无状态袋', kind: 'neutral' },
+  ]}
+/>
+
+## 核心概念与工作模型
+
+`robot.left_gripper()` 与 `robot.right_gripper()` 各持有一把 `gripper` 锁。读命令、限值和伺服不进锁；两段运动按提交顺序排队。C++ 代理没有 `side()`，侧别由你调用的是哪一个访问器决定。Python 的 `get_joints` 别名也不会生成到这个头文件，请调用 `get_joint`。
+
+```mermaid
+flowchart LR
+    Read["开合度、关节与限值\nCommand · 无锁"] --> Act["夹爪执行器"]
+    Servo["servo_opening / servo_joint\nCommand · 无锁"] --> Act
+    Motion["move_opening / move_joint\nOperation"] --> Queue["资源锁 gripper（queue）"]
+    Queue --> Act
+    Act --> Streams["opening / joint 通道"]
+```
+
+- **开合度**在 **[0, 1]**：`0` 全闭，`1` 全开。`0` 是合法目标。
+- **关节**：当前执行器上开合度与 `JointState.positions[0]` 恒等，量纲是归一化开合度，不是弧度。`JointMove.target` 的 `values` 长度必须为 1。
+- **不做状态机切换**：不要求先进入某个运动模式，只要当时有夹爪关节反馈。
+- **速度**是归一化开合度/秒，`VELOCITY` 模式下须在 **(0, 1]**。`duration` 是轨迹时长，不是等待预算。
+- **两套超时**：Command 的 `timeout` 是 `std::chrono::milliseconds`。速度与力默认 **8000 ms**，其余标量命令默认 **1000 ms**。两个 Operation 只收请求体，**没有** `default_timeout_ms`，也没有 Python 的 `wait()`。用 `get()` / `on_event` / `cancel()`。
+- **没有状态袋**。开合度走 `get_opening()` 或 `opening` 通道。
+
+公开字段是下划线命名。Python 对象另外接受驼峰别名。
+
+## 快速上手
+
+```cpp
+#include <chrono>
+#include <iostream>
+#include <thread>
+#include <fabot/robot.hpp>
+
+using namespace std::chrono_literals;
+
+int main() {
+    auto conn = fabot::Robot::connect("127.0.0.1", 7557).get();
+    if (!conn) return 1;
+    auto robot = std::move(conn.value());
+    robot.wait_ready({"left_gripper"});
+
+    const auto& grip = robot.left_gripper();
+    const double before = grip.get_opening();
+
+    fabot::gripper::OpeningMove req;
+    req.target = 0.0;
+    req.mode = fabot::types::TimingMode::DURATION;
+    req.duration = 1.0;
+    auto op = grip.move_opening(req);
+    for (auto snap = op.get(); !snap.is_terminal(); snap = op.get()) {
+        std::this_thread::sleep_for(50ms);
+    }
+    const auto done = op.get();
+    if (!done.result || !done.result->success) {
+        std::cerr << "夹爪闭合失败\n";
+        return 1;
+    }
+    std::cout << before << " -> " << grip.get_opening() << '\n';
+    return 0;
+}
+```
+
+`target = 0.0` 是全闭。
+
+## API 速查索引
+
+### 开合、关节与限值
+
+| 入口 | 类型 | 默认超时 | 说明 |
+|------|------|----------|------|
+| [`get_opening`](#get_opening) | <ApiBadge kind="command" /> | `1000 ms` | 便捷重载返回 `double`；请求体重载返回 `Float64` |
+| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | 两种重载都返回 `JointState` |
+| [速度与力](#限值读写) | <ApiBadge kind="command" /> | `8000 ms` | `velocity_limit` 与 `force_limit` |
+| [加速度、jerk 与缺省时长](#限值读写) | <ApiBadge kind="command" /> | `1000 ms` | 其余三对 |
+
+### 伺服、运动、通道与事件
+
+| 入口 | 类型 | 超时 / 时限 | 资源锁 | 说明 |
+|------|------|-------------|--------|------|
+| [`servo_opening`](#servo_opening) | <ApiBadge kind="command" /> | `1000 ms` | — | 便捷重载返回 `double` |
+| [`servo_joint`](#servo_joint) | <ApiBadge kind="command" /> | `1000 ms` | — | 便捷重载收 `vector<double>`，请求体重载收 `Doubles` 并返回 `JointPositions` |
+| [`move_opening`](#move_opening) | <ApiBadge kind="operation" /> | 无 `default_timeout_ms` | `gripper` | 只收 [`OpeningMove`](#openingmove) |
+| [`move_joint`](#move_joint) | <ApiBadge kind="operation" /> | 无 `default_timeout_ms` | `gripper` | 只收 [`JointMove`](#jointmove) |
+| [`opening`](#opening) / [`joint`](#joint) | <ApiBadge kind="channel" /> | — | — | `on_frame` |
+| [`fault_changed`](#事件) / [`lifecycle_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 无模块专属事件 |
+
+## 方法与操作
+
+> 命名空间 `fabot::gripper`。超时都是 `std::chrono::milliseconds`。
+
+### 开合与关节读取
+
+#### get_opening
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] double get_opening(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::types::Float64 get_opening(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### get_joint
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+两种重载都返回 `fabot::types::JointState`。当前执行器上 `positions[0]` 等于开合度。
+
+```cpp
+[[nodiscard]] ::fabot::types::JointState get_joint(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::types::JointState get_joint(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+### 限值读写
+
+便捷重载收发 `double`，请求体重载收发 `Float64`。速度与力的默认超时是 **8000 ms**，另外三对是 **1000 ms**。都不占 `gripper` 锁。
+
+```cpp
+[[nodiscard]] double get_<param>(std::chrono::milliseconds timeout = /*见下表*/) const;
+[[nodiscard]] double set_<param>(double value, std::chrono::milliseconds timeout = /*见下表*/) const;
+
+[[nodiscard]] ::fabot::types::Float64 get_<param>(
+    const ::fabot::types::Empty& request, std::chrono::milliseconds timeout = /*见下表*/) const;
+[[nodiscard]] ::fabot::types::Float64 set_<param>(
+    const ::fabot::types::Float64& request, std::chrono::milliseconds timeout = /*见下表*/) const;
+```
+
+| 读命令 | 写命令 | 默认超时 | 说明 |
+|--------|--------|----------|------|
+| `get_velocity_limit` | `set_velocity_limit` | `8000 ms` | 归一化开合度/秒 |
+| `get_force_limit` | `set_force_limit` | `8000 ms` | 力上限，返回生效值 |
+| `get_acceleration_limit` | `set_acceleration_limit` | `1000 ms` | 同一轴上的加速度上限 |
+| `get_jerk_limit` | `set_jerk_limit` | `1000 ms` | 同一轴上的 jerk 上限 |
+| `get_default_duration` | `set_default_duration` | `1000 ms` | `TimingMode::DEFAULT` 的缺省时长（秒） |
+
+把上表的毫秒数写进 `std::chrono::milliseconds{...}`。例如速度上限：
+
+```cpp
+[[nodiscard]] double set_velocity_limit(
+    double value,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{8000}) const;
+```
+
+### 实时伺服
+
+#### servo_opening
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+下发一次开合度目标，不建立会话。
+
+```cpp
+[[nodiscard]] double servo_opening(
+    double value,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::types::Float64 servo_opening(
+    const ::fabot::types::Float64& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### servo_joint
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+便捷重载收 `std::vector<double>` 并返回 `std::vector<double>`。请求体重载收 `Doubles`，返回 `JointPositions`。
+
+```cpp
+[[nodiscard]] std::vector<double> servo_joint(
+    const std::vector<double>& values,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::types::JointPositions servo_joint(
+    const ::fabot::types::Doubles& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+### 开合运动操作
+
+两个 Operation **只接收请求体**，没有 `timeout` 参数，也没有服务端默认时限。它们占用本侧 `gripper`（`queue`），可取消。句柄是 `id()` / `get()` / `cancel()` / `on_event()`。快照的 `feedback` 为 `Progress`，`result` 为 `Outcome`，二者都是 `std::optional`。
+
+:::note 请求体里的共用时序字段
+`mode` 默认 `TimingMode::DEFAULT`。`duration`、`velocity`、`acceleration`、`jerk`、`wait_timeout`、`tolerance` 默认 `0.0`。`duration` 只在 `DURATION` 下作为轨迹时长，且须大于 0。`VELOCITY` 下 `velocity` 须在 (0, 1]。`tolerance` 与 `wait_timeout` 为 0 时沿用槽位缺省。
+:::
+
+#### move_opening
+
+<ApiMetaBar kind="operation" resource="gripper · queue" cancellable />
+
+```cpp
+[[nodiscard]] MoveOpeningOperation move_opening(
+    const ::fabot::gripper::OpeningMove& request) const;
+```
+
+**参数**：[`OpeningMove`](#openingmove) · **返回**：`MoveOpeningOperation`
+
+#### move_joint
+
+<ApiMetaBar kind="operation" resource="gripper · queue" cancellable />
+
+`request.target` 是 `std::unique_ptr<fabot::types::Doubles>`，使用前必须非空，且 `values.size() == 1`。
+
+```cpp
+[[nodiscard]] MoveJointOperation move_joint(
+    const ::fabot::gripper::JointMove& request) const;
+```
+
+**参数**：[`JointMove`](#jointmove) · **返回**：`MoveJointOperation`
+
+## 数据通道
+
+默认 `fabot::client::QosProfile::Latest`。通道提供 `id()`、`descriptor()`、`on_frame(cb)`、`renew()`、`close()`。
+
+| 方法 | 通道类 | 帧 payload | 说明 |
+|------|--------|------------|------|
+| [`opening`](#opening) | `OpeningChannel` | `Float64` | `value` 为开合度 |
+| [`joint`](#joint) | `JointChannel` | `JointState` | 关节采样 |
+
+#### opening
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] OpeningChannel opening(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+#### joint
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] JointChannel joint(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+```cpp
+auto ch = robot.left_gripper().opening();
+auto sub = ch.on_frame([](fabot::gripper::OpeningChannelEvent ev) {
+    if (const auto* frame = std::get_if<fabot::gripper::OpeningChannelFrame>(&ev)) {
+        std::cout << frame->sequence << ' ' << frame->payload.value << '\n';
+    }
+});
+sub.reset();
+ch.close();
+```
+
+## 事件
+
+没有模块专属事件。`robot.left_gripper().events()` / `robot.right_gripper().events()` 返回 `GripperEvents`。
+
+:::warning 回调线程约束
+回调运行在 SDK I/O 线程，禁止调用同步代理方法。参数是 `Result<T>`，读取前先判断成功。
+:::
+
+| 入口 | 回调参数 | 说明 |
+|------|----------|------|
+| `events().fault_changed().subscribe(cb)` | `Result<FaultChangedEvent>` | 该夹爪的故障集合 |
+| `events().lifecycle_changed().subscribe(cb)` | `Result<fabot::client::LifecycleChangedEvent>` | 生命周期或健康度 |
+| `events().subscribe(cb)` | `Result<fabot::client::Event>` | 通配订阅 |
+
+## 数据类型与枚举
+
+定义在 `<fabot/generated/gripper_generated.h>`，`using OpeningMove = OpeningMoveT`。
+
+### OpeningMove
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `target` | `double` | `0.0` | 目标开合度 |
+| `tolerance` | `double` | `0.0` | 到位容差；`0` 沿用缺省 |
+| `wait_timeout` | `double` | `0.0` | 等待预算（秒）；`0` 沿用缺省 |
+| `mode` | `fabot::types::TimingMode` | `DEFAULT` | 时序模式 |
+| `velocity` | `double` | `0.0` | 归一化开合度/秒 |
+| `acceleration` | `double` | `0.0` | 加速度约束 |
+| `jerk` | `double` | `0.0` | jerk 约束 |
+| `duration` | `double` | `0.0` | 轨迹时长（秒） |
+
+### JointMove
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `target` | `std::unique_ptr<fabot::types::Doubles>` | `nullptr` | 必须非空，`values` 长度为 1 |
+| `tolerance` / `wait_timeout` / `mode` / `velocity` / `acceleration` / `jerk` / `duration` | 同 [`OpeningMove`](#openingmove) | 同左 | 时序字段相同 |
+
+## 状态、故障与资源并发
+
+### 状态说明
+
+没有可查询的状态袋字段。`get_slot_status()` 仍在公共骨架里，但解析结果没有业务字段。开合度用 `get_opening()` 或通道。
+
+### 资源锁与并发
+
+| 资源 | 策略 | 占用成员 | 不占资源 |
+|------|------|----------|----------|
+| `gripper` | `queue` | `move_opening`、`move_joint` | 全部 Command |
+
+左右互不阻塞。同一侧的运动排队，`cancel()` 可取消。
+
+### 错误与故障排查
+
+开合度超出 [0, 1]、`JointMove.target` 为空或长度不是 1、`DURATION` 下 `duration <= 0`、`VELOCITY` 下 `velocity` 不在 (0, 1]，都会被拒绝。传输失败或超时抛异常。`robot.left_gripper().get_faults()` 返回该模块的故障袋。
+
+<ApiDetails summary="公共 Proxy 成员（所有能力槽位通用）">
+
+`GripperProxy` 具备所有能力 Proxy 共有的骨架成员，详见 [C++ API 参考总览 · 统一的 Proxy 骨架](./index.md#统一的-proxy-骨架)：
+
+- **健康与生命周期**：`health()`、`get_lifecycle()`、`get_slot_status()`、`get_faults()`、`self_check()`、`ping()`
+- **句柄与配置**：`handle()`、`events()`、`get_config()`、`set_config()`
+
+</ApiDetails>
+
+## 相关
+
+- [C++ 夹爪示例](../examples/gripper.md)
+- [C++ API 参考总览](./index.md) · [核心类型与枚举](./types.md)
+- [与 Python 的差异](../usage/testing/migration.md)
+- [Python 夹爪参考](../../python/reference/gripper.md)

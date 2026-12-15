@@ -1,0 +1,512 @@
+---
+title: ROS 2 服务 Ros2
+status: draft
+description: C++ ROS 2 服务参考。图查询双重载、话题、参数与 send_goal。send_goal 占用 goal，策略 queue，时限 30000 ms，可取消。入口 robot.services().ros2()。
+owner: fabot-core
+updated: 2026-12-14
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# ROS 2 服务 Ros2
+
+<ApiHeader
+  id="fabot_ros2"
+  slots={['robot.services().ros2()']}
+  domain="service"
+  version="0.1.0"
+  resource="goal (queue)"
+  importPath="#include <fabot/services.hpp>"
+  summary="fabot::Ros2ServiceHandle 继承 FabotRos2Proxy。便捷重载返回展开后的值，request 重载返回包装类型。句柄上的 get_config / set_config 使用 Ros2Config，set_config 返回 void。"
+  traits={[
+    { label: '14 Commands · 双重载', kind: 'command' },
+    { label: '1 Operation', kind: 'operation' },
+    { label: '1 Channel', kind: 'channel' },
+    { label: '进程控制', kind: 'property' },
+  ]}
+/>
+
+## 核心概念与工作模型
+
+`robot.services().ros2()` 的服务 id 为 `fabot_ros2`。图查询是短命令；`send_goal` 排队占用 `goal`。进程启停的内部超时是 25000 ms。
+
+```mermaid
+flowchart LR
+    Handle["robot.services().ros2()"] --> Graph["图查询与参数"]
+    Handle --> Topics["发布 / 订阅"]
+    Handle --> Goal["send_goal\ngoal · queue"]
+    Topics --> Chan["messages"]
+```
+
+- **便捷重载的 `include_hidden` 与 `wait_ms` 没有默认值。** request 重载里 `GraphQuery` / `NameQuery` / `NodeRef` 的字段默认是 `include_hidden=false`、`wait_ms=200`。命令超时默认 `3000` ms。
+- **便捷重载返回 `unique_ptr` 向量，使用前判空。** request 重载返回 `NodeList` / `TopicList` / `ServiceList` / `ActionList`，元素同样是 `unique_ptr`。
+- **`call_service` 便捷重载有两个时间参数。** `timeout_ms` 写入请求（必填）；`timeout` 是命令超时，默认 `10000` ms。request 重载返回 `CallReply`，便捷重载返回 payload 字符串。
+- **`send_goal` 没有命令超时参数。** `timeout_ms` 写入 `Goal`（结构体字段默认 `30000`）。操作时限 `30000` ms，资源 `goal`，策略 `queue`，可取消。`SendGoalOperation` 提供 `id()`、`get()`、`cancel()`，用 `is_terminal()` 判断终态，没有 `wait()`。
+- **没有 `listen()`，也没有 `edit_config()`。** 订阅后用 `messages()` 的帧回调读取。`set_config` 整份写回，返回 `void`。
+- 节点配置只在进程启动时读取，写回后调用 `restart()`。
+
+## 快速上手
+
+```cpp
+#include <iostream>
+#include <fabot/robot.hpp>
+
+int main() {
+    auto conn = fabot::Robot::connect("127.0.0.1", 7557).get();
+    if (!conn) return 1;
+    auto robot = std::move(conn.value());
+
+    auto& ros = robot.services().ros2();
+    if (!ros.is_running()) ros.start();
+    for (const auto& node : ros.list_nodes(false, 200)) {
+        if (node) std::cout << node->name << ' ' << node->namespace_ << '\n';
+    }
+    return 0;
+}
+```
+
+## API 速查索引
+
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`list_nodes`](#list_nodes) | <ApiBadge kind="command" /> | `3000 ms` | — | 列节点 |
+| [`node_info`](#node_info) | <ApiBadge kind="command" /> | `3000 ms` | — | 节点端点 |
+| [`list_topics`](#list_topics) | <ApiBadge kind="command" /> | `3000 ms` | — | 列话题 |
+| [`topic_info`](#topic_info) | <ApiBadge kind="command" /> | `3000 ms` | — | 话题端点 |
+| [`list_services`](#list_services) | <ApiBadge kind="command" /> | `3000 ms` | — | 列服务 |
+| [`service_type`](#service_type) | <ApiBadge kind="command" /> | `3000 ms` | — | 服务类型名 |
+| [`list_actions`](#list_actions) | <ApiBadge kind="command" /> | `3000 ms` | — | 列动作 |
+| [`call_service`](#call_service) | <ApiBadge kind="command" /> | `10000 ms` | — | 调用服务 |
+| [`publish`](#publish) | <ApiBadge kind="command" /> | `3000 ms` | — | 发布 |
+| [`subscribe`](#subscribe) | <ApiBadge kind="command" /> | `3000 ms` | — | 订阅 |
+| [`unsubscribe`](#unsubscribe) | <ApiBadge kind="command" /> | `3000 ms` | — | 退订 |
+| [`list_parameters`](#list_parameters) | <ApiBadge kind="command" /> | `3000 ms` | — | 列参数 |
+| [`get_parameter`](#get_parameter) | <ApiBadge kind="command" /> | `3000 ms` | — | 读参数 |
+| [`set_parameter`](#set_parameter) | <ApiBadge kind="command" /> | `10000 ms` | — | 写参数 |
+| [`send_goal`](#send_goal) | <ApiBadge kind="operation" /> | `30000 ms` | `goal` | 动作目标 |
+| [`messages`](#messages) | <ApiBadge kind="channel" /> | — | — | 消息流 |
+| [`start`](#start) | <ApiBadge kind="command" /> | `25000 ms` | — | 启动 |
+| [`stop`](#stop) | <ApiBadge kind="command" /> | `25000 ms` | — | 停止 |
+| [`restart`](#restart) | <ApiBadge kind="command" /> | `25000 ms` | — | 重启 |
+| [`state`](#state) | <ApiBadge kind="command" /> | — | — | `ServiceState` |
+| [`is_running`](#is_running) | <ApiBadge kind="command" /> | — | — | 是否在运行 |
+| [`get_config`](#get_config) | <ApiBadge kind="command" /> | — | — | 读 `Ros2Config` |
+| [`set_config`](#set_config) | <ApiBadge kind="command" /> | — | — | 整份写回 |
+| [`fault_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 故障变化 |
+| [`lifecycle_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 生命周期变化 |
+
+头文件：`<fabot/services.hpp>`、`<fabot/capabilities/fabot_ros2/fabot_ros2_proxy.hpp>`。命名空间 `fabot::fabot_ros2`（代理）与 `fabot::ros2`（数据类型）。
+
+## 方法
+
+### 图查询
+
+便捷重载的 `include_hidden`、`wait_ms` 必填。命令超时默认 `3000` ms。
+
+#### list_nodes
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] std::vector<std::unique_ptr<::fabot::ros2::NodeName>> list_nodes(
+    bool include_hidden, std::uint32_t wait_ms,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::ros2::NodeList list_nodes(
+    const ::fabot::ros2::GraphQuery& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+`NodeList.nodes` 为 `unique_ptr` 向量。[`NodeName`](#nodename) 的命名空间字段是 `namespace_`。
+
+#### node_info
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::ros2::NodeInfo node_info(
+    const std::string& name, bool include_hidden, std::uint32_t wait_ms,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::ros2::NodeInfo node_info(
+    const ::fabot::ros2::NameQuery& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+#### list_topics
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] std::vector<std::unique_ptr<::fabot::ros2::TopicEndpoint>> list_topics(
+    bool include_hidden, std::uint32_t wait_ms,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::ros2::TopicList list_topics(
+    const ::fabot::ros2::GraphQuery& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+#### topic_info
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::ros2::TopicInfo topic_info(
+    const std::string& name, bool include_hidden, std::uint32_t wait_ms,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::ros2::TopicInfo topic_info(
+    const ::fabot::ros2::NameQuery& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+#### list_services
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] std::vector<std::unique_ptr<::fabot::ros2::ServiceEndpoint>> list_services(
+    bool include_hidden, std::uint32_t wait_ms,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::ros2::ServiceList list_services(
+    const ::fabot::ros2::GraphQuery& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+#### service_type
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] std::string service_type(
+    const std::string& name, bool include_hidden, std::uint32_t wait_ms,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::ros2::TypeName service_type(
+    const ::fabot::ros2::NameQuery& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+便捷重载返回类型名字符串。request 重载的 `TypeName.message_type` 是同一字符串。
+
+#### list_actions
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] std::vector<std::unique_ptr<::fabot::ros2::ActionEndpoint>> list_actions(
+    bool include_hidden, std::uint32_t wait_ms,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::ros2::ActionList list_actions(
+    const ::fabot::ros2::GraphQuery& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+### 服务调用
+
+#### call_service
+
+<ApiMetaBar kind="command" timeout="10000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] std::string call_service(
+    const std::string& name, const std::string& message_type, const std::string& payload,
+    std::uint32_t timeout_ms,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
+
+[[nodiscard]] ::fabot::ros2::CallReply call_service(
+    const ::fabot::ros2::Call& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
+```
+
+`Call.timeout_ms` 默认 `5000`。便捷重载必须传入 `timeout_ms`。`CallReply.payload` 即便捷重载的返回值。
+
+### 话题
+
+#### publish
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::types::Empty publish(
+    const std::string& name, const std::string& message_type, const std::string& payload,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::types::Empty publish(
+    const ::fabot::ros2::Publication& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+#### subscribe
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] std::string subscribe(
+    const std::string& name, const std::string& message_type,
+    std::uint8_t reliability, std::uint32_t depth,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::ros2::SubscriptionLease subscribe(
+    const ::fabot::ros2::Subscribe& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+`reliability` 与 `depth` 在便捷重载上必填。`Subscribe` 的字段默认是 `reliability=0`、`depth=10`。便捷重载返回租约 id；request 重载返回 `SubscriptionLease.subscription_id`。
+
+#### unsubscribe
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::types::Empty unsubscribe(
+    const std::string& subscription_id,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::types::Empty unsubscribe(
+    const ::fabot::ros2::Unsubscribe& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+### 参数
+
+#### list_parameters
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] std::vector<std::string> list_parameters(
+    const std::string& node, bool include_hidden, std::uint32_t wait_ms,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::ros2::ParameterList list_parameters(
+    const ::fabot::ros2::NodeRef& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+`ParameterList.names` 是便捷重载返回的名字列表。`NodeRef` 字段默认 `include_hidden=false`、`wait_ms=200`。
+
+#### get_parameter
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] std::string get_parameter(
+    const std::string& node, const std::string& name,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::ros2::ParameterValue get_parameter(
+    const ::fabot::ros2::ParameterRead& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+#### set_parameter
+
+<ApiMetaBar kind="command" timeout="10000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] std::string set_parameter(
+    const std::string& node, const std::string& name, const std::string& payload,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
+
+[[nodiscard]] ::fabot::ros2::ParameterValue set_parameter(
+    const ::fabot::ros2::ParameterWrite& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
+```
+
+### 动作目标
+
+#### send_goal
+
+<ApiMetaBar kind="operation" timeout="30000 ms" resource="goal · queue" cancellable overloads="双重载" />
+
+```cpp
+[[nodiscard]] SendGoalOperation send_goal(
+    const std::string& name, const std::string& message_type,
+    const std::string& payload, std::uint32_t timeout_ms) const;
+
+[[nodiscard]] SendGoalOperation send_goal(const ::fabot::ros2::Goal& request) const;
+```
+
+`Goal.timeout_ms` 默认 `30000`。快照的 `feedback` / `result` / `error` 是 `std::optional`。`result` 为 [`GoalOutcome`](#goaloutcome)，`feedback` 为 [`GoalProgress`](#goalprogress)。
+
+```cpp
+auto op = robot.services().ros2().send_goal(
+    "/navigate_to_pose", "nav2_msgs/action/NavigateToPose", "{}", 30000);
+const auto snap = op.get();
+if (snap.is_terminal() && snap.result) {
+    std::cout << snap.result->payload << '\n';
+}
+```
+
+### 进程控制
+
+`start` / `stop` / `restart` 没有超时参数，实现里的控制超时是 25000 ms。
+
+#### start
+
+<ApiMetaBar kind="command" timeout="25000 ms" />
+
+```cpp
+void start();
+```
+
+#### stop
+
+<ApiMetaBar kind="command" timeout="25000 ms" />
+
+```cpp
+void stop();
+```
+
+#### restart
+
+<ApiMetaBar kind="command" timeout="25000 ms" />
+
+```cpp
+void restart();
+```
+
+#### state
+
+<ApiMetaBar kind="command" />
+
+```cpp
+[[nodiscard]] fabot::client::ServiceState state() const;
+```
+
+没有该服务的行时，返回的快照只填了 `service_id`（`fabot_ros2`）。字段见 [平台服务概览](./index.md)。
+
+#### is_running
+
+<ApiMetaBar kind="command" />
+
+```cpp
+[[nodiscard]] bool is_running() const;
+```
+
+### 节点配置
+
+句柄上的配置方法盖过代理里按域字符串读写的那一组。域为 `node`。写回后调用 `restart()`。
+
+#### get_config
+
+<ApiMetaBar kind="command" />
+
+```cpp
+[[nodiscard]] fabot::services::ros2::Ros2Config get_config() const;
+```
+
+#### set_config
+
+<ApiMetaBar kind="command" />
+
+```cpp
+void set_config(const fabot::services::ros2::Ros2Config& config) const;
+```
+
+整份写回，返回 `void`。没有 `only_domains`。
+
+## 数据通道
+
+### messages
+
+<ApiMetaBar kind="channel" />
+
+通道 id `fabot_ros2.messages`。`qos` 默认 `QosProfile::Latest`。帧回调收到 `variant<MessagesChannelFrame, OperationError>`。`payload` 为 [`TopicMessage`](#topicmessage)。
+
+```cpp
+[[nodiscard]] MessagesChannel messages(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+```cpp
+auto channel = robot.services().ros2().messages();
+auto sub = channel.on_frame([](fabot::fabot_ros2::MessagesChannelEvent event) {
+    if (const auto* frame = std::get_if<fabot::fabot_ros2::MessagesChannelFrame>(&event)) {
+        std::cout << frame->payload.topic << '\n';
+    }
+});
+```
+
+## 事件
+
+没有专属业务事件。`events()` 提供 `fault_changed` 与 `lifecycle_changed`。进程状态走整机的 `service_state_changed`，见 [平台服务概览](./index.md)。
+
+:::warning 回调线程约束
+回调在 SDK I/O 线程执行，禁止调用 `send_goal` 或 `start`。
+:::
+
+## 数据类型与枚举
+
+`NodeName` 等名称是生成表的别名。含 `unique_ptr` 的向量在使用前判空。
+
+### NodeName
+
+`name`、`namespace_`（C++ 关键字，字段名带下划线）。
+
+### NodeInfo
+
+`name`；`publishers` / `subscribers` 为 `unique_ptr<TopicEndpoint>` 向量；`services`、`actions` 同理。
+
+### TopicEndpoint
+
+`name` 与 `types`。`ServiceEndpoint`、`ActionEndpoint` 相同。
+
+### TopicInfo
+
+`name`、`types`，以及 `publishers` / `subscribers`（`unique_ptr<EndpointInfo>`）。`EndpointInfo` 含 `node` 与 `message_type`。
+
+### TopicMessage
+
+`subscription_id`、`topic`、`message_type`、`stamp_ns`（默认 `0`）、`payload`。
+
+### Goal
+
+`name`、`message_type`、`payload`、`timeout_ms`（默认 `30000`）。
+
+### GoalProgress
+
+`payload`。反馈。
+
+### GoalOutcome
+
+`payload`。终态结果。
+
+### Call
+
+`name`、`message_type`、`payload`、`timeout_ms`（默认 `5000`）。
+
+### Subscribe
+
+`name`、`message_type`、`reliability`（默认 `0`）、`depth`（默认 `10`）。
+
+### Ros2Config
+
+`fabot::services::ros2::Ros2Config`，域 `node`。`NodeConfig.node_name` 默认 `"fabot_ros2"`，`namespace_` 默认 `""`。
+
+## 状态、故障与资源并发
+
+### 资源锁与并发
+
+| 资源 | 策略 | 占用成员 | 不占资源 |
+|------|------|----------|----------|
+| `goal` | `queue` | `send_goal` | 其余命令、`messages`、进程控制 |
+
+<ApiDetails summary="公共 Proxy 成员（健康与生命周期）">
+
+- **健康与生命周期**：`health()`、`get_lifecycle()`、`get_slot_status()`、`get_faults()`、`self_check()`、`ping()`
+- **句柄**：`handle()`、`events()`
+
+</ApiDetails>
+
+## 相关
+
+- [平台服务概览](./index.md)
+- [服务配置](../../usage/configuration/services.md)
+- [命令与长时操作](../../usage/basics/commands-operations.md)
+- [运行环境配置](./ros2_environment.md)
+- [Python ROS 2 服务](../../../python/reference/services/ros2.md)
