@@ -3,7 +3,7 @@ title: 灵巧手 Hand
 status: draft
 description: C++ 灵巧手参考：HandProxy 的 17 个 Command（便捷 / request 双重载）、3 个只收 request 的运动 Operation、3 路通道。左右手 API 相同、队列独立；开合度 0 为关闭配置、1 为打开配置。速度 / 力写入默认 8000 ms，到位等待缺省 10 秒。
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-16
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -123,12 +123,12 @@ int main() {
 
 ## 代理属性
 
-`HandProxy` 没有 `side()`。侧别由入口区分，与 Python 属性 `side` 的取值对应：
+`side()` 返回 `"left"` 或 `"right"`，与入口一致：
 
 | 名称 | C++ 入口 | 说明 |
 |------|----------|------|
-| 左手 | `robot.left_hand()` | 独立 `HandProxy`，Python `side` 为 `"left"` |
-| 右手 | `robot.right_hand()` | 同一套 API，独立 `hand` 队列，Python `side` 为 `"right"` |
+| 左手 | `robot.left_hand()` | 独立 `HandProxy`，`side()` 返回 `"left"` |
+| 右手 | `robot.right_hand()` | 同一套 API，独立 `hand` 队列，`side()` 返回 `"right"` |
 
 ## 方法与操作
 

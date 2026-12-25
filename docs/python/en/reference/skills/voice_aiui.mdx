@@ -3,7 +3,7 @@ title: Voice Semantics VoiceAiui
 status: draft
 description: "VoiceAiui skill reference: transcript, intent, and spoken replies. speak holds speaker with policy reject, a 30000 ms deadline, and cancellation."
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-16
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -40,7 +40,7 @@ flowchart LR
 
 - **`speak` deadline is 30000 milliseconds.** The call has no `timeout_ms`. The declared operation deadline is `30000` ms. It locks resource `speaker` with policy `reject`: a new `speak` is rejected while one is active, not queued. The operation can be cancelled.
 - **`stop` interrupts playback only.** It does not close microphone capture.
-- **Two status shapes.** `status()` is the light bag; `activity` is the string enum [`Activity`](#activity). `get_status()` returns the wire snapshot: `activity` is the integer [`VoiceActivity`](#voiceactivity), plus `last_error`. `get_state` is an alias of `get_status`.
+- **Two status shapes.** `status()` is the light bag; `activity` is the string enum [`Activity`](#activity). `get_status()` returns the wire snapshot: `activity` is the integer [`VoiceActivity`](#voiceactivity), plus `last_error`. There is no `get_state`.
 - **Field names** on this page are snake_case (`speaker_id`). Generated objects also accept the camelCase alias (`speakerId`).
 
 ## Quick Start
@@ -72,7 +72,7 @@ with Robot.connect() as robot:
 | [`set_auto_answer`](#set_auto_answer) | <ApiBadge kind="command" /> | `1000 ms` | — | Auto-answer switch |
 | [`set_play_intent_audio`](#set_play_intent_audio) | <ApiBadge kind="command" /> | `1000 ms` | — | Intent-audio switch |
 | [`get_settings`](#get_settings) | <ApiBadge kind="command" /> | `1000 ms` | — | Read the two switches |
-| [`get_status`](#get_status) | <ApiBadge kind="command" /> | `1000 ms` | — | Wire snapshot; alias `get_state` |
+| [`get_status`](#get_status) | <ApiBadge kind="command" /> | `1000 ms` | — | Wire snapshot |
 | [`transcript`](#transcript) | <ApiBadge kind="channel" /> | — | — | Transcript stream |
 | [`intent`](#intent) | <ApiBadge kind="channel" /> | — | — | Intent stream |
 | [`fault_changed`](#events) | <ApiBadge kind="event" /> | — | — | Fault set changed |
@@ -187,9 +187,9 @@ get_settings(*, timeout_ms: int = 1000) -> SettingsApplied
 
 ### get_status
 
-<ApiMetaBar kind="command" timeout="1000 ms" alias="get_state" />
+<ApiMetaBar kind="command" timeout="1000 ms" />
 
-Reads the wire snapshot and does not lock `speaker`. `get_state` is the same method.
+Reads the wire snapshot and does not lock `speaker`.
 
 ```python
 get_status(*, timeout_ms: int = 1000) -> StatusApplied
@@ -201,7 +201,7 @@ get_status(*, timeout_ms: int = 1000) -> StatusApplied
 
 ```python
 bag = robot.skills.voice_aiui.status()
-snap = robot.skills.voice_aiui.get_state()
+snap = robot.skills.voice_aiui.get_status()
 ```
 
 ## Channels

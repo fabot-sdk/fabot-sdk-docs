@@ -3,7 +3,7 @@ title: 语音语义 VoiceAiui
 status: draft
 description: 语音语义技能参考：转写、意图与语义播报。speak 占用 speaker，策略 reject，Operation 时限 30000 ms，可取消。
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-16
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -40,7 +40,7 @@ flowchart LR
 
 - **`speak` 的时限是 30000 毫秒。** 调用本身没有 `timeout_ms`。操作声明的截止时间是 `30000` ms，占用资源 `speaker`，策略 `reject`：已有播报时新的 `speak` 会被拒绝而不是排队。操作可取消。
 - **`stop` 只打断播报**，不关闭麦克风采集。
-- **两份状态不要混用。** `status()` 是轻量状态袋，`activity` 为字符串枚举 [`Activity`](#activity)。`get_status()` 返回链路上的快照，`activity` 是 [`VoiceActivity`](#voiceactivity) 的整数值，并多一个 `last_error`。`get_state` 是 `get_status` 的别名。
+- **两份状态不要混用。** `status()` 是轻量状态袋，`activity` 为字符串枚举 [`Activity`](#activity)。`get_status()` 返回链路上的快照，`activity` 是 [`VoiceActivity`](#voiceactivity) 的整数值，并多一个 `last_error`。没有 `get_state`。
 - **字段名**用下划线（`speaker_id`），生成对象同时接受驼峰别名（`speakerId`）。
 
 ## 快速上手
@@ -72,7 +72,7 @@ with Robot.connect() as robot:
 | [`set_auto_answer`](#set_auto_answer) | <ApiBadge kind="command" /> | `1000 ms` | — | 自动应答开关 |
 | [`set_play_intent_audio`](#set_play_intent_audio) | <ApiBadge kind="command" /> | `1000 ms` | — | 意图音频开关 |
 | [`get_settings`](#get_settings) | <ApiBadge kind="command" /> | `1000 ms` | — | 读取自动应答与意图音频开关 |
-| [`get_status`](#get_status) | <ApiBadge kind="command" /> | `1000 ms` | — | 读取链路快照；别名 `get_state` |
+| [`get_status`](#get_status) | <ApiBadge kind="command" /> | `1000 ms` | — | 读取链路快照 |
 | [`transcript`](#transcript) | <ApiBadge kind="channel" /> | — | — | 转写流 |
 | [`intent`](#intent) | <ApiBadge kind="channel" /> | — | — | 意图流 |
 | [`fault_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 故障集合变化 |
@@ -187,9 +187,9 @@ get_settings(*, timeout_ms: int = 1000) -> SettingsApplied
 
 ### get_status
 
-<ApiMetaBar kind="command" timeout="1000 ms" alias="get_state" />
+<ApiMetaBar kind="command" timeout="1000 ms" />
 
-读取链路快照，不占用 `speaker`。`get_state` 与它是同一方法。
+读取链路快照，不占用 `speaker`。
 
 ```python
 get_status(*, timeout_ms: int = 1000) -> StatusApplied
@@ -201,7 +201,7 @@ get_status(*, timeout_ms: int = 1000) -> StatusApplied
 
 ```python
 bag = robot.skills.voice_aiui.status()
-snap = robot.skills.voice_aiui.get_state()
+snap = robot.skills.voice_aiui.get_status()
 ```
 
 ## 数据通道

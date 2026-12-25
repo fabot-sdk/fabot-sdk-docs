@@ -2,12 +2,12 @@
 title: Troubleshooting
 status: draft
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-17
 ---
 
 # Troubleshooting
 
-C++ troubleshooting organised by symptom. General approach: a failing sync call throws `std::runtime_error` (message only) — go through the transport layer for `Result::error().code`; use `robot.state()` for robot state and `robot.faults()` for faults.
+C++ troubleshooting organised by symptom. General approach: a failing sync call throws `fabot::client::SdkError` (a `std::runtime_error`); the code is `code`, and the failure reason and advice are `diagnostics.description` and `diagnostics.advice` (the transport layer exposes the same fields on `Result::error()`), see [Error Handling](./usage/diagnostics/errors.md). Use `robot.status()` for robot state and `robot.faults()` for faults.
 
 ## Cannot connect
 
@@ -28,7 +28,7 @@ When the `Result` from `fabot::Robot::connect(...).get()` is false, read `error(
 
 - The slot is not enabled, not marked essential, or has no bound adapter — `wait_ready` only waits for slots satisfying all three;
 - Narrow it explicitly: `robot.wait_ready({"left_arm"})`;
-- Inspect `robot.state().health` and `robot.faults()` to find the failing domain.
+- Inspect `robot.status().health` and `robot.faults()` to find the failing domain.
 
 ## A call throws std::logic_error
 

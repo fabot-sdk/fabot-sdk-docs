@@ -3,7 +3,7 @@ title: Usage Overview
 status: draft
 description: A guide to the C++ SDK's usage chapters — connection, commands and operations, events and channels, status and faults, configuration, mock and migrating from Python.
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-24
 ---
 
 # Usage Overview
@@ -43,8 +43,8 @@ This chapter covers the mechanisms both SDKs share, and how they look in C++. It
 | Page | Contents |
 |------|----------|
 | [Configuration Management](./configuration/configuration.md) | Untyped and typed config, CAS |
-| [Skills and Extensions](./configuration/skills.md) | The two `robot.skills()` skills |
-| [Platform Services](./configuration/services.md) | Service start/stop, state, config |
+| [Skills and Extensions](./configuration/skills.md) | The six `robot.skills()` skills, including [frame alignment](../reference/skills/frame_align.md), [joystick teleoperation](../reference/skills/joystick_teleop.md), [VR teleoperation](../reference/skills/vr_teleop.md) and [dataset recording](../reference/skills/dataset_record.md) |
+| [Platform Services](./configuration/services.md) | Start/stop and config for `ros2`, `obs_collector`, [host](../reference/services/host.md), [tf](../reference/services/tf.md), [urdf](../reference/services/urdf.md), `ocs2`, [`xrt`](../reference/services/xrt.md) |
 
 ### Testing and migration
 

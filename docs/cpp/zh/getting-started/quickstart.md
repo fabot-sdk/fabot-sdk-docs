@@ -3,7 +3,7 @@ title: 第一个 C++ 程序
 status: draft
 description: 用 C++ SDK 从零跑通一个程序：建 CMake 工程、用 Robot::mock() 离线冒烟、Robot::connect 连接机器人、wait_ready 等槽位、读整机状态并调用一个能力。
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-25
 ---
 
 # 第一个 C++ 程序
@@ -66,7 +66,7 @@ $ ./build/hello_fabot
 预期形如：
 
 ```console
-sdk version: 1.2.0-dev.16
+sdk version: 1.2.0-dev.19
 voice adapter: true
 ```
 
@@ -94,11 +94,11 @@ int main()
     auto robot = std::move(result.value());
     robot.wait_ready();                       // 等待已绑定且必需的槽位就绪
 
-    const auto state = robot.state();
-    std::cout << "platform: " << robot.version() << '\n';
+    const auto status = robot.status();
+    std::cout << "system: " << robot.info().system_version << '\n';
     std::cout << "sdk: " << fabot::Robot::sdk_version() << '\n';
-    std::cout << "mode: " << static_cast<int>(state.mode)
-              << " health: " << static_cast<int>(state.health) << '\n';
+    std::cout << "mode: " << static_cast<int>(status.mode)
+              << " health: " << static_cast<int>(status.health) << '\n';
 
     robot.close();
     return 0;
@@ -123,8 +123,8 @@ const char* mode_name(fabot::client::RobotMode mode)
 预期输出（值随现场状态变化）：
 
 ```console
-platform: 1.2.0-dev.16
-sdk: 1.2.0-dev.16
+system: 1.2.0-dev.19
+sdk: 1.2.0-dev.19
 mode: 1 health: 1
 ```
 
@@ -178,11 +178,11 @@ int main()
     auto robot = std::move(result.value());
     robot.wait_ready();
 
-    const auto state = robot.state();
-    std::cout << "platform: " << robot.version() << '\n';
+    const auto status = robot.status();
+    std::cout << "system: " << robot.info().system_version << '\n';
     std::cout << "sdk: " << fabot::Robot::sdk_version() << '\n';
-    std::cout << "mode: " << static_cast<int>(state.mode)
-              << " health: " << static_cast<int>(state.health) << '\n';
+    std::cout << "mode: " << static_cast<int>(status.mode)
+              << " health: " << static_cast<int>(status.health) << '\n';
 
     if (robot.has_adapter("screen")) {
         robot.screen().show_text("Hello, fabot!");

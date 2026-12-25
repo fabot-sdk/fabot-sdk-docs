@@ -1,0 +1,348 @@
+---
+title: VR 遥操 VrTeleop
+status: draft
+description: VR 遥操技能参考：入口 robot.skills.vr_teleop。open_session 必须传入 protocol_major。默认只开预览，真机跟随默认关闭。机载 PICO 预览需要 robot.services.xrt。
+owner: fabot-core
+updated: 2026-12-24
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# VR 遥操 VrTeleop
+
+<ApiHeader
+  id="fabot_vr_teleop"
+  slots={['robot.skills.vr_teleop']}
+  domain="motion"
+  version="1.2.0"
+  resource="session_transition"
+  importPath="from fabot.skills.vr_teleop import VrTeleop, ControlGrant, VrTeleopConfig"
+  summary="打开 VR 预览会话，再按现场授权申请接管。open_session 必须带 protocol_major。省略特殊模式时仍走技能会话。"
+  traits={[
+    { label: '8 Commands', kind: 'command' },
+    { label: '3 Operations', kind: 'operation' },
+    { label: '1 Channel', kind: 'channel' },
+    { label: '支持 status()', kind: 'property' },
+  ]}
+/>
+
+## 核心概念与工作模型
+
+VR 遥操是技能，入口是 `robot.skills.vr_teleop`。先读 [`get_capabilities`](#get_capabilities) 的 `protocolMajor`，再把它传给 [`open_session`](#open_session)。`requested_grant` 默认 `PREVIEW_ONLY`。
+
+```mermaid
+flowchart LR
+    Caps["get_capabilities"] --> Open["open_session"]
+    Open --> Preview["预览"]
+    Preview --> Cal["calibrate"]
+    Cal --> Acquire["acquire_control"]
+    Acquire --> Follow["request_follow"]
+    Follow --> Release["release_control"]
+    Preview --> Close["close_session"]
+```
+
+- **预览不发运动指令。** 默认可打开预览会话。真机跟随默认关闭，`acquire_control` 与 `request_follow` 需要现场授权。
+- **`open_session` / `calibrate` / `acquire_control` 是 Operation**，占用 `session_transition`。其余入口是 Command，外加一条 `telemetry` 通道。
+- **机载 PICO 预览**需要平台服务 `robot.services.xrt`，见 [XRT](../services/xrt.md)。省略特殊采集开关时，SDK 仍走本技能会话；外部程序按技能会话送入输入即可。
+- **`onboard_session` / `onboard_lease`** 默认 `False`。机载会话或机载租约按这两个开关显式打开。
+
+## 快速上手
+
+下面只读能力、会话与采集概况，不申请接管。
+
+```python
+from fabot import Robot
+
+with Robot.connect() as robot:
+    vr = robot.skills.vr_teleop
+    if not vr.is_available:
+        raise RuntimeError("vr_teleop unavailable")
+    caps = vr.get_capabilities()
+    print(caps.protocolMajor, caps.availableGrant, caps.onboardCapture)
+    print(vr.get_session().phase, vr.get_capture_status().phase)
+```
+
+打开预览会话时必须带上协议主版本：
+
+```python
+caps = robot.skills.vr_teleop.get_capabilities()
+op = robot.skills.vr_teleop.open_session(protocol_major=caps.protocolMajor)
+opened = op.wait(timeout=15.0)
+print(opened.sessionId if opened else None)
+```
+
+默认 `requested_grant` 是预览。关闭会话用 `close_session(session_id=...)`。
+
+## API 速查索引
+
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`get_capabilities`](#get_capabilities) | <ApiBadge kind="command" /> | `1000 ms` | — | 协议版本、授权与采集状态 |
+| [`get_session`](#get_session) | <ApiBadge kind="command" /> | `1000 ms` | — | 当前会话快照 |
+| [`keep_alive`](#keep_alive) | <ApiBadge kind="command" /> | `200 ms` | — | 会话心跳 |
+| [`get_capture_status`](#get_capture_status) | <ApiBadge kind="command" /> | `1000 ms` | — | 采集概况 |
+| [`get_capture_diagnostics`](#get_capture_diagnostics) | <ApiBadge kind="command" /> | `1000 ms` | — | 采集诊断 |
+| [`release_control`](#release_control) | <ApiBadge kind="command" /> | `2500 ms` | — | 释放接管 |
+| [`close_session`](#close_session) | <ApiBadge kind="command" /> | `2500 ms` | — | 关闭会话 |
+| [`request_follow`](#request_follow) | <ApiBadge kind="command" /> | `1000 ms` | — | 请求跟随 |
+| [`open_session`](#open_session) | <ApiBadge kind="operation" /> | — | `session_transition` | 打开会话，必须带 `protocol_major` |
+| [`calibrate`](#calibrate) | <ApiBadge kind="operation" /> | — | `session_transition` | 标定 |
+| [`acquire_control`](#acquire_control) | <ApiBadge kind="operation" /> | — | `session_transition` | 申请接管 |
+| [`telemetry`](#telemetry) | <ApiBadge kind="channel" /> | — | — | 遥测帧 |
+| [`arm_teleop_failed`](#事件) / [`arm_teleop_stopped`](#事件) | <ApiBadge kind="event" /> | — | — | 会话失败或停止 |
+
+## 方法
+
+> `*` 之后的参数只能按关键字传入。
+
+### get_capabilities
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+```python
+get_capabilities(*, timeout_ms: int = 1000) -> Capabilities
+```
+
+**返回**：[`Capabilities`](#capabilities)。`protocolMajor` 缺省为 `2`。
+
+### get_session
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+```python
+get_session(*, timeout_ms: int = 1000) -> SessionSnapshot
+```
+
+**返回**：[`SessionSnapshot`](#sessionsnapshot)
+
+### keep_alive
+
+<ApiMetaBar kind="command" timeout="200 ms" />
+
+```python
+keep_alive(*, session_id: str, sequence: int, client_monotonic_ns: int = 0, last_robot_time_ns: int = 0, timeout_ms: int = 200) -> HeartbeatReceipt
+```
+
+**返回**：[`HeartbeatReceipt`](#heartbeatreceipt)
+
+### get_capture_status
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+```python
+get_capture_status(*, timeout_ms: int = 1000) -> CaptureStatus
+```
+
+**返回**：[`CaptureStatus`](#capturestatus)
+
+### get_capture_diagnostics
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+```python
+get_capture_diagnostics(*, timeout_ms: int = 1000) -> CaptureDiagnostics
+```
+
+**返回**：[`CaptureDiagnostics`](#capturediagnostics)
+
+### release_control
+
+<ApiMetaBar kind="command" timeout="2500 ms" />
+
+```python
+release_control(*, session_id: str, attempt_id: str = "", generation: int = 0, wait_confirmed: bool = True, wait_timeout_ms: int = 1500, follow_revision: int = 0, timeout_ms: int = 2500) -> ControlReleaseStatus
+```
+
+**返回**：[`ControlReleaseStatus`](#controlreleasestatus)
+
+### close_session
+
+<ApiMetaBar kind="command" timeout="2500 ms" />
+
+```python
+close_session(*, session_id: str, attempt_id: str = "", generation: int = 0, wait_confirmed: bool = True, wait_timeout_ms: int = 1500, follow_revision: int = 0, timeout_ms: int = 2500) -> SessionCloseStatus
+```
+
+**返回**：[`SessionCloseStatus`](#sessionclosestatus)
+
+### request_follow
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+真机跟随默认关闭。这一步需要现场授权。
+
+```python
+request_follow(*, session_id: str, profile_revision: int, follow_revision: int, generation: int, alignment: Quaterniond, translation_scale: float = 1.0, rotation_scale: float = 1.0, timeout_ms: int = 1000) -> SessionSnapshot
+```
+
+**返回**：[`SessionSnapshot`](#sessionsnapshot)
+
+### open_session
+
+<ApiMetaBar kind="operation" resource="session_transition" cancellable />
+
+`protocol_major` 没有默认值，必须传入。其余参数可省略。
+
+```python
+open_session(*, protocol_major: int, requested_grant: ControlGrant = ControlGrant.PREVIEW_ONLY, convention: CoordinateConvention = CoordinateConvention.RIGHT_HANDED_OPENXR, clock_sync_mode: ClockSyncMode = ClockSyncMode.PREVIEW_ARRIVAL, clock_offset_ns: int = 0, clock_max_error_ns: int = 0, diagnostic_preview: bool = False, sample_timeout_ms: int = 80, heartbeat_timeout_ms: int = 200, ready_timeout_ms: int = 10000, pair_timeout_ms: int = 120000, clock_tolerance_us: int = 5000, diagnostic_clock: ClockSyncMode = ClockSyncMode.PREVIEW_ARRIVAL, local_recording_sink: int = 0, optical_hands: bool = False, click_grippers: bool = False, onboard_lease: bool = False, onboard_session: bool = False) -> OpenSessionOperation
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `protocol_major` | `int` | 必填 | 协议主版本，先读 `get_capabilities().protocolMajor` |
+| `requested_grant` | [`ControlGrant`](#controlgrant) | `PREVIEW_ONLY` | 申请的授权；默认只预览 |
+| `convention` | [`CoordinateConvention`](#coordinateconvention) | `RIGHT_HANDED_OPENXR` | 坐标约定 |
+| `clock_sync_mode` | [`ClockSyncMode`](#clocksyncmode) | `PREVIEW_ARRIVAL` | 时钟同步方式 |
+| `onboard_lease` | `bool` | `False` | 是否申请机载租约 |
+| `onboard_session` | `bool` | `False` | 是否打开机载会话 |
+
+**返回**：[`OpenSessionOperation`](#opensessionoperation)。成功结果是 [`OpenedSession`](#openedsession)。
+
+### calibrate
+
+<ApiMetaBar kind="operation" resource="session_transition" cancellable />
+
+```python
+calibrate(*, session_id: str, alignment: Quaterniond, mode: MappingMode = MappingMode.RELATIVE_POSE, translation_scale: float = 1.0, rotation_scale: float = 1.0, target_frame: str = "", end_frame: str = "", origin_id: int = 0) -> CalibrateOperation
+```
+
+**返回**：[`CalibrateOperation`](#calibrateoperation)。成功结果是 [`CalibrationState`](#calibrationstate)。
+
+### acquire_control
+
+<ApiMetaBar kind="operation" resource="session_transition" cancellable />
+
+真机跟随默认关闭。这一步需要现场授权。
+
+```python
+acquire_control(*, session_id: str, attempt_id: str, profile_revision: int, parts: list[ControlPart], calibration_id: int, max_linear_speed_mps: float = 0.0, max_angular_speed_radps: float = 0.0, auto_update: bool = False) -> AcquireControlOperation
+```
+
+**返回**：[`AcquireControlOperation`](#acquirecontroloperation)。成功结果是 [`ControlLease`](#controllease)。
+
+## 数据通道
+
+通道 id 为 `vr_teleop.telemetry`。`qos_profile` 默认 `"latest"`。
+
+### telemetry
+
+<ApiMetaBar kind="channel" />
+
+```python
+telemetry(qos_profile: str = "latest") -> TelemetryChannel
+```
+
+```python
+with robot.skills.vr_teleop.telemetry() as channel:
+    frame = channel.next(timeout=2.0)
+    print(frame.phase, frame.inputValid, frame.frameAgeMs)
+```
+
+## 事件
+
+经 `robot.skills.vr_teleop.events` 订阅。
+
+:::warning 回调线程约束
+事件回调在 SDK I/O 线程执行，必须保持轻量，禁止调用阻塞 API。
+:::
+
+| 入口 | 事件类型 | payload | 说明 |
+|------|----------|---------|------|
+| `events.arm_teleop_failed` | `ArmTeleopFailedEvent` | `event.arm_teleop_failed`：`SessionChanged` | 会话失败 |
+| `events.arm_teleop_stopped` | `ArmTeleopStoppedEvent` | `event.arm_teleop_stopped`：`SessionChanged` | 会话停止 |
+| `events.fault_changed` | `FaultChangedEvent` | `event.faults`：`Faults` | 故障集合变化 |
+| `events.lifecycle_changed` | `LifecycleChangedEvent` | `event.lifecycle`：`CapabilityLifecycleSnapshot` | 生命周期变化 |
+
+## 数据类型与枚举
+
+### Capabilities
+
+| 属性 | 默认 | 说明 |
+|------|------|------|
+| `protocolMajor` | `2` | 协议主版本 |
+| `protocolMinor` | `0` | 协议次版本 |
+| `profileRevision` | `0` | 配置修订号 |
+| `supportedBackends` / `supportedTransports` / `supportedParts` / `supportedMappings` / `supportedPaths` | `None` | 支持的后端、传输、部位、映射与执行路径 |
+| `onboardCapture` | `2` | [`CaptureLinkState`](#capturelinkstate)，缺省为服务已停 |
+| `availableGrant` | `0` | [`ControlGrant`](#controlgrant) |
+| `grantBlockReason` | `0` | [`StatusReason`](#statusreason) |
+| `budgets` | `None` | [`TimingBudgets`](#timingbudgets) |
+| `maxTranslationScale` | `1.0` | 最大平移倍率 |
+| `maxControllerRangeM` | `4.0` | 控制器最大距离，米 |
+| `gripThreshold` | `0.65` | 握持阈值 |
+| `nodeAdmission` | `0` | [`NodeAdmission`](#nodeadmission) |
+| `supervisedAutoUpdate` | `False` | 是否允许受监督自动跟随 |
+
+### OpenedSession
+
+`sessionId`、`protocolMajor`（缺省 `2`）、`protocolMinor`、`snapshot`、`executionPath`（缺省 `PREVIEW`）。
+
+### SessionSnapshot
+
+主要字段：`sessionRef`、`phase`、`gateState`、`grant`、`attemptId`、`generation`、`connected`、`inputValid`、`onboardLease`、`onboardSession`、`followRevision`、`followPending`、`executionPath`。
+
+### ControlGrant
+
+`PREVIEW_ONLY = 0`，`SIMULATION = 1`，`SUPERVISED_REAL = 2`，`REAL = 3`。
+
+### ControlPart
+
+`LEFT_ARM = 0`，`RIGHT_ARM = 1`，`LEFT_GRIPPER = 2`，`RIGHT_GRIPPER = 3`，`HEAD = 4`，`BODY = 5`，`LEFT_HAND = 6`，`RIGHT_HAND = 7`，`CHASSIS = 8`。
+
+### MappingMode
+
+`RELATIVE_POSE = 0`，`CLUTCH_RELATIVE_POSE = 1`，`ABSOLUTE_POSE = 2`。
+
+### CoordinateConvention
+
+`RIGHT_HANDED_ROBOT = 0`，`RIGHT_HANDED_OPENXR = 1`，`LEFT_HANDED_UNITY = 2`。
+
+### ClockSyncMode
+
+`PREVIEW_ARRIVAL = 0`，`MANUAL_OFFSET = 1`，`AUTO_USB_PROBE = 2`，`AUTO_WIFI_PROBE = 3`，`AUTO_APP_PROBE = 4`，`SIMULATION_ARRIVAL = 5`。
+
+### CaptureLinkState
+
+`READY = 0`，`NOT_INSTALLED = 1`，`SERVICE_STOPPED = 2`，`BUSY = 3`，`VENDOR_FAULT = 4`，`PROTOCOL_MISMATCH = 5`。
+
+### SessionPhase
+
+`IDLE = 0`，`PAIRING = 1`，`PREVIEW = 2`，`ARMING = 3`，`READY = 4`，`ACTIVE = 5`，`STOPPING = 6`，`PAUSED = 7`，`FAULT = 8`，`ESTOP = 9`。
+
+### Status
+
+`status()` 的状态袋用下划线字段：`phase`、`gate_state`、`grant`、`transport`、`reason`、`clock_state`、`session_ref`、`attempt_id`、`generation`、`connected`、`input_valid`、`engaged` 等。`phase` 缺省 `idle`，`grant` 缺省 `preview_only`。
+
+### VrTeleopConfig
+
+配置域是 `pico`。`SKILL_ID` 为 `fabot_vr_teleop`。
+
+| 字段 | 默认 | 说明 |
+|------|------|------|
+| `pico.max_scale` | `1.0` | 标定倍率上限 |
+| `pico.max_controller_range_m` | `4.0` | 控制器距追踪原点的最大距离，米 |
+| `pico.grip_threshold` | `0.65` | 模拟握力达到或超过此值视为按下 |
+| `pico.supervised_auto_update` | `False` | 受监督自动跟随，默认关闭 |
+
+## 状态、故障与资源并发
+
+| 资源 | 策略 | 占用成员 | 不占资源 |
+|------|------|----------|----------|
+| `session_transition` | 以机器人侧声明为准 | `open_session`、`calibrate`、`acquire_control` | 其余 Command 与 `telemetry` |
+
+<ApiDetails summary="公共 Proxy 成员">
+
+- **健康与生命周期**：`health()`、`lifecycle()`、`faults()`、`self_check(...)`、`ping(...)`、`status()`、`is_available`
+- **标识**：`SKILL_ID`（`fabot_vr_teleop`）、`slot_id`、`handle`、`has_adapter`、`events`
+- **配置**：`get_config() -> VrTeleopConfig`、`set_config(config)`、`edit_config()`
+
+</ApiDetails>
+
+## 相关
+
+- [技能概览](./index.md)
+- [遥操作 Teleop](../teleop.md)
+- [手柄遥操 JoystickTeleop](./joystick_teleop.md)
+- [XRT](../services/xrt.md)
+- [技能与扩展](../../usage/configuration/skills.md)
+- [C++ VR 遥操](../../../cpp/reference/skills/vr_teleop.md)

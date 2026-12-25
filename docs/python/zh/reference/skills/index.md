@@ -1,9 +1,9 @@
 ---
 title: 技能概览
 status: draft
-description: 技能参考区总览：入口 robot.skills，当前两个技能——多相机同步 camera_sync、语音语义 voice_aiui。技能 Proxy 与能力 Proxy 同构（slot_id / handle / events / status() / health() / lifecycle() / faults() / self_check() / ping() 与配置读写），但不出现在 robot.slots 里，也不经槽位解析。
+description: 技能参考区总览：入口 robot.skills，当前六个技能——多相机同步 camera_sync、帧对齐 frame_align、数据集录制 dataset_record、手柄遥操 joystick_teleop、VR 遥操 vr_teleop、语音语义 voice_aiui。技能 Proxy 与能力 Proxy 同构，但不出现在 robot.slots 里。
 owner: fabot-core
-updated: 2026-11-17
+updated: 2026-12-24
 ---
 
 # 技能概览
@@ -11,12 +11,16 @@ updated: 2026-11-17
 ## 模块概述
 
 - 入口：`robot.skills`
-- 技能是机器人侧的独立单元，把多个能力槽位组合成更高层语义。当前 SDK 生成两个技能：多相机同步 `camera_sync`、语音语义 `voice_aiui`。
+- 技能是机器人侧的独立单元，把多个能力槽位组合成更高层语义。当前 SDK 生成六个技能：多相机同步 `camera_sync`、帧对齐 `frame_align`、数据集录制 `dataset_record`、手柄遥操 `joystick_teleop`、VR 遥操 `vr_teleop`、语音语义 `voice_aiui`。
 - 技能 Proxy 与能力 Proxy 同构（`slot_id` / `handle` / `events` / `status()` / `health()` / `lifecycle()` / `faults()` / `self_check()` / `ping()` 与配置读写），但**不出现在 `robot.slots` 里**，也不经槽位解析。
 
 | 技能 | 入口 | `SKILL_ID` | 配置类型 | 配置域 | 章节 |
 |------|------|-----------|----------|--------|------|
 | 多相机同步 | `robot.skills.camera_sync` | `fabot_camera_sync` | `CameraSyncConfig` | `alignment` / `frame_region` | [camera_sync.md](./camera_sync.md) |
+| 帧对齐 | `robot.skills.frame_align` | `fabot_frame_align` | `FrameAlignConfig` | `arena_budget` / `views` | [frame_align.md](./frame_align.md) |
+| 数据集录制 | `robot.skills.dataset_record` | `fabot_dataset_record` | `DatasetRecordConfig` | `profiles` / `quality` / `storage` | [dataset_record.md](./dataset_record.md) |
+| 手柄遥操 | `robot.skills.joystick_teleop` | `fabot_joystick_teleop` | `JoystickTeleopConfig` | `joystick` | [joystick_teleop.md](./joystick_teleop.md) |
+| VR 遥操 | `robot.skills.vr_teleop` | `fabot_vr_teleop` | `VrTeleopConfig` | `pico` | [vr_teleop.md](./vr_teleop.md) |
 | 语音语义 | `robot.skills.voice_aiui` | `fabot_voice_aiui` | `VoiceAiuiConfig` | `aiui` | [voice_aiui.md](./voice_aiui.md) |
 
 技能是否部署、是否启用由机器人配置决定：先读 `is_available` 再调用其余成员。判定依据是配置里该技能槽位已启用且绑定了 adapter；查不到配置时退回检查句柄是否有效。未部署时访问句柄或命令会失败。
@@ -40,7 +44,6 @@ updated: 2026-11-17
 | `self_check` | Command | 主动执行技能自检，返回 `SelfCheckReport`；会写入故障锁存 |
 | `ping` | Command | 往返时延探测 `PingReport` |
 | `has_adapter` | 属性 | 是否已绑定 adapter |
-| `as_adapter` | Command | 转为具体 adapter 的强类型视图 |
 | `get_config` / `set_config` / `edit_config` | Command / 上下文管理器 | 技能配置域读写 |
 
 ## 方法
@@ -86,8 +89,8 @@ robot.skills.<name>.ping(payload: bytes = b"", count: int = 1, timeout_ms: int =
 ### get_config / set_config / edit_config
 
 ```python
-robot.skills.<name>.get_config() -> CameraSyncConfig | VoiceAiuiConfig
-robot.skills.<name>.set_config(config) -> CameraSyncConfig | VoiceAiuiConfig
+robot.skills.<name>.get_config() -> CameraSyncConfig | FrameAlignConfig | DatasetRecordConfig | JoystickTeleopConfig | VrTeleopConfig | VoiceAiuiConfig
+robot.skills.<name>.set_config(config) -> CameraSyncConfig | FrameAlignConfig | DatasetRecordConfig | JoystickTeleopConfig | VrTeleopConfig | VoiceAiuiConfig
 robot.skills.<name>.edit_config()  # 上下文管理器
 ```
 
@@ -99,13 +102,13 @@ robot.skills.<name>.edit_config()  # 上下文管理器
 
 ## 通道
 
-`robot.skills` 本身没有通道。各技能的通道见 [camera_sync.md](./camera_sync.md) 与 [voice_aiui.md](./voice_aiui.md) 的「通道」一节。
+`robot.skills` 本身没有通道。各技能的通道见对应章节的「通道」或「数据通道」一节。`camera_sync`、`frame_align`、`dataset_record`、`vr_teleop`、`voice_aiui` 有通道；`joystick_teleop` 没有通道。
 
 ## 事件
 
 经 `robot.skills.<name>.events` 订阅；回调在 SDK I/O 线程执行，须保持轻量、禁止调用阻塞 API。事件均带 `EventHeader`（`name` / `slot_id` / `capability_id` / `sequence` / `timestamp_us` / `trace_id` / `node_id`）。
 
-两个技能都只发布平台事件：
+`camera_sync`、`frame_align`、`dataset_record`、`voice_aiui` 只发布平台事件。`joystick_teleop` 与 `vr_teleop` 另有 `arm_teleop_failed`、`arm_teleop_stopped`。
 
 | 入口 | 事件类型 | payload |
 |------|------|------|
@@ -154,6 +157,10 @@ token.close()
 | 技能 | 资源 | 策略 | 占用者 |
 |------|------|------|--------|
 | `camera_sync` | — | — | 无 Operation，不占资源 |
+| `frame_align` | — | — | 无 Operation，不占资源 |
+| `dataset_record` | — | — | 无 Operation，不占资源 |
+| `joystick_teleop` | `session_transition` | 以机器人侧声明为准 | `start`、`enable`、`resume` |
+| `vr_teleop` | `session_transition` | 以机器人侧声明为准 | `open_session`、`calibrate`、`acquire_control` |
 | `voice_aiui` | `speaker` | `reject` | `speak` |
 
 ## 相关
@@ -162,3 +169,4 @@ token.close()
 - 配置域读写与冲突重试：[配置管理](../../examples/configuration.md)
 - 相机硬件与流：[相机 Camera](../camera.md)
 - 语音硬件与流：[语音 Voice](../voice.md)
+- 遥操作入口：[遥操作 Teleop](../teleop.md)

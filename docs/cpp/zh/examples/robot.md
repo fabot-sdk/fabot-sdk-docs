@@ -2,12 +2,12 @@
 title: 整机示例：急停与故障事件
 status: draft
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-16
 ---
 
 # 整机示例：急停与故障事件
 
-整机级入口都在 `fabot::Robot` 上：`estop()`、`events()`、`state()`、`faults()`。接口全表见 [Robot 门面](../reference/robot.md)。
+整机级入口都在 `fabot::Robot` 上：`estop()`、`events()`、`status()`、`faults()`。接口全表见 [Robot 门面](../reference/robot.md)。
 
 ## 读取整机状态
 
@@ -27,11 +27,11 @@ int main()
     auto robot = std::move(result.value());
     robot.wait_ready();
 
-    const auto state = robot.state();
-    std::cout << "mode=" << static_cast<int>(state.mode)
-              << " health=" << static_cast<int>(state.health) << '\n';
+    const auto status = robot.status();
+    std::cout << "mode=" << static_cast<int>(status.mode)
+              << " health=" << static_cast<int>(status.health) << '\n';
 
-    for (const auto& reason : state.root_causes) {
+    for (const auto& reason : status.root_causes) {
         std::cout << "root cause 0x" << std::hex << reason.code
                   << " from " << reason.source << '\n';
     }

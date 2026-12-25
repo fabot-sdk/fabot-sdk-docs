@@ -2,14 +2,15 @@
 title: Mock 测试
 status: draft
 owner: fabot-core
-updated: 2026-11-16
+updated: 2026-12-24
 ---
 
 # Mock 测试
 
-SDK 内置 Mock 后端，无需真实机器人即可开发、联调与单元测试。两种用法：
+SDK 内置 Mock 后端，无需真实机器人即可开发、联调与单元测试。三种用法：
 
 - `Robot.mock()`：一行创建全槽位可用的 `MockRobot`，按需注入行为钩子（推荐，覆盖绝大多数场景）。
+- 按槽位混用：连上真机，只把列出的槽位换成本地 Mock 回调。
 - `MockBackend` + `Robot.from_backend()`：完全手工控制底层行为，可注入事件、通道帧与连接变化（高级用法）。
 
 ## 快速开始：`Robot.mock()`
@@ -21,9 +22,29 @@ robot = Robot.mock()                     # MockRobot：Robot 的子类
 robot.connection.is_connected()          # True：创建即"已连接"，无需 connect()/wait_ready()
 ```
 
-- `MockRobot` 与 `Robot` 的 24 个槽位属性同名，应用代码无需区分；只是每个 proxy 是对应的 Mock proxy（如 `ChassisMockProxy`，继承 `ChassisProxy`），额外暴露一组 `on_<command>` 钩子。
-- 技能也有 Mock proxy：`robot.skills.camera_sync` / `robot.skills.voice_aiui` 的 `is_available` 为 `True`。
+- `MockRobot` 与 `Robot` 的 23 个槽位属性同名，应用代码无需区分；只是每个 proxy 是对应的 Mock proxy（如 `ChassisMockProxy`，继承 `ChassisProxy`），额外暴露一组 `on_<command>` 钩子。
+- 技能也有 Mock proxy：`robot.skills.camera_sync` / `robot.skills.frame_align` / `robot.skills.voice_aiui` / `robot.skills.joystick_teleop` / `robot.skills.vr_teleop` / `robot.skills.dataset_record` 的 `is_available` 为 `True`。
 - `robot.services`、`robot.metrics`、`robot.logs`、`robot.frames` 与真实连接同样可用（服务控制只返回成功、状态保持原值）。
+- `robot.scenarios` 在 Mock 连接上会失败：调用公开方法抛 `ValueError`（`scenarios require a non-mock connection`）。
+
+## 按槽位混用真机与 Mock
+
+`connect`、`from_endpoint`、`from_config`、`from_backend` 接受仅关键字参数 `mock_slots`。传入非空槽位 id 时返回 `MockRobot`；省略或传入空序列时返回 `Robot`。
+
+列出的槽位只走本地 `on_*` 钩子，调用留在本进程里。其余槽位、技能、服务和 `info()` 这类整机查询仍走真机连接。`is_mock_slot(slot_id)` 用来区分。未知槽位 id 抛 `ValueError`。
+
+混用槽位在注册钩子之前调用会以 `NotFound`（消息含 `is not stubbed`）失败。上面 `Robot.mock()` 的默认空壳只适用于全槽位 Mock。未列出的槽位拒绝注册钩子（`ValueError`：`<slot_id> is not a mock slot`）。真机连接断开后，已列出的槽位仍由本地钩子应答。
+
+```python
+from fabot import Robot
+
+with Robot.connect("127.0.0.1", mock_slots=["right_gripper"]) as robot:
+    robot.right_gripper.on_get_opening = lambda: 0.25
+    print(robot.is_mock_slot("right_gripper"), robot.right_gripper.get_opening())
+    print(robot.left_gripper.get_opening())   # 真机
+```
+
+签名与 `is_mock_slot` 见 [Robot 入口](../../reference/robot.md)。
 
 ## 注入 Command 行为
 
@@ -81,10 +102,11 @@ assert snap.state == OperationState.Succeeded and snap.terminal
 | Operation | 立即 `Succeeded`，`result` 为空壳 `Outcome`（`success=False`） |
 | Channel | 打开通道会以 `NotFound`（"not stubbed"）失败：Mock 没有为任何通道注册默认处理器 |
 | 事件 | 不自发产生 |
-| 整机状态 | `state()` / `status()` / `faults()` 返回空快照 |
+| 整机状态 | `status()` / `faults()` 返回空快照；`info().system_version` 默认为 `"0.0.0"` |
 | 自检 | 槽位 `self_check()` 返回 `overall=Pass`、`type=Ibit`、`items=[]` 的空报告；槽位默认未绑定 adapter，所以整机 `self_check()` 不跑任何槽位，返回 `overall=Skip`、`slots=[]` |
-| 急停 / 配置 / 服务 | 急停 `engage` / `release` 更新内存中的 `EstopState`；`configuration` 的 `get` / `apply` 维护内存配置与 revision；`services` 控制操作返回成功、运行状态保持 `Unknown` |
-| 技能 | `skills.camera_sync` 等 Proxy 可用，`is_available` 为 `True` |
+| 急停 / 配置 / 服务 | 急停 `engage` / `release` 更新内存中的 `EstopState`，读取用 `estop.status()`；`configuration` 的 `get` / `apply` 维护内存配置与 revision；`services` 控制操作返回成功，`status()` 保持 `Unknown` |
+| 技能 | 六个技能 Proxy 可用，`is_available` 为 `True` |
+| 场景库 | `robot.scenarios` 的公开方法抛 `ValueError`（`scenarios require a non-mock connection`） |
 
 :::note 状态袋与配置在 Mock 里的表现
 Mock 里槽位默认全部未绑定 adapter，所以：

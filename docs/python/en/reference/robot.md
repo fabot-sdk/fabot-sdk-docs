@@ -2,23 +2,28 @@
 title: Robot Entry
 status: draft
 owner: fabot-core
-updated: 2026-11-17
+updated: 2026-12-24
 ---
 
 # Robot Entry
 
-`Robot` is the single Python SDK entry point: it connects, exposes capability proxies per slot, aggregates the robot-wide e-stop / state / faults, and provides entries for logs, metrics, events, coordinate frames, configuration, services and skills. Connection lifecycle and options are covered in [Connection & Robot Entry](../usage/basics/connection.md).
+`Robot` is the single Python SDK entry point: it connects, exposes capability proxies per slot, aggregates the robot-wide e-stop / state / faults, and provides entries for logs, metrics, events, coordinate frames, configuration, services, skills, strategies, the robot model, frame alignment and the scenario library. Connection lifecycle and options are covered in [Connection & Robot Entry](../usage/basics/connection.md).
 
 ## connect
 
 `connect` / `from_endpoint` / `from_config` establish a connection; `close()` or the `with` block closes it.
 
 ```python
-Robot.connect(host: str | None = None, port: int = 7557, options: ClientOptions | None = None, *, config: ClientConfig | None = None, wait_ready: bool = False) -> Robot
+Robot.connect(host: str | None = None, port: int = 7557, options: ClientOptions | None = None, *, config: ClientConfig | None = None, wait_ready: bool = False, prefer_shm: bool = True) -> Robot
 Robot.from_endpoint(ip: str, port: int, options: ClientOptions | None = None) -> Robot
 Robot.from_config(config: ClientConfig | None = None, options: ClientOptions | None = None) -> Robot
 Robot.from_backend(backend, options: ClientOptions | None = None) -> Robot
 Robot.mock() -> MockRobot
+Robot.connect(host: str | None = None, port: int = 7557, options: ClientOptions | None = None, *, config: ClientConfig | None = None, wait_ready: bool = False, mock_slots: Sequence[str], prefer_shm: bool = True) -> MockRobot
+Robot.from_endpoint(ip: str, port: int, options: ClientOptions | None = None, *, mock_slots: Sequence[str]) -> MockRobot
+Robot.from_config(config: ClientConfig | None = None, options: ClientOptions | None = None, *, mock_slots: Sequence[str]) -> MockRobot
+Robot.from_backend(backend, options: ClientOptions | None = None, *, mock_slots: Sequence[str]) -> MockRobot
+robot.is_mock_slot(slot_id: str) -> bool
 robot.close() -> None
 ```
 
@@ -31,6 +36,8 @@ robot.close() -> None
 | `options` | `ClientOptions` | `None` | Timeouts and caches, see below |
 | `config` | `ClientConfig` | `None` | Client identity and transport, see below; mutually exclusive with `host` |
 | `wait_ready` | `bool` | `False` | When `True`, calls `wait_ready()` before returning |
+| `prefer_shm` | `bool` | `True` | Keyword-only. When `True`, prefer local shared memory and fall back to the endpoint or config |
+| `mock_slots` | `Sequence[str]` | omitted | Keyword-only. A non-empty list runs those slots on the local mock and the factory returns `MockRobot` |
 
 Passing both `host` and `config` raises `TypeError`. `from_endpoint` is the explicit-endpoint spelling; `from_backend` plugs in a custom transport backend (advanced); `mock()` returns a `MockRobot` needing no robot, see [Mock Testing](../examples/mock.md). When the SDK and the robot control plane run on the same host, call `Robot.connect()` with no address and the default configuration discovers the endpoint.
 
@@ -62,11 +69,31 @@ from fabot import Robot
 # Local use: no address, discovered from the default configuration
 with Robot.connect() as robot:
     robot.wait_ready()
-    print(robot.sdk_version, robot.version())
+    print(robot.sdk_version, robot.info().system_version)
 
 # Explicit endpoint: loopback address plus the control-plane port
 robot = Robot.connect("127.0.0.1", 7557)
 ```
+
+### Mixing a live robot with a local mock
+
+`mock_slots` is a keyword-only argument of `connect`, `from_endpoint`, `from_config` and `from_backend`. A non-empty sequence of slot ids makes those factories return `MockRobot`. Omitting the argument, or passing an empty sequence, returns `Robot`.
+
+Listed slots answer only through local mock callbacks. Every other slot, plus skills, services and robot-wide queries such as `info()`, stay on this live connection. The returned `MockRobot` types every slot property as the matching mock proxy; only listed slots accept `on_*`. `is_mock_slot(slot_id)` is `True` for a listed slot and `False` for any other id, including an unknown one.
+
+Each id has to be one of the 23 slots; anything else raises `ValueError` (`unknown mock slot: ...`). Passing a bare string also raises `ValueError` (`mock_slots must be a sequence of slot IDs`).
+
+Register an `on_<method>` hook before calling a listed slot. A call with no hook fails as `NotFound` and the message contains `is not stubbed`. On `Robot.mock()`, a missing hook still returns the default shell. Assigning a hook on a slot that was not listed raises `ValueError` (`<slot_id> is not a mock slot`). After the live connection drops, listed slots keep answering from their local hooks. `close()` closes the live connection and cancels mock Operations still running on those slots.
+
+```python
+with Robot.connect("127.0.0.1", mock_slots=["right_gripper"]) as robot:
+    print(robot.is_mock_slot("right_gripper"))   # True
+    robot.right_gripper.on_get_opening = lambda: 0.25
+    print(robot.right_gripper.get_opening())     # 0.25, local hook
+    print(robot.left_gripper.get_opening())      # live robot
+```
+
+Hook spelling is in [Mock Testing](../usage/testing/mock.md).
 
 ## wait_ready
 
@@ -80,7 +107,7 @@ wait_ready(slots: Sequence[str] | None = None) -> None
 
 | Name | Type | Default | Description |
 |------|------|---------|-------------|
-| `slots` | `Sequence[str]` | `None` | Slot ids to wait for; `None` means all 24 slots |
+| `slots` | `Sequence[str]` | `None` | Slot ids to wait for; `None` means all 23 slots |
 
 It reads the current slot configuration and blocks resolving each target slot that is **enabled, essential and has an adapter bound**. Unbound, disabled or non-essential slots are skipped. The per-slot budget comes from `ClientOptions.resolve_timeout_ms`, and a failed resolution raises.
 
@@ -91,7 +118,7 @@ robot.wait_ready(["left_arm", "io"])     # only these slots
 
 ## slots
 
-Capabilities are exposed as read-only properties, 24 in total; `robot.slots` returns all proxies as `dict[str, object]`.
+Capabilities are exposed as read-only properties, 23 in total; `robot.slots` returns all proxies as `dict[str, object]`.
 
 | Slot property | Capability | Page |
 |---------------|------------|------|
@@ -104,7 +131,6 @@ Capabilities are exposed as read-only properties, 24 in total; `robot.slots` ret
 | `power_1` / `power_2` | `power` | [Power](./power.md) |
 | `io` | `io` | [IO](./io.md) |
 | `motion` | `motion` | [Motion](./motion.md) |
-| `teleop` | `teleop` | [Teleop](./teleop.md) |
 | `arms` | `arms` | [Arms](./arms.md) |
 | `head_camera` / `chest_camera` / `waist_camera` | `camera` | [Camera](./camera.md) |
 | `left_wrist_camera` / `right_wrist_camera` | `camera` | [Camera](./camera.md) |
@@ -142,12 +168,12 @@ arm = robot.left_arm.as_adapter(Arm)
 
 ## estop
 
-`robot.estop` provides `engage` / `release` / `state`, all returning the latest `EstopState`; `is_asserted` is a shortcut for `state().asserted`.
+`robot.estop` provides `engage` / `release` / `status`, all returning the latest `EstopState`; `is_asserted` is a shortcut for `status().asserted`.
 
 ```python
 robot.estop.engage(reason: str = "", source: str = "") -> EstopState
 robot.estop.release(reason: str = "", source: str = "") -> EstopState
-robot.estop.state() -> EstopState
+robot.estop.status() -> EstopState
 robot.estop.is_asserted -> bool
 ```
 
@@ -168,62 +194,83 @@ robot.estop.is_asserted -> bool
 | `reason` | `str` | Reason |
 | `source_id` | `str` | Source id |
 
-`engage` latches the robot-wide e-stop so `robot.state().mode` becomes `RobotMode.Estopped` (`robot.state().is_estopped` is `True`); `release` clears the latch. Changes are pushed through `robot.events.estop_changed`. Recovery: after confirming the site is safe call `release`, check `robot.state()`, and inspect `robot.faults()` for faults recorded while stopped.
+`engage` latches the robot-wide e-stop so `robot.status().mode` becomes `RobotMode.Estopped` (`robot.status().is_estopped` is `True`); `release` clears the latch. Changes are pushed through `robot.events.estop_changed`. Recovery: after confirming the site is safe call `release`, check `robot.status()`, and inspect `robot.faults()` for faults recorded while stopped.
 
 ```python
 state = robot.estop.engage(reason="safety check")
 print(state.asserted, state.reason)
 
 robot.estop.release(reason="check done")
-print(robot.estop.state().asserted)
+print(robot.estop.status().asserted)
 ```
 
-## state / status / faults
+## status / faults / info
 
-Robot state comes in three layers: run state (`state()`), aggregated status bags (`status()`) and aggregated faults (`faults()`). All are active queries with no subscription interface; changes are events. See [Status, Faults & Lifecycle](../usage/data/status-faults.md).
+The whole-robot snapshot is `status()`: one query returns the run state together with a partial set of slot status bags. Faults stay on `faults()`. The robot system version is `info().system_version`; the SDK version is the `sdk_version` property (not a call). These are active queries with no subscription interface; changes arrive as events. See [Status, Faults & Lifecycle](../usage/data/status-faults.md).
 
-| Method | Returns | Description |
+| Member | Returns | Description |
 |--------|---------|-------------|
-| `state()` | `RobotState` | Run mode, health, root causes and per-domain health |
-| `status()` | `RobotStatus` | Aggregated capability status bags |
+| `status()` | `RobotStatus` | Run state, plus `slots` bags and raw `entries` |
 | `faults()` | `RobotFaults` | Current faults aggregated per slot |
-| `version()` | `str` | Robot platform version |
-| `sdk_version` | `str` | SDK version (property) |
+| `info(*, timeout_ms: int = 0)` | `RobotInfo` | System version, nameplate, bill of materials, wiring and model manifest |
+| `sdk_version` | `str` | SDK version (property; do not call it) |
 
-`RobotState`:
+`RobotStatus` subclasses `RobotState`. The run-state fields sit directly on the return value:
 
 | Field | Type | Description |
 |-------|------|-------------|
 | `mode` | `RobotMode` | `Unknown` / `Idle` / `Running` / `Estopped` |
 | `health` | `HealthState` | `Unknown` / `Normal` / `Degraded` / `Fault` / `Fatal` |
-| `root_causes` | `list[DiagnosticReason]` | Structured causes when health is not `Normal`; empty otherwise |
-| `domains` | `list[DomainHealth]` | Per-domain health and reasons, sorted by domain key |
-| `revision` | `int` | State revision |
+| `root_causes` | `list[DiagnosticReason]` | Structured causes (`code` / `source`) when health is not `Normal`; empty otherwise |
+| `domains` | `list[DomainHealth]` | Per-domain health and reasons (`domain` / `health` / `reasons`), sorted by domain key |
+| `revision` | `int` | Run-state revision |
 | `timestamp_us` | `int` | Time of the last state or root-cause change (µs) |
 | `source_instance_id` | `str` | Source instance id |
+| `slots` | `SlotStatuses` | Decoded status bags for some slots |
+| `entries` | `list[RobotStatusEntry]` | Raw slot rows from the snapshot |
 
 Convenience properties: `is_running` / `is_idle` / `is_estopped` (from `mode`), `is_normal` / `is_degraded` / `is_fault` / `is_fatal` (from `health`). Mode and health are independent axes: an e-stop only changes `mode`, while `health` stays driven by faults and self-test.
 
-`RobotStatus`: `generation` / `revision` plus one status bag per capability — `power_1` / `power_2` / `head_camera` / `chest_camera` / `waist_camera` / `left_wrist_camera` / `right_wrist_camera` / `screen` / `voice` / `lift`. Only capabilities providing `status()` participate.
+`SlotStatuses` carries `generation` / `revision` and optional typed bags: `power_1` / `power_2` / `head_camera` / `chest_camera` / `waist_camera` / `left_wrist_camera` / `right_wrist_camera` / `screen` / `voice` / `lift`. Only capabilities that provide `status()` are decoded into these fields; a missing bag is `None`. `RobotStatus.revision` is the run-state revision; `slots.revision` is the status-document revision. They are not the same number.
 
-`RobotFaults`: `revision` plus 24 slot fault bags (`body` / `left_arm` / `right_arm` / `left_hand` / `right_hand` / `left_gripper` / `right_gripper` / `head` / `chassis` / `power_1` / `power_2` / `io` / `motion` / `teleop` / `arms` / `head_camera` / `chest_camera` / `waist_camera` / `left_wrist_camera` / `right_wrist_camera` / `screen` / `light` / `voice` / `lift`), each holding `revision` and `records: list[FaultState]`.
+`RobotStatusEntry` is `slot_id` / `capability_id` / `status` (`StatusBag | None`). `entries` keeps the raw rows from the snapshot, including slots that were not decoded into `slots`.
+
+`RobotFaults`: `revision` plus 23 slot fault bags (`body` / `left_arm` / `right_arm` / `left_hand` / `right_hand` / `left_gripper` / `right_gripper` / `head` / `chassis` / `power_1` / `power_2` / `io` / `motion` / `arms` / `head_camera` / `chest_camera` / `waist_camera` / `left_wrist_camera` / `right_wrist_camera` / `screen` / `light` / `voice` / `lift`), each holding `revision` and `records: list[FaultState]`.
+
+`RobotInfo` fields:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `system_version` | `str` | Robot system version |
+| `capabilities` | `dict[str, CapabilityInfo]` | Slot to capability info. `CapabilityInfo` is `type: str` and `identity: dict[str, str]` |
+| `nameplate` | `Nameplate \| None` | Nameplate; `None` when absent |
+| `bom` | `BillOfMaterials \| None` | Bill of materials |
+| `wiring` | `Wiring \| None` | Wiring |
+| `urdf` | `UrdfInfo \| None` | `path: str \| None` and `hash: str` |
+| `xacro` | `XacroInfo \| None` | `path: str` |
+| `mesh` | `MeshInfo \| None` | `dirs: list[str]` |
+
+`Nameplate` always has `version: int` and `id` / `manufacturer` / `model` / `serial` (`str`). Optional fields are `variant` / `product_version` / `product_name` / `equipment_name` / `hardware_revision` / `batch_id` / `manufactured_on` (`str | None`), `mass_kg: float | None` and `rated_input: str | None`. `BillOfMaterials` is `version: int`, `robot_id: str` and `parts: dict[str, HardwarePart | None]`. Every `HardwarePart` field may be absent: `part_number` / `manufacturer` / `model` / `serial_number` / `revision` / `lot_number`. `Wiring` is `version: int`, `robot_id: str` and `connections: list[WiringConnection]`. `WiringConnection` has `source` / `port` / `type` (`str`), optional `local_ip` / `serial_port` / `interface`, and `devices: list[WiringDevice]`. `WiringDevice` has `part: str` plus optional `port` / `channel` / `ip` (`str | None`) and `address: int | None`.
 
 ```python
-st = robot.state()
+st = robot.status()
 print(st.mode.name, st.health.name)
 for cause in st.root_causes:
     print(cause.code, cause.source)
-
-agg = robot.status()
-print(agg.generation, agg.power_1.energy, agg.screen.activity)
+if st.slots.power_1 is not None:
+    print(st.slots.generation, st.slots.power_1.energy)
+if st.slots.screen is not None:
+    print(st.slots.screen.activity)
 
 faults = robot.faults()
 print(faults.revision, faults.chassis.records)
+
+print(robot.info().system_version, robot.sdk_version)
 ```
 
 ## self_check
 
-Whole-robot self-check: runs one slot self-check on every slot that is currently **enabled and has an adapter bound**, in robot-spec order, and summarises the result as `RobotSelfCheck`. Unlike the read-only `state()` / `status()` / `faults()`, it really executes the check hooks and writes the fault latch. Full explanation in [Self-check](../usage/diagnostics/self-check.md).
+Whole-robot self-check: runs one slot self-check on every slot that is currently **enabled and has an adapter bound**, in robot-spec order, and summarises the result as `RobotSelfCheck`. Unlike the read-only `status()` / `faults()`, it really executes the check hooks and writes the fault latch. Full explanation in [Self-check](../usage/diagnostics/self-check.md).
 
 ```python
 self_check(timeout_ms: int = 0, *, timeout: float | None = None) -> RobotSelfCheck
@@ -288,6 +335,9 @@ Typed entries (each pushes a single event type):
 | `config_changed` | `ConfigChangedEvent` | `config`: `ConfigState` |
 | `service_state_changed` | `ServiceStateChangedEvent` | `service_state`: `ServiceState` (`is_running` / `is_ready` helpers) |
 | `faults_changed` | `FaultsChangedEvent` | `faults`: `RobotFaults` (typed bags per slot) |
+| `reset_pressed` | `ResetPressedEvent` | `reset_pressed`: `ResetPressed` (`chip: str` / `line: int`). Long press of the robot-wide reset button; event name `fabot.reset.pressed` |
+| `sdk_connected` | `SdkConnectedEvent` | `sdk_connected`: `SdkConnected`. Event name `fabot.sdk.connected` |
+| `sdk_disconnected` | `SdkDisconnectedEvent` | `sdk_disconnected`: `SdkDisconnected`. Event name `fabot.sdk.disconnected` |
 
 Every event carries `EventHeader` (`name` / `slot_id` / `capability_id` / `sequence` / `timestamp_us` / `trace_id` / `node_id`). Subscriptions return a `SubscriptionToken`; `token.close()` unsubscribes, and `robot.close()` closes them all. Callbacks run on the SDK I/O thread: keep them short and never call blocking APIs.
 
@@ -302,14 +352,15 @@ token.close()
 
 Note that the `faults_changed` payload differs from `faults()`: the event carries typed `RobotFaults` bags per slot while the raw bus payload is a flat `RobotFaultSnapshot`. See [Events & Data Channels](../usage/data/events-channels.md).
 
+`SdkConnected` carries the `SdkIdentity` fields plus `manager_instance_id: str` and `revision: int`. `SdkDisconnected` inherits those and adds `reason: str`, `last_seen_at_us: int` and `duration_ms: int`. The identity fields match a session row from `sdk_sessions()`; see [manager](#manager) below. Import `SdkConnectedEvent` and `SdkDisconnectedEvent` from `fabot.core`.
+
 ## logs
 
-`robot.logs` subscribes to and queries structured logs, and emits custom logs plus freeze requests.
+`robot.logs` subscribes to live structured logs, and emits custom logs plus freeze requests. History is a separate query on the observability collector.
 
 ```python
-robot.logs.subscribe(callback, min_level=..., *, slot=None, on_error=None) -> SubscriptionToken
-robot.logs.history(min_level=..., *, slot=None, unit=None, limit: int = 200) -> list[LogRecord]
-robot.logs.emit(log, *, level=..., action=..., component=..., slot=..., attrs=None, trace_id=..., unit=..., domain=..., module=..., source=..., code=..., ts_us=...) -> None
+robot.logs.subscribe(callback, min_level: LogLevel = LogLevel.Info, *, slot: str | None = None, on_error=None) -> SubscriptionToken
+robot.logs.emit(log, *, level: LogLevel = LogLevel.Info, action: str = "custom", component: str = "", slot: str = "", attrs=None, trace_id: str = "", unit: str = "", domain: str = "", module: str = "", source: str = "", code: int = 0, ts_us: int = 0) -> None
 robot.logs.debug(message: str, **kwargs) -> None
 robot.logs.info(message: str, **kwargs) -> None
 robot.logs.warn(message: str, **kwargs) -> None
@@ -319,19 +370,20 @@ robot.logs.freeze(reason: str = "", *, code: int = 0, source: str = "", attrs=No
 
 | Member | Description |
 |--------|-------------|
-| `subscribe(...)` | Live log stream; `min_level` is `LogLevel.Debug` / `Info` / `Warn` / `Error`, `slot` narrows to one slot |
-| `history(...)` | Tails persisted history from the observability side; `unit` filters by run unit, `limit` defaults to 200 |
+| `subscribe(...)` | Live log stream. `min_level` is `LogLevel.Debug` / `Info` / `Warn` / `Error`, default `Info`; `slot` narrows to one slot; `on_error` is the delivery-error callback |
 | `emit(...)` | Publishes one `LogRecord`, a batch, or a plain string; `debug` / `info` / `warn` / `error` are level wrappers |
-| `freeze(...)` | Asks the observability side to freeze the flight recorder |
+| `freeze(...)` | Asks the observability side to freeze the flight recorder. `reason` / `code` / `source` / `attrs` go on the freeze request |
 
-`LogRecord` fields include `ts_us` / `level` / `component` / `action` / `message` / `trace_id` / `node_id` / `instance_id` / `capability_id` / `method` / `operation_id` / `channel_id` / `error_category` / `attrs` / `identity` (`unit` / `domain` / `module` / `source`) / `code` / `src` / `seq` / `is_raw`.
+History is not on `robot.logs`. Use `robot.services.obs_collector.query_logs(*, unit: str = "", slot: str = "", min_level: str = "", limit: int = 200, timeout_ms: int = 10000) -> list[LogRecord]`. `min_level` is a string; an empty string does not filter by level. Returned records use the collector object field names (`tsUs` / `traceId` / `message` / `code`), which differ from the `LogRecord` dataclass delivered to `subscribe`. See [Logs, Metrics & Observability](../usage/diagnostics/observability.md).
+
+The `LogRecord` delivered to `subscribe` includes `ts_us` / `level` / `component` / `action` / `message` / `trace_id` / `node_id` / `instance_id` / `capability_id` / `method` / `operation_id` / `channel_id` / `error_category` / `attrs` / `identity` (`unit` / `domain` / `module` / `source`) / `code` / `src` / `seq` / `is_raw`.
 
 ```python
 from fabot.core import LogLevel
 
 token = robot.logs.subscribe(lambda r: print(r.level, r.message), min_level=LogLevel.Warn)
 robot.logs.info("application started", component="app", domain="integration")
-recent = robot.logs.history(min_level=LogLevel.Error, limit=50)
+recent = robot.services.obs_collector.query_logs(limit=50)
 token.close()
 ```
 
@@ -416,12 +468,40 @@ Remaining robot-wide entries:
 
 | Entry | Description |
 |-------|-------------|
-| `robot.configuration` | Robot config read/write (`get()` / `apply()`), CAS-committed, see [Configuration](../examples/configuration.md) |
+| `robot.configuration` | Robot config read/write (`get()` / `apply()`), CAS-committed, see [Configuration](../examples/configuration.md). Motion settings and camera launch files are below |
 | `robot.connection` | Connection state query and subscription (`is_connected()` / `connected` / `subscribe()`) |
-| `robot.services` | Platform service handles (`ros2` / `obs_collector`), see [Platform Services](../usage/configuration/services.md); API in [Platform Services Overview](./services/index.md) |
+| `robot.services` | Platform service handles (including `obs_collector` / `urdf` / `xrt`), see [Platform Services](../usage/configuration/services.md); API in [Platform Services Overview](./services/index.md) |
 | `robot.environments` | Runtime environment config (currently `ros2`), config only, see [Platform Services](../usage/configuration/services.md); API in [Runtime Environment](./services/ros2_environment.md) |
-| `robot.obs` | Observability store snapshot (`store()`), see [Logs, Metrics & Observability](../usage/diagnostics/observability.md) |
-| `robot.skills` | Skill handles (`camera_sync` / `voice_aiui`), see [Skills & Extensions](../usage/configuration/skills.md); API in [Skills Overview](./skills/index.md) |
+| `robot.strategies` | Strategy entry; currently `recovery_strategy`. See [Platform Services Overview](./services/index.md) |
+| `robot.skills` | Skill handles (`camera_sync` / `frame_align` / `voice_aiui` / `joystick_teleop` / `vr_teleop` / `dataset_record`), see [Skills & Extensions](../usage/configuration/skills.md); API in [Skills Overview](./skills/index.md) |
+| `robot.urdf` | Load the current robot model on demand; see below |
+| `robot.align` | Frame-alignment session; see below |
+| `robot.scenarios` | Scenario library and deployment preview; see below |
+| `robot.manager` | Supervised-unit status and control; see below |
+
+### Motion settings and camera launch files
+
+`robot.configuration.motion` and `robot.configuration.camera` are the whole-robot entries for motion settings and camera launch-file lookup. Each attribute is the matching method on the host service, so either spelling is the same host call:
+
+| Configuration entry | Same method on the host service |
+|---------------------|----------------------------------|
+| `configuration.motion.plan` | `services.host.motion_plan` |
+| `configuration.motion.settings` | `services.host.motion_settings` |
+| `configuration.motion.stage` | `services.host.motion_stage` |
+| `configuration.motion.apply` | `services.host.motion_apply` |
+| `configuration.camera.orbbec_launch_files` | `services.host.orbbec_launch_files` |
+
+Motion settings can be prepared and committed here while the motion side is stopped. The camera entry lists Orbbec launch files before a camera slot is bound.
+
+```python
+robot.configuration.motion.plan(*, timeout_ms: int = 5000) -> HostMotionPlan
+robot.configuration.motion.settings(*, timeout_ms: int = 5000) -> HostMotionSettings
+robot.configuration.motion.stage(*, manager_instance_id: str, revision: int, fields: list[HostMotionField], stage_id: str = "", profile_json: str = "", timeout_ms: int = 10000) -> HostMotionSettings
+robot.configuration.motion.apply(*, manager_instance_id: str, revision: int, stage_id: str, timeout_ms: int = 20000) -> HostMotionApplied
+robot.configuration.camera.orbbec_launch_files(*, timeout_ms: int = 5000) -> list[HostOrbbecLaunchFile]
+```
+
+`plan` only reads the current plan. `settings` reads the stage, `stage` writes it, and `apply` commits a stage id. Arguments, default timeouts and the `HostMotion*` fields match the host service; see [Host Service](./services/host.md). `HostOrbbecLaunchFile` has `path` and `cameraName`, either of which may be `None`.
 
 ## ping / freeze
 
@@ -448,15 +528,124 @@ robot.freeze(reason: str = "", *, code: int = 0, source: str = "", attrs=None) -
 from fabot.core.types import PingReport
 ```
 
-## obs
+## strategies
 
-`robot.obs.store()` returns the robot-side observability store snapshot `ObsStore`: quota, per-directory usage and the freeze file list.
+`robot.strategies` is the strategy entry. The public strategy today is the attribute `robot.strategies.recovery_strategy` (`RecoveryStrategy`). This page only shows how to reach it; deployment and management are in [Platform Services Overview](./services/index.md).
+
+## urdf
+
+`robot.urdf` returns a `UrdfClient` that loads the current robot model on demand. `load()` fetches the XML and the asset index; meshes and other assets move only when you read or export them.
 
 ```python
-robot.obs.store(*, timeout_ms: int = 0) -> ObsStore
+model = robot.urdf.load()                 # -> UrdfModel
+text = model.xml                           # property: URDF XML text
+blob = model.read_asset("assets/link.stl")
+written = model.export_to("/tmp/robot-urdf")  # -> Path of the written robot.urdf
 ```
 
-`timeout_ms` of `0` keeps the client default. Fields and usage are in the "Observability store" section of [Logs, Metrics & Observability](../usage/diagnostics/observability.md).
+`export_to(path)` writes a relocatable model into a new or empty directory and raises `FileExistsError` when the target exists and is not an empty directory. The model also exposes `hash` (XML digest) and `asset_paths` (asset URI to path). The manifest and offset reads are also available on `robot.services.urdf` as `get_manifest()` / `read_resource()`; see [URDF Service](./services/urdf.md).
+
+## align
+
+`robot.align` returns an `AlignSession`, the frame-alignment session. View semantics and member layout are in [Frame Alignment](./skills/frame_align.md). The methods on this entry are:
+
+| Method | Description |
+|--------|-------------|
+| `views(*, refresh: bool = False) -> list[AlignViewRecipe]` | View recipes |
+| `capture(view_id: str = "", *, wait_for_fresh: bool = True, allow_stale_on_timeout: bool = False, timeout_ms: int = 2000, max_age_ms: int = 0, include_tensors: bool = True, max_image_width: int = 0, max_tensor_bytes: int = 0) -> AlignedBundle` | One aligned output frame |
+| `bundles(view_id: str = "", *, period_ms: int = 30) -> AlignBundleSubscription` | Continuous aligned output; usable as a context manager |
+| `read_stream(slot: str, stream: str) -> tuple[int, Any, int]` | One read; returns `(status, sample, stamp_ns)` |
+| `wait_anchor(slot: str, timeout: float \| None = 5.0, stream: str = "color") -> bool` | Block until that slot publishes a new anchor frame; `timeout` is in seconds |
+| `snapshot(view_id: str = "", *, max_tensor_bytes: int = 0, max_image_width: int = 0) -> AlignedBundle` | Preview one frame |
+| `diagnostics(view_id: str = "")` | Read skill diagnostics |
+| `reset_diagnostics(view_id: str = "")` | Clear skill diagnostics |
+
+The old names `capture_aligned` / `get_snapshot` are gone from the session. Matching skill-side renames are in [Frame Alignment](./skills/frame_align.md).
+
+## scenarios
+
+`robot.scenarios` is the scenario-library entry. Every public method returns a `dict`. On a mock connection (`Robot.mock()`, or a connection with a non-empty `mock_slots`) these methods raise `ValueError` (`scenarios require a non-mock connection`).
+
+```python
+robot.scenarios.list(*, timeout_ms: int = 0) -> dict
+robot.scenarios.inventory(*, timeout_ms: int = 0) -> dict
+robot.scenarios.module_config(key: str, adapter: str = "", *, timeout_ms: int = 0) -> dict
+robot.scenarios.catalog(*, timeout_ms: int = 0) -> dict
+robot.scenarios.current(*, timeout_ms: int = 0) -> dict
+robot.scenarios.get_template(id: str, *, timeout_ms: int = 0) -> dict
+robot.scenarios.create_from_template(id: str, name: str, *, timeout_ms: int = 0) -> dict
+robot.scenarios.get(scene: Mapping[str, Any], *, timeout_ms: int = 0) -> dict
+robot.scenarios.save(scene: Mapping[str, Any], *, timeout_ms: int = 0) -> dict
+robot.scenarios.delete(scene: Mapping[str, Any], *, timeout_ms: int = 0) -> dict
+robot.scenarios.preview(scene: Mapping[str, Any], *, timeout_ms: int = 0) -> dict
+robot.scenarios.preview_system(current: Mapping[str, Any], values: Mapping[str, str], *, modules: Mapping[str, Any] | None = None, immediate: bool = False, timeout_ms: int = 0) -> dict
+robot.scenarios.preview_restore(*, timeout_ms: int = 0) -> dict
+robot.scenarios.apply(plan: Mapping[str, Any], request_id: str, *, confirm_empty: bool = False, timeout_ms: int = 0) -> dict
+robot.scenarios.result(request_id: str, *, timeout_ms: int = 0) -> dict
+```
+
+| Method | Description |
+|--------|-------------|
+| `list` | Scenario library listing |
+| `inventory` | Current modules and candidates |
+| `module_config` | Config for one module key; `adapter` may be empty |
+| `catalog` | Switches, fields, features and dependencies |
+| `current` | Current deployment state |
+| `get_template` / `create_from_template` | Read a template, or create a scene from one |
+| `get` / `save` / `delete` | Read, write or delete a scene by `id` + `version`. A new `save` uses `id=''` and `version=0` |
+| `preview` / `preview_system` / `preview_restore` | Preview a scene deploy, a direct system edit, or a restore |
+| `apply` | Confirm a preview plan. Raises `ValueError` when the plan has conflicts or blockers, or when `request_id` is empty |
+| `result` | Fetch the receipt for a `request_id` |
+
+`get` / `delete` / `preview` need at least `id` and `version` on `scene`. `save` also needs `name` and `values`. Omitting `modules` on `preview_system` keeps the current deployment membership. When the plan asks to remove every managed module, `apply` also needs `confirm_empty=True`.
+
+## manager
+
+`robot.manager` queries supervised-unit status and can start or stop a unit or the whole deployment. It is the supervisor control surface; integrations usually read status first.
+
+```python
+robot.manager.snapshot(*, timeout_ms: int = 0) -> ManagerSnapshot
+robot.manager.sdk_sessions(*, timeout_ms: int = 0) -> SdkSessions
+robot.manager.status(unit_id: str) -> ManagerUnitState
+robot.manager.start(unit_id: str) -> None
+robot.manager.stop(unit_id: str) -> None
+robot.manager.restart(unit_id: str) -> None
+robot.manager.start(*, request_id: str = "", timeout_ms: int = 0) -> dict
+robot.manager.stop(*, request_id: str = "", timeout_ms: int = 0) -> dict
+robot.manager.restart(*, request_id: str = "", timeout_ms: int = 0) -> dict
+robot.manager.reload(unit_id: str) -> None
+robot.manager.reprobe(unit_id: str) -> bool
+robot.manager.runtime(*, timeout_ms: int = 0) -> dict
+robot.manager.apply_and_start(plan: Mapping, request_id: str, *, confirm_empty: bool = False, timeout_ms: int = 0) -> dict
+robot.manager.result(request_id: str, *, timeout_ms: int = 0) -> dict
+```
+
+`start` / `stop` / `restart` with a `unit_id` control one supervised unit and return `None`. The keyword-only form without `unit_id` controls the whole deployment and returns a receipt `dict`. `apply_and_start` requires a scene preview (`plan` has `scene`, and is not a restore or system edit).
+
+`ManagerSnapshot`: `manager_instance_id: str`, `estop_asserted: bool`, `estop_revision: int`, `active_estop_sources: int`, `registered_nodes: int`, `registered_instances: int`, `pending_nodes: int`. `ManagerUnitState`: `observed: str`, `desired_running: bool`, `pid: int`. `reprobe` returns whether that unit is ready.
+
+`sdk_sessions` reads the SDK sessions currently online. `timeout_ms` of `0` uses `ClientOptions.resolve_timeout_ms` (1000 ms by default). The call blocks; calling it from an event callback raises `ClientThreadError`. When the robot system does not support session queries it raises `FabotError`. Import `SdkSessions` and `SdkSession` from `fabot.core`.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `manager_instance_id` | `str` | Manager instance |
+| `revision` | `int` | Revision |
+| `sampled_at_us` | `int` | Sample time, microseconds |
+| `capacity` | `int` | Session-table capacity |
+| `sessions` | `list[SdkSession]` | Current sessions |
+| `self_session_id` | `str \| None` | This client's `session_id`; `None` when this client is absent from the list |
+
+Beyond the identity fields, `SdkSession` has `client_ip: str | None`, `last_seen_at_us: int` and `lease_remaining_ms: int`. The identity fields are `client_instance_id`, `client_id`, `sdk_version`, `sdk_language`, `runtime`, `client_type`, `app_name`, `app_version`, `transport`, `ip_source`, `endpoint`, `session_id` and `connected_at_us`. `app_name` and `app_version` may be `None`. `sdk_language`, `runtime`, `client_type`, `transport` and `ip_source` are lowercase names. `self_session_id` is the row whose `client_instance_id` matches this client.
+
+## Observability store
+
+The store snapshot lives on the observability collector, not on a separate `Robot` entry:
+
+```python
+robot.services.obs_collector.get_store(*, timeout_ms: int = 10000) -> ObsStore
+```
+
+Fields are in the "Observability store" section of [Logs, Metrics & Observability](../usage/diagnostics/observability.md); quota and retention are in [ObsCollector](./services/obs_collector.md).
 
 ## environments
 

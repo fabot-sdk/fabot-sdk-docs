@@ -1,222 +1,48 @@
 ---
 title: Teleop
 status: draft
-description: "C++ teleop reference: start_joystick_control (no-argument and Empty overloads) and stop_joystick_control on TeleopProxy. The session holds joystick_control with policy reject and a 45000 ms deadline. The stop command times out at 10000 ms and does not take that resource. Handles use on_event, get, and cancel. There is no wait()."
+description: "C++ teleop entry notes. The former teleop capability slot is gone. Joystick teleop now uses robot.skills().joystick_teleop(), and VR teleop uses robot.skills().vr_teleop(). Preview sends no motion commands. Real-robot follow is off by default."
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-24
 ---
-
-import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
 
 # Teleop
 
-<ApiHeader
-  id="teleop"
-  slots={['robot.teleop()']}
-  domain="motion"
-  version="1.1.0"
-  resource="joystick_control (reject)"
-  importPath="#include <fabot/capabilities/teleop/teleop_proxy.hpp>"
-  summary="fabot::teleop::TeleopProxy starts and stops a joystick teleop session. Start is an Operation with a no-argument overload and an Empty request overload. The handle has no Python wait()."
-  traits={[
-    { label: '1 Command · 2 overloads', kind: 'command' },
-    { label: '1 Operation', kind: 'operation' },
-    { label: 'No Channels', kind: 'neutral' },
-    { label: 'No status bag', kind: 'neutral' },
-  ]}
-/>
+The former `teleop` capability slot has been removed. Joystick teleop now uses the skill `robot.skills().joystick_teleop()`. VR teleop uses the skill `robot.skills().vr_teleop()`. This page stays in the sidebar and points at those two skill references.
 
-## Core Concepts & Working Model
+Preview does not send motion commands. Real-robot follow is off by default; takeover steps need on-site authorization.
 
-A session is a long-running operation on an exclusive resource. The stop command does not take that lock:
+## Joystick
 
-```mermaid
-flowchart LR
-    Start["start_joystick_control"] --> Hold["holds joystick_control"]
-    Hold --> Run["session running"]
-    Run --> Stop["stop_joystick_control"]
-    Run --> Cancel["handle cancel"]
-    Stop --> Free["resource released"]
-    Cancel --> Free
-```
-
-- **The capability id is `teleop` and the domain is `motion`.** The slot is `robot.teleop()`.
-- **The session is an Operation.** [`start_joystick_control`](#start_joystick_control) returns a handle immediately. The default deadline is **45000 milliseconds**. That deadline is not a call parameter. When it elapses, the operation enters a timeout terminal state.
-- **Resource `joystick_control` uses `reject`.** A second start while a session is active is rejected immediately and does not queue. Call [`stop_joystick_control`](#stop_joystick_control), `cancel()` the handle, or wait until the session ends.
-- **The stop command does not take the lock.** Its resource list is empty, so it can be called while the session holds the lock. Cancelling the handle ends the session.
-- **The handle has no `wait()`.** Pull a snapshot with `get()`, subscribe with `on_event`, and cancel with `cancel()`. `get()` takes no timeout argument.
-- **No status bag.** Progress is `fabot::types::Progress`. The result is `fabot::types::Outcome`.
-
-:::note Service not deployed
-Some models and release configurations do not deploy the teleop service. Starting a session then fails. That is a deployment configuration issue, not a mistake in the call.
-:::
-
-## Quick Start
+Read capabilities and status first. Do not treat takeover as a default runnable step.
 
 ```cpp
-#include <iostream>
-#include <fabot/robot.hpp>
-
-int main() {
-    auto conn = fabot::Robot::connect("127.0.0.1", 7557).get();
-    if (!conn) return 1;
-    auto robot = std::move(conn.value());
-    robot.wait_ready({"teleop"});
-
-    auto op = robot.teleop().start_joystick_control();
-    auto snap = op.get();
-    if (snap.error) {
-        std::cerr << snap.error->message << '\n';
-        return 1;
-    }
-    auto stopped = robot.teleop().stop_joystick_control();
-    if (!stopped.success) {
-        std::cerr << stopped.status_message << '\n';
-        return 1;
-    }
-    return 0;
+auto& joy = robot.skills().joystick_teleop();
+const auto caps = joy.get_capabilities();
+std::cout << caps.backend << ' ' << caps.mode << ' ' << caps.can_control << '\n';
+if (const auto status = joy.status()) {
+    std::cout << status->phase << '\n';
 }
 ```
 
-## API Quick Index
+The full method list is in [Joystick Teleop JoystickTeleop](./skills/joystick_teleop.md).
 
-| Entry | Kind | Default timeout | Resource | Summary |
-|-------|------|-----------------|----------|---------|
-| [`start_joystick_control`](#start_joystick_control) | <ApiBadge kind="operation" /> | `45000 ms` (deadline) | `joystick_control` | Open a joystick session and return a cancellable handle |
-| [`stop_joystick_control`](#stop_joystick_control) | <ApiBadge kind="command" /> | `10000 ms` | — | Stop the current session and return `Outcome` |
-| [`fault_changed`](#events) | <ApiBadge kind="event" /> | — | — | Fault set changed (`Result<FaultChangedEvent>`) |
-| [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | — | Lifecycle changed (`Result<LifecycleChangedEvent>`) |
+## VR
 
-`45000 ms` is the Operation deadline, not a parameter.
-
-## Methods
-
-> Namespace: `fabot::teleop`. Proxy class: `TeleopProxy`, obtained from `robot.teleop()`. Command timeouts use `std::chrono::milliseconds`. Because the request is `Empty`, the Operation also has a no-argument overload. The two overloads are equivalent.
-
-### start_joystick_control
-
-<ApiMetaBar kind="operation" resource="joystick_control · reject" cancellable overloads="2 overloads" />
-
-Open a joystick teleop session and return a handle immediately. There is no timeout argument. The 45000 millisecond deadline is enforced on the robot.
+`open_session` requires `protocol_major` on `OpenSessionOptions`. The default grant is preview.
 
 ```cpp
-[[nodiscard]] StartJoystickControlOperation start_joystick_control() const;
-
-[[nodiscard]] StartJoystickControlOperation start_joystick_control(
-    const ::fabot::types::Empty& request) const;
+auto& vr = robot.skills().vr_teleop();
+const auto caps = vr.get_capabilities();
+std::cout << caps.protocol_major << ' ' << static_cast<int>(caps.available_grant) << '\n';
+std::cout << static_cast<int>(vr.get_session().phase) << '\n';
 ```
 
-**Parameters**
+The full method list is in [VR Teleop VrTeleop](./skills/vr_teleop.md). Onboard PICO preview needs the `xrt` platform service. See [XRT](./services/xrt.md).
 
-| Name | Type | Required / Default | Description |
-|------|------|--------------------|-------------|
-| `request` | `const Empty&` | <ApiBadge kind="required" /> | Required only by the request overload. The no-argument overload is an empty request |
+## See also
 
-**Returns**: [`StartJoystickControlOperation`](#startjoystickcontroloperation)
-
-### stop_joystick_control
-
-<ApiMetaBar kind="command" timeout="10000 ms" overloads="2 overloads" />
-
-Stop the current session. It does not take `joystick_control`. The return value is an `Outcome` by value, not a pointer.
-
-```cpp
-[[nodiscard]] ::fabot::types::Outcome stop_joystick_control(
-    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
-
-[[nodiscard]] ::fabot::types::Outcome stop_joystick_control(
-    const ::fabot::types::Empty& request,
-    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
-```
-
-**Parameters**
-
-| Name | Type | Required / Default | Description |
-|------|------|--------------------|-------------|
-| `request` | `const Empty&` | <ApiBadge kind="required" /> | Required only by the request overload |
-| `timeout` | `std::chrono::milliseconds` | `10000ms` | Per-call timeout |
-
-**Returns**: `fabot::types::Outcome` (`success` / `status_message`)
-
-## Channels
-
-This module **has no data channels**.
-
-## Events
-
-`robot.teleop().events()` returns `fabot::teleop::TeleopEvents` by value. `subscribe` returns `fabot::client::SubscriptionToken`; destroying or releasing the token unsubscribes.
-
-:::warning Callback thread
-Callbacks run on the SDK I/O thread. Keep them short and **do not call synchronous proxy methods** from a callback, including `get()` or `cancel()` on a handle. Each callback argument is a `fabot::client::Result<T>`; check it before reading the value.
-:::
-
-| Entry | Callback argument | Summary |
-|-------|-------------------|---------|
-| `robot.teleop().events().fault_changed().subscribe(cb)` | `Result<fabot::teleop::FaultChangedEvent>` | Teleop fault set changed |
-| `robot.teleop().events().lifecycle_changed().subscribe(cb)` | `Result<fabot::client::LifecycleChangedEvent>` | Lifecycle or health changed |
-| `robot.teleop().events().subscribe(cb)` | `Result<fabot::client::Event>` | Wildcard subscription for this slot |
-
-## Types & Enums
-
-Declared in `<fabot/capabilities/teleop/teleop_proxy.hpp>` under namespace `fabot::teleop`.
-
-### StartJoystickControlOperation
-
-Handle returned by [`start_joystick_control`](#start_joystick_control). There is no `wait()`.
-
-| Member | Description |
-|--------|-------------|
-| `id()` | Returns `const std::string&`, the operation id |
-| `get()` | Pull one [`StartJoystickControlOperationSnapshot`](#startjoystickcontroloperationsnapshot). No timeout argument |
-| `cancel()` | Cancel the session and return the snapshot after cancel. Cancel ends the session |
-| `on_event(cb)` | The callback argument is `StartJoystickControlOperationEvent`, a `std::variant` of the snapshot and `OperationError`. Destroying the returned subscription unsubscribes |
-
-### StartJoystickControlOperationSnapshot
-
-Snapshot returned by `get` and `cancel`. `state` is one of `Unknown`, `Queued`, `Running`, `Succeeded`, `Failed`, `Canceled`, `Timeout`.
-
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `operation_id` | `std::string` | empty | Operation id |
-| `state` | `fabot::client::codegen::OperationState` | `Unknown` | Current state |
-| `feedback` | `std::optional<fabot::types::Progress>` | empty | Progress feedback |
-| `result` | `std::optional<fabot::types::Outcome>` | empty | Terminal result |
-| `error` | `std::optional<OperationError>` | empty | Error, with `code` and `message` |
-| `updated_at_us` | `std::uint64_t` | `0` | Last update time, in microseconds |
-| `sequence` | `std::uint64_t` | `0` | Snapshot sequence |
-| `is_terminal()` | `bool` | — | Whether the operation is terminal. This is a method, not a field |
-
-The Python snapshot uses a field named `terminal`, not `is_terminal()`.
-
-## Status, Faults & Concurrency
-
-### Resource Locking
-
-| Resource | Policy | Members acquiring it | Lock-free |
-|----------|--------|----------------------|-----------|
-| `joystick_control` | `reject` | `start_joystick_control` | `stop_joystick_control` |
-
-Only one session may run. A second start is rejected immediately. The stop command does not take the lock.
-
-### Errors & Faults
-
-- **Synchronous error model**: `stop_joystick_control` throws on transport or timeout failure. Domain results are `success` on the returned value. A failed start shows up as `error` or a terminal `state` on the snapshot. `get()` does not turn a terminal failure into an exception. See [Commands and Operations](../usage/basics/commands-operations.md) and [Differences from Python](../usage/testing/migration.md).
-- **Resource conflict**: starting again before the session ends is rejected.
-- **Deadline**: after 45000 milliseconds the operation enters a timeout terminal state.
-- **Slot faults**: `robot.teleop().get_faults()` returns `fabot::teleop::Faults`. This module has no status bag.
-
-<ApiDetails summary="Shared Proxy members (common to every capability slot)">
-
-`TeleopProxy` exposes the common capability Proxy skeleton. See [C++ API Reference Overview · The Shared Proxy Skeleton](./index.md#the-shared-proxy-skeleton):
-
-- **Health and lifecycle**: `health()`, `get_lifecycle()`, `get_slot_status()`, `get_faults()`, `self_check()`, `ping()`
-- **Handle and configuration**: `handle()`, `events()`, `get_config()`, `set_config()`
-
-</ApiDetails>
-
-## See Also
-
-- [C++ Teleop Example](../examples/teleop.md)
-- [C++ API Reference Overview](./index.md)
-- [Differences from Python](../usage/testing/migration.md)
-- [Python Teleop Reference](../../python/reference/teleop.md)
+- [Joystick Teleop JoystickTeleop](./skills/joystick_teleop.md)
+- [VR Teleop VrTeleop](./skills/vr_teleop.md)
+- [Teleop example](../examples/teleop.md)
+- [Python Teleop](../../python/reference/teleop.md)

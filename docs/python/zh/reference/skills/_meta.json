@@ -1,1 +1,1 @@
-["index", "camera_sync", "voice_aiui"]
+["index", "camera_sync", "frame_align", "dataset_record", "joystick_teleop", "vr_teleop", "voice_aiui"]

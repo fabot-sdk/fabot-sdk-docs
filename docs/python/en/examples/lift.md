@@ -2,7 +2,7 @@
 title: Lift example
 status: draft
 owner: fabot-core
-updated: 2026-11-19
+updated: 2026-12-24
 ---
 
 # Lift example
@@ -28,9 +28,9 @@ When the slot is unbound, `get_height()` is still dispatched and fails or times 
 
 ## Home → position
 
-With `require_homed: true` (the template default) absolute height commands require `get_height().homed`. `homed` is a software flag that a successful `move_home` or `set_height_zero` writes to `home.yaml`, so it survives a power cycle; an absolute encoder reports the true position at power-on, so with the flag present, send height commands directly. The flag only disappears after an encoder fault `0x7321`–`0x7328`: rebuild it with `move_home` against the origin switch, or call `set_height_zero` at a known mechanical position. With `require_homed: false`, height commands work unhomed.
+With `require_homed: true` (the template default) absolute height commands require `get_height().homed`. `homed` is a software flag that a successful `move_home` writes to `home.yaml`, so it survives a power cycle; an absolute encoder reports the true position at power-on, so with the flag present, send height commands directly. The flag only disappears after an encoder fault `0x7321`–`0x7328`: rebuild it with `move_home` against the origin switch. With `require_homed: false`, height commands work unhomed.
 
-Dispatching a command lets the lower layer perform fault recovery and reach Operation Enabled, so `set_enable(True)` is not a prerequisite (it only enables, it does not move); `set_enable(False)` drops torque.
+The lift has no separate enable API. A position command, `servo_height`, and `move_home` each recover faults and enable the drive.
 
 Omitting `duration` / `wait_timeout` / `mode` gives a server-side budget of `default_wait_timeout_s` (15 s in the template); `mode=TimingMode.DURATION` sets the budget for this move, and `mode=VELOCITY` writes the given speed (m/s) for this move only. `wait(timeout=...)` / `get(timeout=...)` only bound that one client-side wait and do not extend the motion; pass seconds to the command's own `wait_timeout` instead. The template stroke is `0`–`0.30` m (`min_height_m` / `max_height_m`), and the target must fall inside it.
 
@@ -81,12 +81,23 @@ finally:
     ch.close()
 ```
 
+## Save and recall a height point
+
+The name is trimmed and must be 1–64 bytes. Saving the same name overwrites that point. A successful home, or an encoder fault, clears the stored points. Recall uses the latched velocity, acceleration, and the default arrival tolerance.
+
+```python
+saved = robot.lift.save_height_point(name="pick")
+print(saved.name, saved.height)
+robot.lift.move_height_point(name="pick").wait(timeout=20)
+robot.lift.delete_height_point(name="pick")
+```
+
 ## Common failures
 
 | Symptom | Cause | Fix |
 |---------|-------|-----|
-| Move command rejected | CAN link down, e-stop asserted, or target outside the stroke | Check `status()` and `fault_code`; position commands enable the drive themselves, so no prior `set_enable` is needed |
-| Absolute target rejected | `require_homed` is on and `homed` is `False` | Run `move_home()`, or `set_height_zero()` at a known mechanical position |
+| Move command rejected | CAN link down, e-stop asserted, or target outside the stroke | Check `status()` and `fault_code`. A position command, `servo_height`, and `move_home` each recover faults and enable the drive |
+| Absolute target rejected | `require_homed` is on and `homed` is `False` | Run `move_home()` |
 | Homing or arrival times out | The server-side budget is still `default_wait_timeout_s` | Pass seconds to the command's own `wait_timeout`; the client `wait(timeout=...)` does not extend the motion |
 | `move_height` stays `Queued` | Another Operation owns the resource | Wait for it, or `cancel()` it |
-| Every height reading shifted | Someone called `set_height_zero()` | Re-home and confirm the zero definition |
+| Every height reading shifted | Homing did not finish, or the zero definition drifted | Run `move_home()` again and confirm the zero definition |

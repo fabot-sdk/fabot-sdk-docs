@@ -3,7 +3,7 @@ title: Chassis
 status: draft
 description: "C++ chassis reference: 24 Commands with convenience and request overloads, 3 navigation Operations that also take a convenience argument list, 3 Channels, MANUAL / AUTONOMOUS behavior, and the chassis resource queue (180-second default limit)."
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-16
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -42,7 +42,7 @@ flowchart LR
   - `ChassisMode::MANUAL` allows `servo_twist` and body-relative motion (`move_pose_relative`). `servo_twist` is allowed only in `MANUAL`.
   - `ChassisMode::AUTONOMOUS` allows map navigation (`move_pose`, `move_station`).
   - `NavigationMode` only selects the planner. It does not change `ChassisMode`.
-- **Frames and units**: position is meters, heading is radians, linear velocity is m/s, angular velocity is rad/s, linear acceleration is m/s², and angular acceleration is rad/s². An empty `frame_id` selects the slot default. This proxy has no `base_frame` / `map_frame` / `odom_frame` properties; frame names live on `Pose2d` / `Twist2d`.
+- **Frames and units**: position is meters, heading is radians, linear velocity is m/s, angular velocity is rad/s, linear acceleration is m/s², and angular acceleration is rad/s². An empty `frame_id` selects the slot default. `base_frame()`, `map_frame()`, and `odom_frame()` return `base_link`, `map`, and `odom`. Frame names on a sample still live on `Pose2d` / `Twist2d`.
 - **Timeouts**: Command timeouts are `std::chrono::milliseconds`. The Operation default limit is 180 seconds. `wait_timeout` is the navigation wait budget in seconds; `0` keeps the default policy.
 - **Stage and brake**: `ChassisStage` is read-only. `set_pause(true)` does not drop handles. `stop()` is a platform brake and does not cancel an in-flight Operation.
 - **Overloads**: every Command has a convenience overload (returning `double`, `bool`, an enum, or `std::vector`) and a request overload (returning `Float64`, `Mode`, `Parking`, and the other wrappers). The three navigation Operations **also have a convenience overload beside the request overload**. Handles expose `id()` / `get()` / `cancel()` / `on_event()` and no blocking wait. Nested objects are `std::unique_ptr`; test them before use.
@@ -125,7 +125,7 @@ int main() {
 | [`stop`](#stop) | <ApiBadge kind="command" /> | `5000 ms` | — | Platform brake; does not cancel handles |
 | [`move_pose`](#move_pose) | <ApiBadge kind="operation" /> | `180 s` | `chassis` | Absolute map-frame pose |
 | [`move_pose_relative`](#move_pose_relative) | <ApiBadge kind="operation" /> | `180 s` | `chassis` | Body-frame relative motion |
-| [`move_station`](#move_station) | <ApiBadge kind="operation" /> | `180 s` | `chassis` | Station navigation; `station_id` is `int32_t` |
+| [`move_station`](#move_station) | <ApiBadge kind="operation" /> | `180 s` | `chassis` | Station navigation; `station_id` is `std::string` |
 | [`pose`](#pose) / [`twist`](#twist) / [`stage`](#stage) | <ApiBadge kind="channel" /> | — | — | Pose, velocity, and stage streams |
 | [`fault_changed`](#events) / [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | — | Fault set and lifecycle |
 
@@ -452,11 +452,11 @@ Body-frame relative motion. `target.x` / `y` / `theta` are `dx` / `dy` / `dyaw`.
 
 <ApiMetaBar kind="operation" timeout="180 s" resource="chassis · queue" cancellable overloads="2 overloads" />
 
-Navigate to a station. `station_id` is `std::int32_t`, taken from `StationInfo::id` on `get_station()`. The request type is [`StationMove`](#stationmove).
+Navigate to a station. `station_id` is `const std::string&`, taken from `StationInfo::id` on `get_station()`. The request type is [`StationMove`](#stationmove).
 
 ```cpp
 [[nodiscard]] MoveStationOperation move_station(
-    std::int32_t station_id,
+    const std::string& station_id,
     ::fabot::chassis::NavigationMode mode = ::fabot::chassis::NavigationMode::AUTONOMOUS,
     double wait_timeout = 0.0) const;
 [[nodiscard]] MoveStationOperation move_station(
@@ -565,7 +565,7 @@ Structs live in `fabot::chassis` (`<fabot/generated/chassis_generated.h>`). Fiel
 
 | Field | Type | Default | Summary |
 |-------|------|---------|---------|
-| `id` | `int32_t` | `0` | Station id |
+| `id` | `std::string` | `""` | Station id |
 | `name` | `std::string` | `""` | Station name |
 | `pose` | `std::unique_ptr<fabot::types::Pose2d>` | `nullptr` | Station pose; null when omitted |
 
@@ -605,7 +605,7 @@ Request for `move_station`.
 
 | Field | Type | Default | Summary |
 |-------|------|---------|---------|
-| `station_id` | `int32_t` | `0` | Station id |
+| `station_id` | `std::string` | `""` | Station id |
 | `mode` | `NavigationMode` | `AUTONOMOUS` | Planner |
 | `wait_timeout` | `double` | `0.0` | Wait budget, seconds |
 

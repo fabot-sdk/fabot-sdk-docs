@@ -3,7 +3,7 @@ title: Differences from Python
 status: draft
 description: A field-by-field comparison of the fabot C++ and Python SDKs — calling forms, errors and diagnostic codes, frames gaps, mock channels, naming aliases, distribution and install channels, with a Python-to-C++ mapping table.
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-24
 ---
 
 # Differences from Python
@@ -134,22 +134,46 @@ Details in [Frames](../../reference/frames.md).
 | Inject command returns | Attach a handler to the proxy | `MockRobot`'s `on_<method>` |
 | Push channel frames | Push entry available | `MockBackend::set_subscribe_handler` + `push_frame` |
 | Push events | Push entry available | `MockBackend::push_event` |
-| Set version | Supported | `MockBackend::set_version` |
+| System version (`info().system_version`) | `MockBackend.product_version` (default `"0.0.0"`) | `MockBackend::set_version` |
 
 C++ channels are not stubbed by default, and opening one fails — the easiest gotcha here. See [Mock](./mock.md).
 
 ## Naming aliases
 
-The C++ generator emits aliases for a few Python-style names, only when the target method exists:
+The public headers no longer emit these old names. Only the real method remains:
 
-| Alias | Actual method | Where |
-|-------|---------------|-------|
+| Removed name | Method that remains | Where |
+|--------------|---------------------|-------|
 | `get_joints` | `get_joint` | arm / arms / body / gripper / hand / head / motion |
 | `get_intrinsics` | `get_calibration` | camera |
 | `get_state` | `get_status` | light / screen / voice |
 | `get_stations` | `get_station` | chassis |
 
-Both spellings work; this documentation uses the actual method name.
+`get_stations` has been removed from the chassis proxy. This documentation uses only the remaining method names.
+
+## From the 1.1.0 docs to the current development line
+
+These renames are the same on Python and C++; only the call syntax is member functions. Additions such as `info`, `urdf`, `align`, `frame_align`, `host` and `tf` are in the [changelog](../../changelog.md).
+
+| 1.1.0 docs | Current development line |
+|------------|--------------------------|
+| `robot.state()` | `robot.status()`, returning `RobotStatus` (the previous `mode` / `health`, plus slot status bags) |
+| `robot.version()` | Removed. System version is `robot.info().system_version`; the SDK version is `fabot::Robot::sdk_version()` |
+| `robot.estop().state()` | `robot.estop().status()` |
+| `robot.logs().history(...)` | `robot.services().obs_collector().query_logs(...)` |
+| `robot.obs().store()` | `robot.services().obs_collector().get_store()` |
+| `.state()` on a service handle | `.status()` |
+| `get_stations()` | Removed; only `get_station()` remains. Station ids are `std::string` |
+| `get_joints()` | Removed; only `get_joint()` remains |
+| `voice_aiui.get_state()` | `get_status()` |
+| Screen `get_state()` | Removed; only `get_status()` remains |
+| Lift `get_enable()` / `set_enable()` | Removed |
+| `robot.teleop()` | Removed. Use [`robot.skills().joystick_teleop()`](../../reference/skills/joystick_teleop.md) / [`robot.skills().vr_teleop()`](../../reference/skills/vr_teleop.md). See [teleop](../../reference/teleop.md) |
+| `frame_align` `get_views()` | `list_views()` |
+| `frame_align` `capture_aligned()` | `capture()` |
+| `frame_align` `get_snapshot()` | Removed. Preview with `robot.align().snapshot()` |
+| `robot.align().capture_aligned()` | `robot.align().capture()` |
+| Lift `set_height_zero()` | Removed |
 
 ## Skill projection
 

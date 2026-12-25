@@ -3,7 +3,7 @@ title: Mock
 status: draft
 description: 用 Robot::mock() 离线开发：MockRobot 的类型化访问器、每个模块的 on_<method> 钩子、MockBackend 的命令 / 操作 / 订阅注入，以及通道帧与事件的推送。
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-25
 ---
 
 # Mock
@@ -24,6 +24,25 @@ robot.close();
 
 缺省返回值是各类型的默认构造值。要让调用返回有意义的响应，注入钩子。
 
+## 按槽位混用
+
+`connect` 有两个带 `MockSlots` 的重载，另外 `from_backend` 也有一个。它们返回 `MockRobot`。`from_config` 与 `from_endpoint` 不能带槽位列表。
+
+列出的槽位只走本地 `on_*` 钩子。其余槽位和 `info()` 这类整机查询仍走真机连接。`is_mock_slot(slot_id)` 对列出的槽位返回 `true`。未知 id 抛 `std::invalid_argument`。空向量仍返回 `MockRobot`，但没有槽位被标成 Mock。
+
+混用槽位在注册钩子之前调用会抛 `SdkError`，消息含 `is not stubbed`。`Robot::mock()` 上未设置的钩子仍返回默认构造值。未列出的槽位拒绝 `on_*`。
+
+```cpp
+auto future = fabot::Robot::connect(
+    "127.0.0.1", 7557, {}, {}, fabot::MockSlots{"right_gripper"});
+auto robot = std::move(future.get().value());
+robot.right_gripper().on_get_opening([] { return 0.25; });
+const auto mocked = robot.right_gripper().get_opening();
+const auto live = robot.left_gripper().get_opening();
+```
+
+签名见 [Robot 门面](../../reference/robot.md)。
+
 ## MockRobot 的类型化访问器
 
 `MockRobot` 是 `Robot` 的子类，同名访问器返回 Mock 版本：
@@ -35,7 +54,9 @@ robot.head_camera();   // fabot::camera::CameraMockProxy&
 robot.voice();         // fabot::voice::VoiceMockProxy&
 ```
 
-槽位集合与真机一致：`body`、左右 `arm`、`arms`、左右 `hand`、左右 `gripper`、`head`、`chassis`、`power_1` / `power_2`、`io`、`motion`、`teleop`、五路 `camera`、`screen`、`light`、`voice`、`lift`。
+槽位集合与真机一致：`body`、左右 `arm`、`arms`、左右 `hand`、左右 `gripper`、`head`、`chassis`、`power_1` / `power_2`、`io`、`motion`、五路 `camera`、`screen`、`light`、`voice`、`lift`。共 23 个槽位。
+
+技能访问器是 `robot.skills().camera_sync()` / `frame_align()` / `voice_aiui()` / `joystick_teleop()` / `vr_teleop()` / `dataset_record()`。`robot.scenarios()` 在 Mock 连接上会失败（错误信息含 `scenarios unsupported`）。
 
 ## 每个模块的钩子
 
@@ -66,7 +87,7 @@ robot.left_arm().on_move_joint(
 
 钩子名是 `on_` 加Proxy 方法名，参数列表按线协议展开（运动类方法是
 `target, duration, velocity, acceleration, mode, position_tolerance, wait_timeout, jerk`）。
-在真机 proxy 上调钩子会抛 `std::logic_error{"mock hooks require Robot::mock()"}`。
+在没有被选为 Mock 的槽位上调钩子会抛 `std::logic_error{"mock hooks require Robot::mock() or a selected mock slot"}`。
 
 未设置的钩子返回默认构造值，不会报错。
 
@@ -102,8 +123,7 @@ auto robot = fabot::Robot::from_backend(backend);
 | `push_event(event)` | 推一条事件 |
 | `push_log(record)` | 推一条日志 |
 | `push_metric(record)` | 推一条指标 |
-| `set_version(version)` | 设置 `robot.version()` 的返回值 |
-| `set_obs_store(store)` | 设置 `robot.obs().store()` 的返回 |
+| `set_version(version)` | 设置 `robot.info().system_version`（默认 `"0.0.0"`） |
 | `set_manager_connected(bool)` | 设置连接状态 |
 
 命令与操作在没有匹配 handler 时失败，错误信息含 `is not stubbed`。操作 stub 的返回快照若 `state` 仍为 `Unknown`，会按 `Succeeded` 处理。
@@ -114,7 +134,7 @@ auto robot = fabot::Robot::from_backend(backend);
 robot._client();                       // 底层 SystemClient
 ```
 
-`MockBackend::set_version("1.2.0-dev.16")` 可让 `robot.version()` 返回指定值；`set_obs_store(...)` 让 `robot.obs().store()` 返回预置快照（未设置时该查询会失败）。
+`MockBackend::set_version("1.2.0-dev.19")` 写入产品版本，之后 `robot.info().system_version` 返回该字符串。未调用时默认为 `"0.0.0"`。
 
 连接状态用 `connection()`：
 

@@ -2,7 +2,7 @@
 title: 坐标系 API
 status: draft
 owner: fabot-core
-updated: 2026-11-02
+updated: 2026-12-16
 ---
 
 # 坐标系 API
@@ -86,7 +86,7 @@ wait_for_transform(target: str, source: str, timeout: float = 1.0, *, timeout_s:
 | `timeout` | `float` | `1.0` | 等待上限（秒） |
 | `timeout_s` | `float \| None` | `None` | 同义写法，给了就以它为准 |
 
-只对 `FrameNotFoundError`（坐标名还没出现）轮询等待，其余错误立即抛出；超时抛 `FrameTimeoutError`。
+只对 `FrameNotFoundError`（坐标名还没出现）和 `FrameTimeoutError`（共享区这一次没读稳）轮询等待；连通性等结构性错误立即抛出。超时抛 `FrameTimeoutError`。跨机时把整段时限交给一次服务查询。
 
 ### transform
 
@@ -118,11 +118,12 @@ transform_points(points, target_frame: str, source_frame: str, stamp_ns: int = 0
 
 `points` 为 `(N, 3)` 数组或三元组序列；有 numpy 时返回 `ndarray`，否则返回点列表。
 
-### set_frame / set_tool / apply_calibration / scoped_frame
+### set_frame / set_tool / set_default_tool / apply_calibration / scoped_frame
 
 ```python
-set_frame(parent: str, child: str, transform, authority: int = 3, persist: bool = False) -> None
-set_tool(side: str, parent: str, tool: str, transform) -> None
+set_frame(parent: str, child: str, transform, authority: int = 3, persist: bool = False, *, method: str = "frames.set_frame") -> None
+set_tool(side: str, parent: str, tool: str, transform, persist: bool = False) -> None
+set_default_tool(side: str, tool: str, persist: bool = True) -> None
 apply_calibration(parent: str, child: str, transform, persist: bool = False) -> None
 scoped_frame(parent: str, child: str, transform, authority: int = 4)
 ```
@@ -132,10 +133,14 @@ scoped_frame(parent: str, child: str, transform, authority: int = 4)
 | `parent` / `child` | `str` | （必填） | 父子坐标名 |
 | `transform` | `Transform3d` | （必填） | 子相对父的变换 |
 | `authority` | `int` | `3` | 权限等级；低于现有边会被拒绝 |
-| `persist` | `bool` | `False` | 持久化暂未实现，`True` 抛 `NotImplementedError` |
+| `persist` | `bool` | `False`（`set_default_tool` 为 `True`） | `True` 经已连接机器人的 TF 服务写入；未连接抛 `InvalidArgument` |
 | `side` | `str` | （必填） | `"left"` / `"right"` |
+| `tool` | `str` | （必填） | `set_default_tool` 的末端名；空串表示法兰 |
+| `method` | `str` | `"frames.set_frame"` | 仅关键字，写进变换校验的错误文本 |
 
-`scoped_frame()` 返回上下文管理器，退出时恢复原边。
+`set_tool` 以权限 3 写边，并登记该侧 TCP。`set_default_tool` 不写边，只把机械臂要跟踪的末端名交给 TF 服务，因此必须已连接机器人。`apply_calibration` 以权限 3 调用 `set_frame`。`scoped_frame()` 返回上下文管理器，退出时恢复原边，不持久化。
+
+持久化的坐标树写入也可走 `robot.services.tf`，见 [TF 服务](./services/tf.md)。客户端 `FrameSystem`（`robot.frames`）仍是本页主体。
 
 ### 查询辅助
 
@@ -143,8 +148,11 @@ scoped_frame(parent: str, child: str, transform, authority: int = 4)
 |------|------|
 | `list_frames()` | 返回已知坐标名列表（父名与子名） |
 | `to_mermaid()` | 输出 Mermaid `graph TD` 文本 |
-| `deproject_pixel(...)` | 单像素 + 深度 → 三维点，可带 `target_frame` / `source_frame` 直接换系 |
-| `project_depth_to_frame(...)` | 深度点投影到目标系 |
+| `tree()` | 合并树的最新样本，返回 `FrameTreeView` |
+| `deproject_pixel(u, v, depth_m, intrinsics=None, *, fx=None, fy=None, cx=None, cy=None, transform=None, target_frame="", source_frame="", stamp_ns=0)` | 单像素 + 深度 → 三维点；给了 `target_frame` 时必须同时给 `source_frame` |
+| `project_depth_to_frame(depth_m, u, v, fx, fy, cx, cy, transform)` | 深度点投影到目标系 |
+
+`FrameTreeView` 含 `generation`、`clock_domain`、`left_tcp`、`right_tcp` 与 `edges`。每条 `FrameEdgeView` 含 `parent`、`child`、`kind`、`authority`（名字）、`kinematic`、`transform`、`generation`、`ttl_ms`、`publisher`。
 
 ### 属性
 
@@ -245,7 +253,7 @@ matrix_to_pose(matrix)
 | `Frame.ODOM` | `odom` |
 | `Frame.MAP` | `map` |
 | `Frame.LEFT_EEF` / `Frame.RIGHT_EEF` | `left_eef` / `right_eef` |
-| `Frame.HEAD_EEF` | `head_eef` |
+| `Frame.HEAD_EEF` | `head_link2` |
 
 ## 异常
 
@@ -268,4 +276,4 @@ matrix_to_pose(matrix)
 
 ## 资源
 
-无独占资源。共享内存是只读映射；`set_frame` 只改进程内缓冲，不影响机器人端。
+无独占资源。共享内存是只读映射。`persist=False` 的 `set_frame` 只改进程内缓冲，并在设置了 `publisher` 时通知它。`persist=True` 与 `set_default_tool` 会写到机器人上的 TF 服务。

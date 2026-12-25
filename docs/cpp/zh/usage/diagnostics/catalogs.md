@@ -2,27 +2,33 @@
 title: 文本目录
 status: draft
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-17
 ---
 
 # 文本目录
 
-C++ 没有 `Catalogs` API。本页说明缺什么、什么时候会缺文本、以及三条替代路径。
+C++ 有 `fabot::Catalogs`。`Catalogs::load()` 绑定编译进 SDK 的文本表。失败原因和建议在 `diagnostics.description` / `advice` 上；短句用 `format_error` 等，整段报告用 `format_diagnostic`。接口见 [文本目录 Catalogs](../../reference/catalogs.md)。
 
 > 本页与 [Python 文档同名页](../../../python/usage/diagnostics/catalogs.md) 逐路径对应，内容是 C++ SDK 的写法。
 
 ## 结论先说
 
-Python 的 `Catalogs` 把诊断码、日志键、指标名映射成本地化文本。**C++ 没有这个 API**：发行包只带头文件、一个 `libfabot_sdk.so` 与 CMake 配置，不带文本数据快照。
+```cpp
+auto catalogs = fabot::Catalogs::load("zh-CN");
+const auto reason = catalogs.format_error(error);
+const auto report = fabot::format_diagnostic(error, "zh-CN");
+```
 
-## 什么时候会缺文本
+空语言用进程默认（`FABOT_LANG`，否则 `en`）。自由函数 `fabot::format_error` 走 `Catalogs::default_catalogs()`。
 
-| 场景 | C++ 侧表现 |
-|------|-----------|
-| 同步调用失败 | `std::runtime_error` 的 `what()` 只有 message 与 `0x%08X` 码 |
-| 异步调用失败 | `Result::error()` 有完整码与文本，但仍是原始消息 |
-| 故障袋 | 有码，无本地化描述 |
-| 日志 / 指标 | 原样透传 |
+## 各处的文本从哪来
+
+| 场景 | C++ 侧 |
+|------|--------|
+| 同步调用失败 | 抛 `fabot::client::SdkError`，`what()` 已是整段报告 |
+| 异步调用失败 | `Result::error().diagnostics` 带 `description` / `advice` |
+| 诊断码短句 | `format_error` / `format_fault` |
+| 日志 / 指标 / 事件 | `format_log` / `format_metric` / `format_event` |
 
 ## 三条替代路径
 

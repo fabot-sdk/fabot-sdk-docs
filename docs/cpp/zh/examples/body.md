@@ -2,7 +2,7 @@
 title: 躯干示例
 status: draft
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-24
 ---
 
 # 躯干示例
@@ -47,6 +47,17 @@ auto sub = channel.on_frame([](fabot::body::PoseChannelEvent event) {
         // frame->payload
     }
 });
+```
+
+## 位姿与速度伺服
+
+```cpp
+fabot::types::Pose3d pose;
+pose.x = 0.05; pose.z = 0.10; pose.qw = 1.0; pose.frame_id = "base_link";
+robot.body().servo_pose(pose, "tool_tip");
+
+fabot::types::Vector3d zero;
+robot.body().servo_twist(zero, zero);
 ```
 
 ## 相关

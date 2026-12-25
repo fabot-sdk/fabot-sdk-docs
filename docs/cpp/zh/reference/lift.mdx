@@ -1,9 +1,9 @@
 ---
 title: 升降柱 Lift
 status: draft
-description: C++ 升降柱能力参考：LiftProxy 的 Command 双重载、只收请求体的三段高度 Operation、HeightChannel，以及 lift 资源队列、60 秒服务端时限与故障码。
+description: C++ 升降柱能力参考：LiftProxy 的 Command 双重载、只收请求体的四段高度 Operation、HeightChannel，以及 lift 资源队列、60 秒服务端时限与故障码。
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-24
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -17,10 +17,10 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   version="1.0.0"
   resource="lift (queue)"
   importPath="#include <fabot/capabilities/lift/lift_proxy.hpp>"
-  summary="fabot::lift::LiftProxy 控制升降柱：每个 Command 都有便捷重载和 request 结构体重载；move_height、move_height_relative、move_home 只接收请求体。"
+  summary="fabot::lift::LiftProxy 控制升降柱：每个 Command 都有便捷重载和 request 结构体重载；move_height、move_height_relative、move_home、move_height_point 只接收请求体。"
   traits={[
     { label: '14 Commands · 双重载', kind: 'command' },
-    { label: '3 Operations', kind: 'operation' },
+    { label: '4 Operations', kind: 'operation' },
     { label: '1 Channel', kind: 'channel' },
     { label: '支持 get_slot_status()', kind: 'property' },
   ]}
@@ -28,26 +28,26 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
 
 ## 核心概念与工作模型
 
-升降柱只有一根竖直轴。读命令与短写命令直接到达控制器；三段高度运动进入同一把 `lift` 锁，按提交顺序排队。
+升降柱只有一根竖直轴。读命令与短写命令直接到达控制器；四段高度运动进入同一把 `lift` 锁，按提交顺序排队。
 
 ```mermaid
 flowchart LR
     Read["读状态与限值\nCommand · 无锁"] --> Ctrl["升降柱控制器"]
-    Servo["servo_height / stop / set_height_zero\nCommand · 无锁"] --> Ctrl
-    Motion["move_height / move_height_relative / move_home\nOperation"] --> Queue["资源锁 lift（queue）"]
+    Servo["servo_height / stop\nCommand · 无锁"] --> Ctrl
+    Motion["move_height / move_height_relative / move_home / move_height_point\nOperation"] --> Queue["资源锁 lift（queue）"]
     Queue --> Ctrl
     Ctrl --> Stream["height 通道\nLiftState"]
     Ctrl --> Ev["lift_state_changed"]
 ```
 
 - **单位**：高度 **米（m）**，速度 **m/s**，加速度 **m/s²**，jerk **m/s³**。运动时长与 `wait_timeout` 为 **秒**。Command 超时是 `std::chrono::milliseconds`，与 Operation 的服务端时限不是同一个数。
-- **两套超时**：Command 的 `timeout` 只限制这一次同步调用，传输失败或超时会抛异常。三个运动 Operation **只接收请求体**，立即返回句柄，服务端默认时限为 **60000 ms**。句柄没有 Python 的 `wait()`，用 `get()` 轮询或 `on_event` 订阅，再用 `cancel()` 取消。
-- **使能**：位置命令和 [`move_home`](#move_home) 会自行完成故障恢复并进入使能。`set_enable(false)` 只卸力矩。读到 `not_enabled` 时先查通信和急停。
+- **两套超时**：Command 的 `timeout` 只限制这一次同步调用，传输失败或超时会抛异常。四个运动 Operation **只接收请求体**，立即返回句柄，服务端默认时限为 **60000 ms**。句柄没有 Python 的 `wait()`，用 `get()` 轮询或 `on_event` 订阅，再用 `cancel()` 取消。
+- **使能**：位置命令、[`servo_height`](#servo_height) 与 [`move_home`](#move_home) 会自行完成故障恢复并使能。
 - **回零**：[`move_home`](#move_home) 成功后 `LiftState.homed` 为真。绝对高度在 `require_homed` 为真时要求该标志。标志写入机器人上的 `home.yaml`，整机断电后仍在，只在编码器故障 `0x7321`–`0x7328` 之后消失。模板行程为 `0`–`0.30` m。
 - **时序模式**（`fabot::types::TimingMode`）：`DEFAULT` 沿用槽位限值与缺省时长；`DURATION` 要求 `duration > 0`；`VELOCITY` 要求 `velocity > 0`，`acceleration` 与 `jerk` 可选。
 - **`0` 是缺省哨兵**：`tolerance` 与 `wait_timeout` 为 `0` 时沿用槽位缺省（模板等待预算 15 秒）。
 - **伺服不会自己结束**：[`servo_height`](#servo_height) 只下发一次目标。停止跟随必须再调用 [`stop`](#stop)。
-- **便捷重载与请求体重载**：标量 Command 的便捷重载直接收 `double` / `bool` 并返回生效值；请求体重载收 `Empty` 或 `Float64` / `Enable`。`get_height` 的两种重载都返回 `LiftState`。
+- **便捷重载与请求体重载**：标量 Command 的便捷重载直接收 `double` 并返回生效值；请求体重载收 `Empty` 或 `Float64`。`get_height` 的两种重载都返回 `LiftState`。
 
 公开字段是下划线命名（`fault_code`、`stamp_ns`、`wait_timeout`）。Python 对象另外接受对应的驼峰别名。
 
@@ -103,12 +103,11 @@ int main() {
 
 ## API 速查索引
 
-### 状态、使能与限值
+### 状态与限值
 
 | 入口 | 类型 | 默认超时 | 说明 |
 |------|------|----------|------|
 | [`get_height`](#get_height) | <ApiBadge kind="command" /> | `1000 ms` | 两种重载都返回 [`LiftState`](#liftstate) |
-| [`get_enable`](#get_enable) / [`set_enable`](#set_enable) | <ApiBadge kind="command" /> | `1000 / 3000 ms` | 便捷重载返回 `bool`；请求体重载返回 [`Enable`](#enable) |
 | [运动限值与默认时长（8 个读写命令）](#运动限值与默认时长) | <ApiBadge kind="command" /> | `1000 ms` | 便捷重载收发 `double`；请求体重载收发 `Float64` |
 
 ### 伺服、停止与高度运动
@@ -117,7 +116,10 @@ int main() {
 |------|------|-----------------|--------|------|
 | [`servo_height`](#servo_height) | <ApiBadge kind="command" /> | `1000 ms` | — | 便捷重载返回 `double` |
 | [`stop`](#stop) | <ApiBadge kind="command" /> | `2000 ms` | — | 返回 `fabot::types::Outcome` |
-| [`set_height_zero`](#set_height_zero) | <ApiBadge kind="command" /> | `2000 ms` | — | 把当前位置标为零点 |
+| [`get_height_points`](#get_height_points) | <ApiBadge kind="command" /> | `1000 ms` | — | 便捷重载返回 `vector<unique_ptr<HeightPoint>>` |
+| [`save_height_point`](#save_height_point) | <ApiBadge kind="command" /> | `2000 ms` | — | 把当前高度记到名字下 |
+| [`delete_height_point`](#delete_height_point) | <ApiBadge kind="command" /> | `2000 ms` | — | 按名字删除，返回 `Outcome` |
+| [`move_height_point`](#move_height_point) | <ApiBadge kind="operation" /> | `default_timeout_ms=60000` | `lift` | 只收 [`HeightPointName`](#heightpointname) |
 | [`move_height`](#move_height) | <ApiBadge kind="operation" /> | `default_timeout_ms=60000` | `lift` | 只收 [`HeightMove`](#heightmove) |
 | [`move_height_relative`](#move_height_relative) | <ApiBadge kind="operation" /> | `default_timeout_ms=60000` | `lift` | 只收 [`HeightMove`](#heightmove)，向上为正 |
 | [`move_home`](#move_home) | <ApiBadge kind="operation" /> | `default_timeout_ms=60000` | `lift` | 只收 [`HomeMove`](#homemove) |
@@ -134,7 +136,7 @@ int main() {
 
 > 命名空间 `fabot::lift`，代理 `LiftProxy`，由 `robot.lift()` 取得。超时参数都是 `std::chrono::milliseconds`。
 
-### 状态与使能
+### 状态
 
 #### get_height
 
@@ -151,40 +153,7 @@ int main() {
     std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
 ```
 
-#### get_enable
-
-<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
-
-便捷重载把 `Enable` 解包成 `bool`。请求体重载返回完整的 [`Enable`](#enable)。
-
-```cpp
-[[nodiscard]] bool get_enable(
-    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
-
-[[nodiscard]] ::fabot::lift::Enable get_enable(
-    const ::fabot::types::Empty& request,
-    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
-```
-
-#### set_enable
-
-<ApiMetaBar kind="command" timeout="3000 ms" overloads="双重载" />
-
-设置使能。`false` 卸力矩，调用本身不产生位移。便捷重载返回生效后的 `bool`。
-
-```cpp
-[[nodiscard]] bool set_enable(
-    bool enabled,
-    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
-
-[[nodiscard]] ::fabot::lift::Enable set_enable(
-    const ::fabot::lift::Enable& request,
-    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
-```
-
-:::note 一般不用手动使能
-位置命令和 `move_home` 会自行完成故障恢复并进入使能。
-:::
+位置命令、`servo_height` 和 `move_home` 会自行完成故障恢复并使能。
 
 ### 运动限值与默认时长
 
@@ -249,24 +218,58 @@ int main() {
     std::chrono::milliseconds timeout = std::chrono::milliseconds{2000}) const;
 ```
 
-#### set_height_zero
+### 高度点
+
+高度点是回零之后柱行程上的一个米制高度，用名字记住。名字去掉首尾空白，是 1–64 字节的 UTF-8，不含控制字符。最多 8 个点；同名再次保存会原地覆盖。`move_home` 成功，或编码器故障，会清空这些点。保存记下的是当前高度，不另给目标。使用 `unique_ptr` 前判空。
+
+#### get_height_points
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] std::vector<std::unique_ptr<::fabot::lift::HeightPoint>> get_height_points(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::lift::HeightPointList get_height_points(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### save_height_point
 
 <ApiMetaBar kind="command" timeout="2000 ms" overloads="双重载" />
 
-把当前位置标为零点，既有高度读数会整体平移。
+把当前高度记到 `name` 下。两重载都返回 [`HeightPoint`](#heightpoint)。
 
 ```cpp
-[[nodiscard]] ::fabot::types::Outcome set_height_zero(
+[[nodiscard]] ::fabot::lift::HeightPoint save_height_point(
+    const std::string& name,
     std::chrono::milliseconds timeout = std::chrono::milliseconds{2000}) const;
 
-[[nodiscard]] ::fabot::types::Outcome set_height_zero(
-    const ::fabot::types::Empty& request,
+[[nodiscard]] ::fabot::lift::HeightPoint save_height_point(
+    const ::fabot::lift::HeightPointName& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{2000}) const;
+```
+
+#### delete_height_point
+
+<ApiMetaBar kind="command" timeout="2000 ms" overloads="双重载" />
+
+按名字删除。两重载都返回 `fabot::types::Outcome`。
+
+```cpp
+[[nodiscard]] ::fabot::types::Outcome delete_height_point(
+    const std::string& name,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{2000}) const;
+
+[[nodiscard]] ::fabot::types::Outcome delete_height_point(
+    const ::fabot::lift::HeightPointName& request,
     std::chrono::milliseconds timeout = std::chrono::milliseconds{2000}) const;
 ```
 
 ### 高度运动操作
 
-三个 Operation **只接收请求体**，没有便捷参数重载，也没有 `timeout` 参数。它们占用 `lift`（`queue`），可取消，服务端默认时限 **60 秒**。句柄方法是：
+四个 Operation **只接收请求体**，没有便捷参数重载，也没有 `timeout` 参数。它们占用 `lift`（`queue`），可取消，服务端默认时限 **60 秒**。`move_height_point` 的请求体只有名字，沿用已锁存的速度、加速度和缺省到位容差、等待预算。句柄方法是：
 
 ```cpp
 const std::string& id() const noexcept;
@@ -319,6 +322,19 @@ std::unique_ptr<OperationSubscription> on_event(std::function<void(<Op>Event)> c
 ```
 
 **参数**：[`HomeMove`](#homemove) · **返回**：`MoveHomeOperation`
+
+#### move_height_point
+
+<ApiMetaBar kind="operation" resource="lift · queue" cancellable />
+
+运动到已保存的高度点。只接收 [`HeightPointName`](#heightpointname)，沿用已锁存的速度、加速度和缺省到位容差、等待预算。
+
+```cpp
+[[nodiscard]] MoveHeightPointOperation move_height_point(
+    const ::fabot::lift::HeightPointName& request) const;
+```
+
+**参数**：[`HeightPointName`](#heightpointname) · **返回**：`MoveHeightPointOperation`
 
 ## 数据通道
 
@@ -390,14 +406,6 @@ ch.close();
 | `homed` | `bool` | `false` | 回零 |
 | `message` | `std::string` | `""` | 附加说明 |
 
-### Enable
-
-`get_enable` / `set_enable` 请求体重载使用的结构。便捷重载不暴露它。
-
-| 字段 | 类型 | 默认 | 说明 |
-|------|------|------|------|
-| `enabled` | `bool` | `false` | 使能位 |
-
 ### HeightMove
 
 `move_height` 与 `move_height_relative` 的唯一参数。
@@ -416,6 +424,27 @@ ch.close();
 ### HomeMove
 
 `move_home` 的唯一参数。字段与 [`HeightMove`](#heightmove) 相同，但没有 `target`。
+
+### HeightPoint
+
+已记住的高度点。`using HeightPoint = HeightPointT`。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `name` | `std::string` | `""` | 点名 |
+| `height` | `double` | `0.0` | 高度（米），相对当前回零后的柱行程 |
+
+### HeightPointList
+
+`get_height_points` 的 request 重载返回值。字段 `points` 是 `std::vector<std::unique_ptr<HeightPoint>>`，默认空。
+
+### HeightPointName
+
+`save_height_point`、`delete_height_point`、`move_height_point` 共用的名字。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `name` | `std::string` | `""` | 点名，必填 |
 
 ### Status
 
@@ -439,9 +468,9 @@ C++ 代理没有 Python 的 `status()`。调用 `robot.lift().get_slot_status()`
 
 | 资源 | 策略 | 占用成员 | 不占资源 |
 |------|------|----------|----------|
-| `lift` | `queue` | `move_height`、`move_height_relative`、`move_home` | 全部 Command，含 `servo_height`、`stop`、`set_height_zero` |
+| `lift` | `queue` | `move_height`、`move_height_relative`、`move_home`、`move_height_point` | 全部 Command，含 `servo_height`、`stop` |
 
-`stop()` 不进这把锁，可以打断正在执行的高度 Operation。三个 Operation 都支持 `cancel()`。
+`stop()` 不进这把锁，可以打断正在执行的高度 Operation。四个 Operation 都支持 `cancel()`。
 
 ### 常见故障码
 

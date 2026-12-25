@@ -1,9 +1,9 @@
 ---
 title: Frames
 status: draft
-description: The C++ SDK FrameSystem — lookup, lookup_full, can_transform, set_frame, scoped_frame, local and merged; TfRemote switching between shared-memory and remote queries; and the gaps versus Python.
+description: The C++ SDK FrameSystem — lookup, wait, list, and write, including set_tool and set_default_tool, and how the types differ from Python.
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-16
 ---
 
 # Frames
@@ -12,17 +12,26 @@ updated: 2026-12-09
 
 Header: `fabot_client_cpp/frames.hpp` (TF types live in `tf_runtime.hpp`).
 
-## Heads-up: fewer methods than Python
+## Type differences from Python
 
-Python's `FrameSystem` has `wait_for_transform`, `list_frames` and `tree`; C++ currently has **none** of them. Equivalents:
+The method names now match. Results are still `fabot::tf::Result` / `fabot::tf::Status`, and writes take `fabot::tf::EdgeRecord` rather than Python's `(parent, child, transform)`.
 
-| You want | Python | C++ |
-|----------|--------|-----|
-| Whole tree | `frames.tree()` | `frames().merged()` |
-| All frame names | `frames.list_frames()` | `frames().merged().frames()` |
-| Wait for a transform | `frames.wait_for_transform(...)` | Poll `lookup` yourself (below) |
+| Method | Signature notes |
+|--------|-----------------|
+| `lookup(target, source, stamp_ns = 0)` | `Result<Transform3d>` |
+| `lookup_full(target, target_stamp, source, source_stamp, fixed)` | `Result<Transform3d>` |
+| `can_transform(target, source, stamp_ns = 0)` | `bool` |
+| `wait_for_transform(target, source, timeout = 1s, stamp_ns = 0)` | `Result<Transform3d>`. On this host it retries "not found" and "lookup timeout"; other errors return immediately. Across hosts the whole budget is one query |
+| `list_frames()` | `std::vector<std::string>` |
+| `to_mermaid()` | `std::string`, Mermaid `graph TD` |
+| `tree()` | `TransformBuffer`, the same as `merged(true)`: the latest sample on each edge |
+| `transform(pose, target)` | `Result<Transform3d>`; the pose must already be a `Transform3d` |
+| `transform_pose(pose, target, end_frame = {}, current_end_frame = {}, stamp_ns = 0)` | `Result<Transform3d>` |
+| `transform_points(points, target, source, stamp_ns = 0)` | `Result<std::vector<Vec3>>` |
+| `deproject_pixel(u, v, depth_m, intrinsics, target = {}, source = {}, stamp_ns = 0)` | `Result<Vec3>`. `intrinsics` is `PinholeIntrinsics`. A `target` requires `source` |
+| `project_depth_to_frame(...)` | Static, `Result<Vec3>` |
 
-The full comparison is in [Differences from Python](../usage/testing/migration.md).
+`merged()` is still there. With no argument it decodes the history ring; `merged(true)` matches `tree()`. See [Differences from Python](../usage/testing/migration.md) for the type comparison.
 
 ## API overview
 
@@ -31,8 +40,11 @@ The full comparison is in [Differences from Python](../usage/testing/migration.m
 | `lookup(target, source, stamp_ns)` | Command | Look up one transform; `stamp_ns = 0` takes only the newest sample per edge |
 | `lookup_full(target, target_stamp, source, source_stamp, fixed)` | Command | Lookup with a timestamp on each side |
 | `can_transform(target, source, stamp_ns)` | Command | Whether a usable transform exists |
-| `set_frame(record)` | Command | Publish through the publisher, then write the local graph |
-| `scoped_frame(record)` | RAII | Temporary override that restores on scope exit |
+| `set_frame(record, persist = false)` | Command | When `persist` is false, publish then write the local graph. When true, persist the edge |
+| `set_tool(side, record, persist = false)` | Command | `side` is `"left"` or `"right"`. Writes the edge at calibration authority, then records that side's tool |
+| `set_default_tool(side, tool, persist = true)` | Command | Writes no edge. An empty `tool` is the flange. Requires a connected robot |
+| `apply_calibration(record, persist = false)` | Command | Sets `authority` to `UserCalibrated`, then calls `set_frame` |
+| `scoped_frame(record)` | RAII | Temporary override restored when the scope ends. Not persisted |
 | `local()` | — | The local graph (`TransformBuffer`, i.e. `fabot::tf::FrameGraph`) |
 | `merged(latest_only)` | — | Shared/remote graph with local edges overlaid |
 
@@ -108,13 +120,25 @@ record.publisher = "my_app";
 record.history.push_back({0, 0.1, 0.0, 0.2, 0.0, 0.0, 0.0, 1.0});
 // Sample field order: stamp_ns, tx, ty, tz, qx, qy, qz, qw
 
-auto status = robot.frames().set_frame(record);
+auto status = robot.frames().set_frame(record);          // persist defaults to false: local overlay
 if (!status) {
     std::cerr << status.detail << '\n';
 }
+robot.frames().set_frame(record, /*persist=*/true);     // write the robot's tree
 ```
 
-`set_frame` publishes through the `Publisher` first (writing the shared region on-host, or `fabot_tf.set_frame` across hosts), then writes the local graph.
+When `persist` is false and a `Publisher` is installed, that callback runs before the local graph is updated. When `persist` is true the edge is persisted; with no connected robot the status detail is "frame persistence requires a connected Robot". Persistent writes can also go through `robot.services().tf()`. See [TF service](./services/tf.md). The client `FrameSystem` is still the subject of this page.
+
+```cpp
+fabot::tf::EdgeRecord tool;
+tool.parent = "right_eef";
+tool.child = "right_tcp";
+tool.kind = fabot::tf::Kind::Static;
+tool.history.push_back({0, 0.0, 0.0, 0.18, 0.0, 0.0, 0.0, 1.0});
+robot.frames().set_tool("right", tool);
+robot.frames().set_default_tool("right", "right_tcp");
+robot.frames().set_default_tool("right", "");           // empty name is the flange
+```
 
 For a temporary override use `scoped_frame`; leaving the scope restores the previous edge:
 
@@ -161,25 +185,15 @@ TF query failures use codes in the `fabot::tf` namespace, separate from the diag
 
 ## Waiting for a transform
 
-C++ has no `wait_for_transform`; poll instead:
-
 ```cpp
-bool wait_for(fabot::client::FrameSystem& frames,
-              std::string_view target, std::string_view source,
-              std::chrono::milliseconds budget)
-{
-    const auto deadline = std::chrono::steady_clock::now() + budget;
-    while (std::chrono::steady_clock::now() < deadline) {
-        if (frames.can_transform(target, source)) {
-            return true;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds{50});
-    }
-    return false;
+auto ready = robot.frames().wait_for_transform(
+    "left_tcp", "base_link", std::chrono::seconds{1});
+if (!ready) {
+    std::cerr << ready.status.detail << '\n';
 }
 ```
 
-Across hosts each `can_transform` is a round trip, so do not poll too tightly.
+On this host, a missing name (`kFrameNotFound`) or a lookup timeout (`kFrameLookupTimeout`) is retried until the deadline. Other errors return immediately. Across hosts the whole budget is one query. List names with `list_frames()`, and take the latest tree with `tree()`.
 
 ## See also
 

@@ -2,7 +2,7 @@
 title: Dual Arms Example
 status: draft
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-24
 ---
 
 # Dual Arms Example
@@ -34,6 +34,7 @@ fabot::types::Pose3d right_pose = left_pose;
 right_pose.y = -0.2;
 
 arms.servo_pose(left_pose, right_pose);
+arms.servo_pose(left_pose, right_pose, "tool_tip");
 ```
 
 ## Synchronised trajectory
@@ -49,6 +50,12 @@ move.mode = fabot::types::TimingMode::DURATION;
 move.duration = 3.0;
 
 auto op = arms.move_joint(move);
+```
+
+## Cartesian stiffness
+
+```cpp
+const auto stiffness = robot.arms().get_cartesian_impedance();
 ```
 
 ## See also

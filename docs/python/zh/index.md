@@ -2,7 +2,7 @@
 title: Python SDK 文档
 status: draft
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-24
 ---
 
 # Python SDK 文档
@@ -24,7 +24,7 @@ Python SDK 以 `fabot-sdk` wheel 分发，导入名 `fabot`。本区文档与 [C
 |------|------|
 | [常规操作](./usage/index.md) | 连接、命令与长时操作、事件与通道、状态与故障、配置、Mock、版本迁移 |
 | [示例](./examples/index.md) | 按能力分页的完整 Python 示例 |
-| [API 参考](./reference/index.md) | Robot 入口、诊断码、文本目录、16 个能力模块、技能与平台服务 |
+| [API 参考](./reference/index.md) | Robot 入口、诊断码、文本目录、15 个能力模块、技能与平台服务 |
 | [故障排除](./troubleshooting.md) | 连不上、`wait_ready`、Operation 失败、急停恢复等 |
 | [更新日志](./changelog.md) | 各版本 SDK 的对外可见变化 |
 

@@ -1,0 +1,178 @@
+---
+title: 头显接收服务 Xrt
+status: draft
+description: C++ 按需启停的头显接收服务。给 VR 技能的机载采集用。入口 robot.services().xrt()。配置域 capture。采集状态在 VR 技能上查询。
+owner: fabot-core
+updated: 2026-12-24
+---
+
+import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
+
+# 头显接收服务 Xrt
+
+<ApiHeader
+  id="fabot_xrt"
+  slots={['robot.services().xrt()']}
+  domain="service"
+  version="0.1.0"
+  importPath="#include <fabot/services.hpp>"
+  summary="XrtServiceHandle 继承 FabotXrtProxy。公开进程启停、capture 配置读写，以及接收进程退出事件。没有业务命令。set_config 返回 void。"
+  traits={[
+    { label: '进程控制', kind: 'command' },
+    { label: '采集配置', kind: 'property' },
+  ]}
+/>
+
+## 核心概念与工作模型
+
+`robot.services().xrt()` 的服务 id 是 `fabot_xrt`（`kServiceId`）。它是按需启停的头显接收服务，给 VR 技能的机载采集用。PICO 直连时，先读 `status()`，需要时再 `start()`，等服务就绪后再开 VR 会话。
+
+- 句柄有 `start()` / `stop()` / `restart()` / `status()` / `is_running()`，以及 `get_config()` / `set_config()` / `edit_config()`。
+- 代理上目前没有业务命令。采集概况和诊断在 VR 技能上：`get_capture_status()`、`get_capture_diagnostics()`。见 [VR 遥操](../skills/vr_teleop.md)。
+- PC 或自研程序走 Skill 的 `push_frame` 时，不必启动本服务。
+- 配置类型是 `fabot::services::xrt::XrtConfig`，域只有 `capture`。
+- 句柄继承代理，因此有 `events()` / `health()` / `faults()`。`has_adapter()` 可查绑定；适配器转换只在能力槽上。
+
+## 快速上手
+
+```cpp
+#include <fabot/robot.hpp>
+#include <iostream>
+
+int main() {
+    auto conn = fabot::Robot::connect("127.0.0.1", 7557).get();
+    if (!conn) return 1;
+    auto robot = std::move(conn.value());
+    auto& xrt = robot.services().xrt();
+    if (!xrt.is_running()) {
+        xrt.start();
+    }
+    std::cout << xrt.status().is_ready << '\n';
+    std::cout << xrt.get_config().capture.stop_timeout_ms << '\n';
+    return 0;
+}
+```
+
+## API 速查索引
+
+| 入口 | 类型 | 说明 |
+|------|------|------|
+| [`start`](#start) / [`stop`](#stop) / [`restart`](#restart) | <ApiBadge kind="command" /> | 进程控制 |
+| [`status`](#status) | <ApiBadge kind="command" /> | `ServiceState` |
+| [`is_running`](#is_running) | <ApiBadge kind="command" /> | 是否在运行 |
+| [`get_config`](#get_config) / [`set_config`](#set_config) / [`edit_config`](#edit_config) | <ApiBadge kind="command" /> | `XrtConfig` |
+
+## 方法
+
+### start
+
+<ApiMetaBar kind="command" />
+
+```cpp
+void start();
+```
+
+请求拉起头显接收进程。返回后进程可能还没就绪，用 `status()` / `is_running()` 确认。
+
+### stop
+
+<ApiMetaBar kind="command" />
+
+```cpp
+void stop();
+```
+
+请求停止接收进程。等待时间由 `capture.stop_timeout_ms` 决定。
+
+### restart
+
+<ApiMetaBar kind="command" />
+
+```cpp
+void restart();
+```
+
+### status
+
+<ApiMetaBar kind="command" />
+
+```cpp
+[[nodiscard]] fabot::client::ServiceState status() const;
+```
+
+### is_running
+
+<ApiMetaBar kind="command" />
+
+```cpp
+[[nodiscard]] bool is_running() const;
+```
+
+### get_config
+
+<ApiMetaBar kind="command" />
+
+```cpp
+[[nodiscard]] fabot::services::xrt::XrtConfig get_config() const;
+```
+
+### set_config
+
+<ApiMetaBar kind="command" />
+
+```cpp
+void set_config(const fabot::services::xrt::XrtConfig& config) const;
+```
+
+返回 `void`。没有 `only_domains`。
+
+### edit_config
+
+<ApiMetaBar kind="command" />
+
+```cpp
+void edit_config(const std::function<void(fabot::services::xrt::XrtConfig&)>& change) const;
+```
+
+## 数据类型与枚举
+
+### XrtConfig
+
+`kServiceId` 为 `fabot_xrt`。唯一配置域是 `capture`（`CaptureConfig`）。
+
+### CaptureConfig
+
+| 成员 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `stop_timeout_ms` | `int64_t` | `100` | 请求接收进程退出后等待的毫秒数。帮助文本给出的范围是 `10` 至 `1000`。超时后强制回收 |
+
+## 数据通道
+
+没有数据通道。
+
+## 事件
+
+`events()` 提供接收进程退出事件 `arm_teleop_launch_exited()`，以及 `fault_changed()` 与 `lifecycle_changed()`。进程状态另走整机的 `service_state_changed`。
+
+```cpp
+auto token = robot.services().xrt().events().arm_teleop_launch_exited().subscribe(
+    [](fabot::client::Result<fabot::fabot_xrt::ArmTeleopLaunchExitedEvent> result) {
+        if (!result) return;
+        const auto& payload = result.value().arm_teleop_launch_exited;
+        std::cout << payload.exit_status << ' ' << payload.generation << '\n';
+    });
+```
+
+| 成员 | 类型 | 说明 |
+|------|------|------|
+| `exit_status` | `string` | 退出状态文本 |
+| `generation` | `uint64_t` | 这一代接收进程的代数 |
+
+回调须保持轻量，禁止在回调内调用 `start()` 等阻塞 API。
+
+## 相关
+
+- [平台服务概览](./index.md)
+- [服务配置](../../usage/configuration/services.md)
+- [VR 遥操](../skills/vr_teleop.md)
+- [Python 头显接收服务](../../../python/reference/services/xrt.md)

@@ -2,7 +2,7 @@
 title: Frames API
 status: draft
 owner: fabot-core
-updated: 2026-11-02
+updated: 2026-12-16
 ---
 
 # Frames API
@@ -86,7 +86,7 @@ wait_for_transform(target: str, source: str, timeout: float = 1.0, *, timeout_s:
 | `timeout` | `float` | `1.0` | Wait budget in seconds |
 | `timeout_s` | `float \| None` | `None` | Equivalent spelling; takes precedence when given |
 
-Only `FrameNotFoundError` (names not yet published) is retried; other errors are raised immediately. On expiry it raises `FrameTimeoutError`.
+`FrameNotFoundError` (the name is not in a settled tree yet) and `FrameTimeoutError` (the shared region did not settle) are retried until the deadline. Connectivity and other structural errors propagate on the first attempt. Expiry raises `FrameTimeoutError`. Across the network the whole deadline is one service query.
 
 ### transform
 
@@ -118,11 +118,12 @@ transform_points(points, target_frame: str, source_frame: str, stamp_ns: int = 0
 
 `points` is an `(N, 3)` array or a sequence of triples; returns an `ndarray` with numpy available, otherwise a list of points.
 
-### set_frame / set_tool / apply_calibration / scoped_frame
+### set_frame / set_tool / set_default_tool / apply_calibration / scoped_frame
 
 ```python
-set_frame(parent: str, child: str, transform, authority: int = 3, persist: bool = False) -> None
-set_tool(side: str, parent: str, tool: str, transform) -> None
+set_frame(parent: str, child: str, transform, authority: int = 3, persist: bool = False, *, method: str = "frames.set_frame") -> None
+set_tool(side: str, parent: str, tool: str, transform, persist: bool = False) -> None
+set_default_tool(side: str, tool: str, persist: bool = True) -> None
 apply_calibration(parent: str, child: str, transform, persist: bool = False) -> None
 scoped_frame(parent: str, child: str, transform, authority: int = 4)
 ```
@@ -132,10 +133,14 @@ scoped_frame(parent: str, child: str, transform, authority: int = 4)
 | `parent` / `child` | `str` | (required) | Parent and child names |
 | `transform` | `Transform3d` | (required) | Child relative to parent |
 | `authority` | `int` | `3` | Authority level; a stronger existing edge wins |
-| `persist` | `bool` | `False` | Not implemented; `True` raises `NotImplementedError` |
+| `persist` | `bool` | `False` (`True` on `set_default_tool`) | `True` writes through the connected robot's TF service. No connection raises `InvalidArgument` |
 | `side` | `str` | (required) | `"left"` / `"right"` |
+| `tool` | `str` | (required) | End frame for `set_default_tool`. An empty string is the flange |
+| `method` | `str` | `"frames.set_frame"` | Keyword-only label used in transform-validation errors |
 
-`scoped_frame()` returns a context manager that restores the previous edge on exit.
+`set_tool` writes the edge at authority 3 and records that side's TCP. `set_default_tool` writes no edge; it only tells the TF service which frame the arm should command, so a connected robot is required. `apply_calibration` calls `set_frame` at authority 3. `scoped_frame()` returns a context manager that restores the previous edge on exit and does not persist.
+
+Persistent tree writes can also go through `robot.services.tf`. See [TF service](./services/tf.md). The client `FrameSystem` (`robot.frames`) is still the subject of this page.
 
 ### Query helpers
 
@@ -143,8 +148,11 @@ scoped_frame(parent: str, child: str, transform, authority: int = 4)
 |--------|-------------|
 | `list_frames()` | Known frame names (parents and children) |
 | `to_mermaid()` | Mermaid `graph TD` text |
-| `deproject_pixel(...)` | One pixel plus depth to a 3D point, optionally transformed |
-| `project_depth_to_frame(...)` | Project a depth point into a target frame |
+| `tree()` | Latest sample of the merged tree, as a `FrameTreeView` |
+| `deproject_pixel(u, v, depth_m, intrinsics=None, *, fx=None, fy=None, cx=None, cy=None, transform=None, target_frame="", source_frame="", stamp_ns=0)` | One pixel plus depth to a 3D point. `target_frame` requires `source_frame` |
+| `project_depth_to_frame(depth_m, u, v, fx, fy, cx, cy, transform)` | Project a depth point into a target frame |
+
+`FrameTreeView` carries `generation`, `clock_domain`, `left_tcp`, `right_tcp`, and `edges`. Each `FrameEdgeView` carries `parent`, `child`, `kind`, `authority` (a name), `kinematic`, `transform`, `generation`, `ttl_ms`, and `publisher`.
 
 ### Attributes
 
@@ -245,7 +253,7 @@ matrix_to_pose(matrix)
 | `Frame.ODOM` | `odom` |
 | `Frame.MAP` | `map` |
 | `Frame.LEFT_EEF` / `Frame.RIGHT_EEF` | `left_eef` / `right_eef` |
-| `Frame.HEAD_EEF` | `head_eef` |
+| `Frame.HEAD_EEF` | `head_link2` |
 
 ## Exceptions
 
@@ -268,4 +276,4 @@ matrix_to_pose(matrix)
 
 ## Resources
 
-No exclusive resources. The shared memory is read-only; `set_frame` only changes the in-process buffer and never the robot side.
+No exclusive resources. Shared memory is a read-only mapping. `set_frame` with `persist=False` only updates the in-process buffer, and notifies `publisher` when one is set. `persist=True` and `set_default_tool` write to the TF service on the robot.

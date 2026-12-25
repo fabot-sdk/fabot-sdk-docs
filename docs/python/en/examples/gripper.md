@@ -2,7 +2,7 @@
 title: Gripper example
 status: draft
 owner: fabot-core
-updated: 2026-11-19
+updated: 2026-12-24
 ---
 
 # Gripper example
@@ -11,7 +11,7 @@ Control the left / right gripper opening, velocity and force limits, and subscri
 
 ## Set limits and move
 
-Velocity and force limits are persistent settings, not per-call arguments: call `set_velocity_limit` / `set_force_limit` first, then `move_opening`. Opening ranges from 0 (closed) to 1 (open).
+Velocity and force limits are persistent settings, not per-call arguments: call `set_velocity_limit` / `set_force_limit` first, then `move_opening`. `target` is required. Opening ranges from 0 (closed) to 1 (open); pass `0.0` to close fully.
 
 ```python
 from fabot import Robot

@@ -2,7 +2,7 @@
 title: Frames example
 status: draft
 owner: fabot-core
-updated: 2026-11-17
+updated: 2026-12-16
 ---
 
 # Frames example
@@ -38,7 +38,7 @@ print(robot.frames.to_mermaid())     # paste into any Markdown / Mermaid rendere
 `transform(entity, target_frame)` takes the source frame from the object's own `frame_id`:
 
 ```python
-pose_in_head = robot.head.get_pose()                  # frame_id may be head_eef
+pose_in_head = robot.head.get_pose()                  # frame_id may be head_link2
 pose_in_base = robot.frames.transform(pose_in_head, Frame.BASE_LINK)
 print(pose_in_base.x, pose_in_base.y, pose_in_base.z, pose_in_base.frame_id)
 ```
@@ -90,7 +90,12 @@ with robot.frames.scoped_frame("right_eef", "right_tcp", tcp):
 print(robot.frames.can_transform("right_eef", "right_tcp"))        # False
 ```
 
-For a lasting edge use `set_frame()`; to register a side's TCP use `set_tool(side, parent, tool, transform)`.
+For a lasting edge use `set_frame(..., persist=True)`. To register a side's TCP use `set_tool(side, parent, tool, transform)`. To change which frame the arm commands without writing an edge, use `set_default_tool`:
+
+```python
+robot.frames.set_default_tool("right", "right_tcp")   # "" is the flange
+print(robot.frames.tree().right_tcp)
+```
 
 ## Deproject a single pixel
 

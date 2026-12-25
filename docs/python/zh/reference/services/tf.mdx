@@ -1,0 +1,175 @@
+---
+title: 坐标服务 Tf
+status: draft
+description: 机器人侧坐标服务。读坐标树、查变换、设置坐标系与工具、应用标定、订阅动态坐标流。入口 robot.services.tf。客户端坐标入口是 robot.frames。
+owner: fabot-core
+updated: 2026-12-16
+---
+
+import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
+
+# 坐标服务 Tf
+
+<ApiHeader
+  id="fabot_tf"
+  slots={['robot.services.tf']}
+  domain="service"
+  version="0.1.0"
+  importPath="from fabot.services.tf import TfServiceHandle"
+  summary="机器人侧坐标服务。TfServiceHandle 就是 FabotTfProxy，没有进程启停。"
+  traits={[
+    { label: '坐标树', kind: 'command' },
+    { label: '动态坐标流', kind: 'channel' },
+  ]}
+/>
+
+## 核心概念与工作模型
+
+`robot.services.tf` 是机器人侧坐标服务。客户端自己的坐标缓存是 `robot.frames`（`FrameSystem`），见 [坐标系](../frames.md)。两边都操作坐标系，入口不同：本页的方法发到机器人上的坐标服务；`robot.frames` 是本进程里的坐标系统。
+
+- 句柄没有 `start()` / `stop()` / `status()`，也没有服务配置类型。
+- `lookup_transform` 的帧名、时间戳和 `timeout_ms` 都必填，没有默认值。`rpc_timeout_ms` 默认 `None`，表示客户端超时另计。
+- `set_frame` / `remove_frame` / `set_tool` / `apply_calibration` 的 `persist`（或 `remove_persisted`）与 `comment` 必填，方法不会替你填类型上的默认值。
+- 返回对象的属性名是驼峰（`parentFrame`）。
+
+## 快速上手
+
+```python
+from fabot import Robot
+
+with Robot.connect() as robot:
+    tf = robot.services.tf
+    tree = tf.get_tree()
+    print(tree.treeGeneration, tree.leftTcpFrame, tree.rightTcpFrame)
+```
+
+## API 速查索引
+
+| 入口 | 类型 | 默认超时 | 说明 |
+|------|------|----------|------|
+| [`get_tree`](#get_tree) | <ApiBadge kind="command" /> | `3000 ms` | 读坐标树快照 |
+| [`lookup_transform`](#lookup_transform) | <ApiBadge kind="command" /> | 见参数 | 查一个变换 |
+| [`set_frame`](#set_frame) | <ApiBadge kind="command" /> | `3000 ms` | 设置一条边 |
+| [`remove_frame`](#remove_frame) | <ApiBadge kind="command" /> | `3000 ms` | 按子坐标系删除 |
+| [`set_tool`](#set_tool) | <ApiBadge kind="command" /> | `3000 ms` | 设置一侧工具 |
+| [`apply_calibration`](#apply_calibration) | <ApiBadge kind="command" /> | `5000 ms` | 一次写入多条标定边 |
+| [`dynamic_stream`](#dynamic_stream) | <ApiBadge kind="channel" /> | — | 动态坐标流 |
+
+## 方法
+
+### get_tree
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+```python
+get_tree(*, timeout_ms: int = 3000) -> FrameTreeSnapshot
+```
+
+**返回** [`FrameTreeSnapshot`](#frametreesnapshot)。
+
+### lookup_transform
+
+<ApiMetaBar kind="command" />
+
+```python
+lookup_transform(*, target_frame: str, source_frame: str, stamp_ns: int, fixed_frame: str, source_stamp_ns: int, timeout_ms: int, rpc_timeout_ms: int | None = None) -> Transform3d
+```
+
+除 `rpc_timeout_ms` 外都必填。`timeout_ms` 写入查询；`rpc_timeout_ms` 为 `None` 时不单独覆盖客户端超时。
+
+**返回** `Transform3d`：`targetFrame`、`sourceFrame`、`tx`、`ty`、`tz`、`qx`、`qy`、`qz`、`qw`（默认 `1.0`）、`stampNs`。
+
+### set_frame
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+```python
+set_frame(*, edge: FrameEdge, persist: bool, timeout_ms: int = 3000) -> FrameTreeSnapshot
+```
+
+`edge` 与 `persist` 必填。`persist` 为真时把这条边留下来。**返回** 更新后的坐标树。
+
+### remove_frame
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+```python
+remove_frame(*, child_frame: str, remove_persisted: bool, timeout_ms: int = 3000) -> FrameTreeSnapshot
+```
+
+按子坐标系名删除。`remove_persisted` 为真时同时去掉已持久化的边。
+
+### set_tool
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+```python
+set_tool(*, side: str, tool: str, persist: bool, timeout_ms: int = 3000) -> FrameTreeSnapshot
+```
+
+`side` 是工具所在侧，`tool` 是工具名。三个业务参数都必填。
+
+### apply_calibration
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+```python
+apply_calibration(*, edges: list[FrameEdge], persist: bool, comment: str, timeout_ms: int = 5000) -> FrameTreeSnapshot
+```
+
+一次写入多条边。`comment` 必填，可以是空字符串。
+
+### dynamic_stream
+
+<ApiMetaBar kind="channel" />
+
+```python
+dynamic_stream(qos_profile: str = "latest") -> DynamicStreamChannel
+```
+
+`qos_profile` 取 `latest`、`realtime` 或 `reliable`。通道可以当上下文管理器用。`frames()` 迭代帧，`next()` 取下一批，`close()` 关闭，`renew()` 续期。`info` 是当前 [`FrameTreeSnapshot`](#frametreesnapshot)。
+
+每一帧有 `channel_id`、`sequence`、`timestamp_us` 和 `payload`（`DynamicFrameBatch`）。`DynamicFrameBatch` 的属性是 `treeGeneration`、`clockDomain`、`stampNs`、`transforms`（`list[Transform3d]`）。
+
+## 数据类型与枚举
+
+### FrameTreeSnapshot
+
+| 属性 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `treeGeneration` | `int` | `1` | 树的代数 |
+| `clockDomain` | `str \| None` | `None` | 时钟域 |
+| `realtimeOffsetNs` | `int` | `0` | 相对实时时钟的偏移，纳秒 |
+| `stampNs` | `int` | `0` | 快照时间，纳秒 |
+| `staticEdges` | `list[FrameEdge] \| None` | `None` | 静态边 |
+| `dynamicEdges` | `list[FrameEdge] \| None` | `None` | 动态边 |
+| `leftTcpFrame` | `str \| None` | `None` | 左工具坐标系 |
+| `rightTcpFrame` | `str \| None` | `None` | 右工具坐标系 |
+
+### FrameEdge
+
+| 属性 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `parentFrame` | `str \| None` | `None` | 父坐标系 |
+| `childFrame` | `str \| None` | `None` | 子坐标系 |
+| `transform` | `Transform3d \| None` | `None` | 父到子的变换 |
+| `kind` | `int` | `1` | 见下表 |
+| `authority` | `int` | `4` | 见下表 |
+| `publisherId` | `str \| None` | `None` | 发布者 |
+| `generation` | `int` | `1` | 边的代数 |
+| `ttlMs` | `int` | `0` | 生存时间，毫秒；`0` 表示不按时间过期 |
+| `sessionBound` | `bool` | `False` | 是否绑在本次会话上 |
+
+`kind`：`0` UNKNOWN、`1` STATIC、`2` DYNAMIC。
+
+`authority`：`0` UNKNOWN、`1` SYSTEM_URDF、`2` FACTORY_CALIBRATION、`3` USER_CALIBRATED、`4` RUNTIME_DYNAMIC。
+
+## 事件
+
+`events` 上有 `fault_changed` 与 `lifecycle_changed`。
+
+## 相关
+
+- [坐标系](../frames.md)：客户端 `robot.frames`
+- [平台服务概览](./index.md)
+- [C++ 坐标服务](../../../cpp/reference/services/tf.md)

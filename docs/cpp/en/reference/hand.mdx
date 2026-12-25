@@ -3,7 +3,7 @@ title: Hand
 status: draft
 description: "C++ dexterous-hand reference: 17 dual-overload Commands on HandProxy, 3 request-only motion Operations, and 3 Channels. Left and right share the API with independent queues. Opening 0 is closed and 1 is open. Velocity and force writes default to 8000 ms; arrival wait defaults to 10 s."
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-16
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -123,12 +123,12 @@ These three Operations have an empty `deadline_ms` and no default deadline.
 
 ## Proxy Properties
 
-`HandProxy` has no `side()` method. The accessor selects the side, matching the Python `side` property:
+`side()` returns `"left"` or `"right"`, matching the accessor you called:
 
 | Name | C++ accessor | Description |
 |------|--------------|-------------|
-| Left hand | `robot.left_hand()` | Independent `HandProxy`; Python `side` is `"left"` |
-| Right hand | `robot.right_hand()` | Same API, separate `hand` queue; Python `side` is `"right"` |
+| Left hand | `robot.left_hand()` | Independent `HandProxy`; `side()` returns `"left"` |
+| Right hand | `robot.right_hand()` | Same API, separate `hand` queue; `side()` returns `"right"` |
 
 ## Methods & Operations
 

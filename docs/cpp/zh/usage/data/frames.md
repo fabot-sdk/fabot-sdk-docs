@@ -2,12 +2,12 @@
 title: 坐标系与变换
 status: draft
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-16
 ---
 
 # 坐标系与变换
 
-坐标树的查询、写入与合并。C++ 的 `FrameSystem` 比 Python 少三个方法，见下文。
+坐标树的查询、写入与合并。C++ 与 Python 的方法名已经对齐，差别在返回值类型和 `EdgeRecord`。
 
 > 本页与 [Python 文档同名页](../../../python/usage/data/frames.md) 逐路径对应，内容是 C++ SDK 的写法。
 
@@ -35,7 +35,8 @@ edge.kind = fabot::tf::Kind::Static;
 edge.publisher = "my_app";
 edge.history.push_back({0, 0.5, 0.0, 0.3, 0.0, 0.0, 0.0, 1.0});
 
-robot.frames().set_frame(edge);            // 持久写入
+robot.frames().set_frame(edge);                 // persist 默认 false，本地覆盖
+robot.frames().set_frame(edge, true);           // 持久写入；也可走 robot.services().tf()
 
 {
     auto scoped = robot.frames().scoped_frame(edge);   // 作用域内覆盖
@@ -53,11 +54,17 @@ for (const auto& name : graph.frames()) { /* … */ }
 
 ## 与 Python 的差异
 
-| 能力 | Python | C++ |
-|------|--------|-----|
-| 整树 | `tree()` | `merged()` |
-| 帧名列表 | `list_frames()` | `merged().frames()` |
-| 等待变换 | `wait_for_transform()` | 轮询 `can_transform` |
+方法都在。C++ 返回 `fabot::tf::Result` / `Status`，写入参数是 `EdgeRecord`。
+
+| 能力 | C++ |
+|------|-----|
+| 整树最新样本 | `tree()`，同 `merged(true)` |
+| 帧名列表 | `list_frames()` |
+| 等待变换 | `wait_for_transform(target, source, timeout, stamp_ns = 0)` |
+| 工具边 | `set_tool(side, record, persist = false)` |
+| 默认末端 | `set_default_tool(side, tool, persist = true)`，空 `tool` 是法兰 |
+
+持久化写入也可走 `robot.services().tf()`，见 [TF 服务](../../reference/services/tf.md)。客户端 `FrameSystem` 仍是本页主体。
 
 ## 失败码
 

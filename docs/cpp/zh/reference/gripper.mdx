@@ -3,7 +3,7 @@ title: 夹爪 Gripper
 status: draft
 description: C++ 夹爪能力参考：GripperProxy 的 Command 双重载、只收请求体的 move_opening 与 move_joint、两条通道，以及左右夹爪各自的 gripper 队列。运动 Operation 没有默认服务端时限。
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-24
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -28,7 +28,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
 
 ## 核心概念与工作模型
 
-`robot.left_gripper()` 与 `robot.right_gripper()` 各持有一把 `gripper` 锁。读命令、限值和伺服不进锁；两段运动按提交顺序排队。C++ 代理没有 `side()`，侧别由你调用的是哪一个访问器决定。Python 的 `get_joints` 别名也不会生成到这个头文件，请调用 `get_joint`。
+`robot.left_gripper()` 与 `robot.right_gripper()` 各持有一把 `gripper` 锁。读命令、限值和伺服不进锁；两段运动按提交顺序排队。`side()` 在左夹爪返回 `"left"`，在右夹爪返回 `"right"`。没有 `get_joints`，请调用 `get_joint`。
 
 ```mermaid
 flowchart LR
@@ -39,7 +39,7 @@ flowchart LR
     Act --> Streams["opening / joint 通道"]
 ```
 
-- **开合度**在 **[0, 1]**：`0` 全闭，`1` 全开。`0` 是合法目标。
+- **开合度**在 **[0, 1]**：`0` 全闭，`1` 全开。`0` 是合法目标。`OpeningMove.target` 必须赋值；省略或留空会被拒绝，全闭传 `0.0`。
 - **关节**：当前执行器上开合度与 `JointState.positions[0]` 恒等，量纲是归一化开合度，不是弧度。`JointMove.target` 的 `values` 长度必须为 1。
 - **不做状态机切换**：不要求先进入某个运动模式，只要当时有夹爪关节反馈。
 - **速度**是归一化开合度/秒，`VELOCITY` 模式下须在 **(0, 1]**。`duration` 是轨迹时长，不是等待预算。
@@ -299,7 +299,7 @@ ch.close();
 
 | 字段 | 类型 | 默认 | 说明 |
 |------|------|------|------|
-| `target` | `double` | `0.0` | 目标开合度 |
+| `target` | `flatbuffers::Optional<double>` | `nullopt` | 目标开合度，调用前必须赋值。`0.0` 全闭，`1.0` 全开 |
 | `tolerance` | `double` | `0.0` | 到位容差；`0` 沿用缺省 |
 | `wait_timeout` | `double` | `0.0` | 等待预算（秒）；`0` 沿用缺省 |
 | `mode` | `fabot::types::TimingMode` | `DEFAULT` | 时序模式 |

@@ -2,7 +2,7 @@
 title: Arm example
 status: draft
 owner: fabot-core
-updated: 2026-11-19
+updated: 2026-12-24
 ---
 
 # Arm example
@@ -77,6 +77,33 @@ robot.right_arm.set_compliance_mask([0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
 print(robot.right_arm.get_compliance_mask())
 ```
 
+Left and right arms share the mask, force setpoint, stroke limits, zeroing, and surface-tracking settings. Older controllers return `NotSupported` for the new APIs below.
+
+```python
+from fabot.capabilities.arm import CompliancePathKind
+from fabot.types import Point3d, Pose3d
+
+print(robot.left_arm.get_compliance_status())
+robot.left_arm.set_surface_tracking(enable=False, max_bias_angle=0.0)
+print(robot.left_arm.get_cartesian_impedance())
+
+start = Pose3d(x=0.30, y=0.10, z=0.40, qw=1.0, frame_id="arm_base")
+end = Pose3d(x=0.32, y=0.10, z=0.40, qw=1.0, frame_id="arm_base")
+mid = Point3d(x=0.31, y=0.12, z=0.40)
+op = robot.left_arm.move_compliance_path(
+    [start, end],
+    kinds=[CompliancePathKind.LINE, CompliancePathKind.ARC],
+    via=[mid],
+)
+print(op.wait(timeout=30.0))
+```
+
+Pose servo can name the controlled end frame. An empty string sends the original request:
+
+```python
+applied = robot.left_arm.servo_pose(start, end_frame="tool_tip")
+```
+
 ## Tune arrival thresholds
 
 `set_arrival_thresholds` replaces the slot's arrival criteria; arrival requires two consecutive samples inside the thresholds.
@@ -104,6 +131,18 @@ try:
         print(frame.sequence, frame.payload.positions)
 finally:
     ch.close()
+```
+
+## Admittance drag
+
+The call affects this arm only. `DISABLED` restores position control. `LOW` and `HIGH` select joint-impedance drag; on the current controller both read back as `HIGH`.
+
+```python
+from fabot.capabilities.arms import ImpedanceMode
+
+print(robot.left_arm.get_impedance())
+robot.left_arm.set_impedance(ImpedanceMode.LOW)
+robot.left_arm.set_impedance(ImpedanceMode.DISABLED)
 ```
 
 ## Related links

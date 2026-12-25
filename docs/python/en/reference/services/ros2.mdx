@@ -3,7 +3,7 @@ title: ROS 2 Service Ros2
 status: draft
 description: "ROS 2 service reference: graph queries, topics, service calls, parameters, and send_goal. send_goal holds goal with policy queue, a 30000 ms deadline, and cancellation. Entry point robot.services.ros2."
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-16
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -28,7 +28,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
 
 ## Core Concepts & Graph Model
 
-`robot.services.ros2` is a `Ros2ServiceHandle`. Graph queries and topic I/O are short commands. `send_goal` is a long-running operation. Process start and stop are platform control with a fixed 25000 ms timeout and do not hold `goal`.
+`robot.services.ros2` is a `Ros2ServiceHandle`. Graph queries and topic I/O are short commands. `send_goal` is a long-running operation. Process start and stop are platform control and do not hold `goal`.
 
 ```mermaid
 flowchart LR
@@ -39,10 +39,10 @@ flowchart LR
 ```
 
 - **Graph queries require `include_hidden` and `wait_ms`.** Neither argument has a default. On `GraphQuery`, `NameQuery`, and `NodeRef` the field defaults are `include_hidden=false` and `wait_ms=200`; the convenience methods do not fill them in. `timeout_ms` defaults to `3000`.
-- **`call_service` requires `timeout_ms`.** The value is stored on the request and is also the client timeout for that command. The declared server timeout is `10000` ms.
+- **`call_service` requires `timeout_ms`.** The value is stored on the request as the call budget. `rpc_timeout_ms` defaults to `None`, in which case the client timeout is also `timeout_ms`. Passing it replaces only the client timeout. The declared server timeout is `10000` ms.
 - **`send_goal` requires `timeout_ms`, stored on the goal.** The operation deadline is `30000` ms, resource `goal`, policy `queue`, cancellable. There is no separate operation-timeout argument.
 - **`subscribe` requires `reliability` and `depth`.** The request defaults are `reliability=0` and `depth=10`, and the convenience method still requires both. `listen` is the call that defaults them.
-- **Field names** on this page are snake_case (`message_type`, `timeout_ms`). Generated objects also accept the camelCase alias.
+- Method arguments are snake_case (`message_type`, `timeout_ms`). Attributes on return objects and request objects are camelCase, for example `messageType` and `timeoutMs`. Config fields stay snake_case.
 - Node config is read only when the process starts. Call `restart()` after `set_config()` before the new process sees it.
 
 ## Quick Start
@@ -79,10 +79,10 @@ with Robot.connect() as robot:
 | [`set_parameter`](#set_parameter) | <ApiBadge kind="command" /> | `10000 ms` | — | Write a parameter |
 | [`send_goal`](#send_goal) | <ApiBadge kind="operation" /> | `30000 ms` | `goal` | Send an action goal; cancellable |
 | [`messages`](#messages) | <ApiBadge kind="channel" /> | — | — | Stream of subscribed messages |
-| [`start`](#start) | <ApiBadge kind="command" /> | `25000 ms` | — | Start the process |
-| [`stop`](#stop) | <ApiBadge kind="command" /> | `25000 ms` | — | Stop the process |
-| [`restart`](#restart) | <ApiBadge kind="command" /> | `25000 ms` | — | Restart the process |
-| [`state`](#state) | <ApiBadge kind="command" /> | — | — | `ServiceState` |
+| [`start`](#start) | <ApiBadge kind="command" /> | — | — | Start the process |
+| [`stop`](#stop) | <ApiBadge kind="command" /> | — | — | Stop the process |
+| [`restart`](#restart) | <ApiBadge kind="command" /> | — | — | Restart the process |
+| [`status`](#status) | <ApiBadge kind="command" /> | — | — | `ServiceState` |
 | [`is_running`](#is_running) | <ApiBadge kind="command" /> | — | — | Whether the process is running |
 | [`get_config`](#get_config) | <ApiBadge kind="command" /> | — | — | Read node config |
 | [`set_config`](#set_config) | <ApiBadge kind="command" /> | — | — | Commit node config |
@@ -174,7 +174,7 @@ list_actions(*, include_hidden: bool, wait_ms: int, timeout_ms: int = 3000) -> l
 <ApiMetaBar kind="command" timeout="required" />
 
 ```python
-call_service(*, name: str, message_type: str, payload: str, timeout_ms: int) -> str
+call_service(*, name: str, message_type: str, payload: str, timeout_ms: int, rpc_timeout_ms: int | None = None) -> str
 ```
 
 | Parameter | Type | Required / default | Description |
@@ -182,7 +182,8 @@ call_service(*, name: str, message_type: str, payload: str, timeout_ms: int) -> 
 | `name` | `str` | <ApiBadge kind="required" /> | Service name |
 | `message_type` | `str` | <ApiBadge kind="required" /> | Type name |
 | `payload` | `str` | <ApiBadge kind="required" /> | Request payload |
-| `timeout_ms` | `int` | <ApiBadge kind="required" /> | Stored on the request and used as the client timeout, in milliseconds |
+| `timeout_ms` | `int` | <ApiBadge kind="required" /> | Call budget stored on the request, in milliseconds |
+| `rpc_timeout_ms` | `int \| None` | `None` | Client timeout. `None` keeps `timeout_ms` |
 
 **Returns** the reply payload string. `Call.timeout_ms` defaults to `5000` when you build a `Call` yourself. This method has no such default.
 
@@ -214,7 +215,7 @@ subscribe(*, name: str, message_type: str, reliability: int, depth: int, timeout
 | `depth` | `int` | <ApiBadge kind="required" /> | Queue depth. The request default is `10`; pass it anyway |
 | `timeout_ms` | `int` | `3000` | Command timeout in milliseconds |
 
-**Returns** the lease id string. Read messages from [`messages`](#messages) and match `subscription_id`.
+**Returns** the lease id string. Read messages from [`messages`](#messages) and match `subscriptionId`.
 
 #### unsubscribe
 
@@ -306,11 +307,11 @@ outcome = op.wait(timeout=30.0)
 
 ### Process Control
 
-`start`, `stop`, and `restart` use the class attribute `CONTROL_TIMEOUT_MS` (`25000`) and take no timeout argument. `stop()` and `restart()` interrupt graph access that depends on this process.
+`start`, `stop`, and `restart` take no timeout argument. `stop()` and `restart()` interrupt graph access that depends on this process.
 
 #### start
 
-<ApiMetaBar kind="command" timeout="25000 ms" />
+<ApiMetaBar kind="command" />
 
 ```python
 start() -> None
@@ -318,7 +319,7 @@ start() -> None
 
 #### stop
 
-<ApiMetaBar kind="command" timeout="25000 ms" />
+<ApiMetaBar kind="command" />
 
 ```python
 stop() -> None
@@ -326,18 +327,18 @@ stop() -> None
 
 #### restart
 
-<ApiMetaBar kind="command" timeout="25000 ms" />
+<ApiMetaBar kind="command" />
 
 ```python
 restart() -> None
 ```
 
-#### state
+#### status
 
 <ApiMetaBar kind="command" />
 
 ```python
-state() -> ServiceState
+status() -> ServiceState
 ```
 
 When the platform has no row for this service, the snapshot has `service_id` filled and the other fields at their defaults. Fields are listed in the [services overview](./index.md).
@@ -350,7 +351,7 @@ When the platform has no row for this service, the snapshot has `service_id` fil
 is_running() -> bool
 ```
 
-Equal to `state().is_running`.
+Equal to `status().is_running`.
 
 ### Node Configuration
 
@@ -454,16 +455,16 @@ Callbacks run on the SDK I/O thread. Do not call blocking APIs such as `send_goa
 
 ### EndpointInfo
 
-`node` and `message_type`, both `str | None`.
+`node` and `messageType`, both `str | None`.
 
 ### TopicMessage
 
 | Field | Type | Default | Description |
 |------|------|------|------|
-| `subscription_id` | `str \| None` | `None` | Lease id |
+| `subscriptionId` | `str \| None` | `None` | Lease id |
 | `topic` | `str \| None` | `None` | Topic name |
-| `message_type` | `str \| None` | `None` | Type name |
-| `stamp_ns` | `int` | `0` | Timestamp in nanoseconds |
+| `messageType` | `str \| None` | `None` | Type name |
+| `stampNs` | `int` | `0` | Timestamp in nanoseconds |
 | `payload` | `str \| None` | `None` | Message payload |
 
 ### Goal
@@ -471,9 +472,9 @@ Callbacks run on the SDK I/O thread. Do not call blocking APIs such as `send_goa
 | Field | Type | Default | Description |
 |------|------|------|------|
 | `name` | `str \| None` | `None` | Action name |
-| `message_type` | `str \| None` | `None` | Type name |
+| `messageType` | `str \| None` | `None` | Type name |
 | `payload` | `str \| None` | `None` | Goal payload |
-| `timeout_ms` | `int` | `30000` | Goal timeout in milliseconds |
+| `timeoutMs` | `int` | `30000` | Goal timeout in milliseconds |
 
 ### GoalProgress
 
@@ -485,11 +486,11 @@ Callbacks run on the SDK I/O thread. Do not call blocking APIs such as `send_goa
 
 ### Call
 
-`name`, `message_type`, `payload`, and `timeout_ms` (default `5000`). `call_service` still requires the caller to pass `timeout_ms`.
+`name`, `messageType`, `payload`, and `timeoutMs` (default `5000`). The `call_service` argument is still named `timeout_ms` and is stored on this attribute.
 
 ### Subscribe
 
-`name`, `message_type`, `reliability` (default `0`), `depth` (default `10`).
+`name`, `messageType`, `reliability` (default `0`), `depth` (default `10`).
 
 ### Ros2Config
 
@@ -511,7 +512,7 @@ A later `send_goal` queues. `op.cancel()` requests cancellation.
 
 - **Health and lifecycle**: `health()`, `lifecycle()`, `faults()`, `self_check(...)`, `ping(...)`
 - **Identity**: `SERVICE_ID` (`fabot_ros2`), `slot_id`, `handle`, `events`
-- **Adapter**: `has_adapter`, `as_adapter(adapter_type)`
+- **Adapter**: `has_adapter`. Adapter conversion lives on capability slots
 
 </ApiDetails>
 

@@ -1,0 +1,273 @@
+---
+title: Host Service
+status: draft
+description: C++ host service reference. Robot-host diagnostics and staged motion settings. Entry robot.services().host().
+owner: fabot-core
+updated: 2026-12-24
+---
+
+import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
+
+# Host Service
+
+<ApiHeader
+  id="fabot_hostd"
+  slots={['robot.services().host()']}
+  domain="service"
+  version="0.1.0"
+  importPath="#include <fabot/services.hpp>"
+  summary="HostdServiceHandle derives from FabotHostdProxy. It exposes host diagnostics, a camera shared-memory probe, staged motion settings, and process control. Struct fields are snake_case."
+  traits={[
+    { label: 'Diagnostics and probe', kind: 'command' },
+    { label: 'Staged motion settings', kind: 'command' },
+    { label: 'Process control', kind: 'property' },
+  ]}
+/>
+
+## Concepts
+
+`robot.services().host()` has service id `fabot_hostd` (`kServiceId`). Each business method has a convenience overload and a request-object overload. Field lists below are the native structs (`HostDiagnostics` is `HostDiagnosticsT`), with snake_case members.
+
+`HostdConfig` has no config domains. The handle's `get_config` / `set_config` / `edit_config` hide the proxy's private string-map config API.
+
+## Quick Start
+
+```cpp
+#include <fabot/robot.hpp>
+#include <iostream>
+
+int main() {
+    auto conn = fabot::Robot::connect("127.0.0.1", 7557).get();
+    if (!conn) return 1;
+    auto robot = std::move(conn.value());
+    auto& host = robot.services().host();
+    const auto snap = host.diagnostics();
+    std::cout << snap.timestamp_us << ' ' << snap.issues.size() << '\n';
+    std::cout << host.status().is_ready << '\n';
+    return 0;
+}
+```
+
+## API Index
+
+| Entry | Kind | Default timeout | Description |
+|------|------|----------|------|
+| [`diagnostics`](#diagnostics) | <ApiBadge kind="command" /> | `3000 ms` | Host snapshot |
+| [`camera_shm_probe`](#camera_shm_probe) | <ApiBadge kind="command" /> | `3000 ms` | Camera shared-memory probe |
+| [`motion_plan`](#motion_plan) | <ApiBadge kind="command" /> | `5000 ms` | Motion plan |
+| [`motion_settings`](#motion_settings) | <ApiBadge kind="command" /> | `5000 ms` | Read the stage |
+| [`motion_stage`](#motion_stage) | <ApiBadge kind="command" /> | `10000 ms` | Write the stage |
+| [`motion_apply`](#motion_apply) | <ApiBadge kind="command" /> | `20000 ms` | Commit a stage |
+| [`start`](#start) / [`stop`](#stop) / [`restart`](#restart) | <ApiBadge kind="command" /> | — | Process control |
+| [`status`](#status) | <ApiBadge kind="command" /> | — | `ServiceState` |
+| [`is_running`](#is_running) | <ApiBadge kind="command" /> | — | Whether it is running |
+| [`get_config`](#get_config) / [`set_config`](#set_config) / [`edit_config`](#edit_config) | <ApiBadge kind="command" /> | — | Config |
+
+Header `<fabot/services.hpp>`. The proxy is `fabot::fabot_hostd`. Data types are `fabot::host_service`.
+
+## Methods
+
+### diagnostics
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="2" />
+
+```cpp
+[[nodiscard]] ::fabot::host_service::HostDiagnostics diagnostics(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::host_service::HostDiagnostics diagnostics(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+### camera_shm_probe
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="2" />
+
+```cpp
+[[nodiscard]] ::fabot::host_service::HostCameraProbeReport camera_shm_probe(
+    const std::string& slot_id, std::uint32_t width = 640, std::uint32_t height = 480,
+    std::uint8_t pixel_format = 1,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::host_service::HostCameraProbeReport camera_shm_probe(
+    const ::fabot::host_service::HostCameraProbe& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+`HostCameraProbeReport`: `round_trip_us`, `handler_us`, and `shm_read_us` are `uint64_t`. `byte_count` is `uint32_t`. All default to `0`.
+
+### motion_plan
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="2" />
+
+```cpp
+[[nodiscard]] ::fabot::host_service::HostMotionPlan motion_plan(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+
+[[nodiscard]] ::fabot::host_service::HostMotionPlan motion_plan(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+### motion_settings
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="2" />
+
+```cpp
+[[nodiscard]] ::fabot::host_service::HostMotionSettings motion_settings(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+
+[[nodiscard]] ::fabot::host_service::HostMotionSettings motion_settings(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+### motion_stage
+
+<ApiMetaBar kind="command" timeout="10000 ms" overloads="2" />
+
+```cpp
+[[nodiscard]] ::fabot::host_service::HostMotionSettings motion_stage(
+    const std::string& manager_instance_id, std::uint64_t revision,
+    std::vector<std::unique_ptr<::fabot::host_service::HostMotionField>> fields,
+    const std::string& stage_id = "", const std::string& profile_json = "",
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
+
+[[nodiscard]] ::fabot::host_service::HostMotionSettings motion_stage(
+    const ::fabot::host_service::HostMotionChange& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
+```
+
+### motion_apply
+
+<ApiMetaBar kind="command" timeout="20000 ms" overloads="2" />
+
+```cpp
+[[nodiscard]] ::fabot::host_service::HostMotionApplied motion_apply(
+    const std::string& manager_instance_id, std::uint64_t revision,
+    const std::string& stage_id,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{20000}) const;
+
+[[nodiscard]] ::fabot::host_service::HostMotionApplied motion_apply(
+    const ::fabot::host_service::HostMotionCommit& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{20000}) const;
+```
+
+`HostMotionApplied`: `revision` (`uint64_t`, default `0`) and `started` (`bool`, default `false`).
+
+### Process Control
+
+#### start
+
+<ApiMetaBar kind="command" />
+
+```cpp
+void start();
+```
+
+#### stop
+
+<ApiMetaBar kind="command" />
+
+```cpp
+void stop();
+```
+
+#### restart
+
+<ApiMetaBar kind="command" />
+
+```cpp
+void restart();
+```
+
+#### status
+
+<ApiMetaBar kind="command" />
+
+```cpp
+[[nodiscard]] fabot::client::ServiceState status() const;
+```
+
+Fields are on the [services overview](./index.md).
+
+#### is_running
+
+<ApiMetaBar kind="command" />
+
+```cpp
+[[nodiscard]] bool is_running() const;
+```
+
+### Configuration
+
+#### get_config
+
+<ApiMetaBar kind="command" />
+
+```cpp
+[[nodiscard]] fabot::services::hostd::HostdConfig get_config() const;
+```
+
+#### set_config
+
+<ApiMetaBar kind="command" />
+
+```cpp
+void set_config(const fabot::services::hostd::HostdConfig& config) const;
+```
+
+Returns `void`. There is no `only_domains` argument.
+
+#### edit_config
+
+<ApiMetaBar kind="command" />
+
+```cpp
+void edit_config(const std::function<void(fabot::services::hostd::HostdConfig&)>& change) const;
+```
+
+## Types
+
+### HostDiagnostics
+
+`timestamp_us`, `align_shared_memory_bytes`, `shm_available`, `shm_capacity`, `huge_pages_free`, and `huge_page_bytes` are `uint64_t`, default `0`. `motion_linked` is `bool`, default `false`.
+
+Strings: `cpu_online`, `cpu_isolated`, `media_config_path`. String lists: `serial_ports`, `issues`, `audio_devices`, `usb_audio`, `sinks`, `subnets`.
+
+`interfaces` and `neighbours` are `HostInterface`: `name`, `state` (the interface's own state), `can_bus` (default `false`).
+
+`ports` are `HostPort`: `id`, `port` (default `0`), `listening` (default `false`), `receive_queue_bytes`, `send_queue_bytes`, `transport`.
+
+`processes` are `HostProcess`: `unit_id`, `state`, `pid` (default `-1`).
+
+`segments` are `HostSegment`: `name`, `bytes` (default `0`).
+
+Container elements are `unique_ptr`. Test them before use.
+
+### HostMotionPlan
+
+String members: `model`, `overlay`, `spawn`, `entry`, `description`, `driver`, `version`, `generation`, `package`, `launch_file`, `preset`, `controller_namespace`, `profile_json`, `command`. `warnings` is `vector<string>`.
+
+### HostMotionSettings
+
+`revision` (`uint64_t`), `fields` (`HostMotionField`), `stage` (`unique_ptr<HostMotionStage>`), `manager_instance_id`, `plan` (`unique_ptr<HostMotionPlan>`).
+
+`HostMotionField`: `name`, `value`, `options`.
+
+`HostMotionStage`: `id`, `manager_instance_id`, `revision`, `fields`, `plan`.
+
+## Channels
+
+No data channel.
+
+## Events
+
+`events()` provides `fault_changed` and `lifecycle_changed`. Process transitions also use the robot-wide `service_state_changed`.
+
+## See Also
+
+- [Services Overview](./index.md)
+- [Platform Services](../../usage/configuration/services.md)
+- [Python Host Service](../../../python/reference/services/host.md)

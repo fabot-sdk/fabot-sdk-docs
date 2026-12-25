@@ -1,0 +1,243 @@
+---
+title: Joystick Teleop JoystickTeleop
+status: draft
+description: "C++ joystick teleop skill reference: robot.skills().joystick_teleop(). start, enable, and resume take a request struct and hold session_transition. Preview sends no motion commands. Real-robot follow is off by default."
+owner: fabot-core
+updated: 2026-12-24
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# Joystick Teleop JoystickTeleop
+
+<ApiHeader
+  id="fabot_joystick_teleop"
+  slots={['robot.skills().joystick_teleop()']}
+  domain="motion"
+  version="1.2.0"
+  resource="session_transition"
+  importPath="#include <fabot/skills.hpp>"
+  summary="fabot::skills_impl::JoystickTeleop derives from FabotJoystickTeleopProxy. Preview reads input. Real-robot follow is off by default. Operations take a request struct only."
+  traits={[
+    { label: '4 Commands · 2 overloads', kind: 'command' },
+    { label: '3 Operations', kind: 'operation' },
+    { label: 'No Channel', kind: 'neutral' },
+    { label: 'status()', kind: 'property' },
+  ]}
+/>
+
+## Concepts
+
+`robot.skills().joystick_teleop()` returns `fabot::skills_impl::JoystickTeleop&`. `kSkillId` is `fabot_joystick_teleop`. Commands have a convenience overload and a request overload. `start` / `enable` / `resume` take a request struct only.
+
+```mermaid
+flowchart LR
+    Caps["get_capabilities"] --> Start["start"]
+    Start --> Preview["Preview session"]
+    Preview --> Enable["enable"]
+    Enable --> Follow["Follow"]
+    Follow --> Stop["stop"]
+```
+
+- **Preview does not send motion commands.** Real-robot follow is off by default; `enable` needs on-site authorization.
+- **`backend` and `mode` must be set on `OpenSession`.** Take the values from `get_capabilities()`.
+- **There is no channel.** Watch `status()` and the operation snapshot.
+
+## Quick start
+
+This snippet only reads capabilities and status. It does not open a session.
+
+```cpp
+auto& joy = robot.skills().joystick_teleop();
+if (!joy.is_available()) {
+    return;
+}
+const auto caps = joy.get_capabilities();
+std::cout << caps.backend << ' ' << caps.mode << ' ' << caps.can_control << '\n';
+if (const auto status = joy.status()) {
+    std::cout << status->phase << '\n';
+}
+```
+
+## API index
+
+| Entry | Kind | Default timeout | Lock | Description |
+|------|------|----------|--------|------|
+| [`get_capabilities`](#get_capabilities) | <ApiBadge kind="command" /> | `1000 ms` | — | Backend, mode, and whether control is allowed |
+| [`keep_alive`](#keep_alive) | <ApiBadge kind="command" /> | `100 ms` | — | Session heartbeat |
+| [`pause`](#pause) | <ApiBadge kind="command" /> | `500 ms` | — | Pause the current takeover |
+| [`stop`](#stop) | <ApiBadge kind="command" /> | `500 ms` | — | Stop the current takeover |
+| [`start`](#start) | <ApiBadge kind="operation" /> | — | `session_transition` | Open a preview session |
+| [`enable`](#enable) | <ApiBadge kind="operation" /> | — | `session_transition` | Request takeover |
+| [`resume`](#resume) | <ApiBadge kind="operation" /> | — | `session_transition` | Resume from pause |
+
+## Methods
+
+Types live in `fabot::joystick_teleop`.
+
+### get_capabilities
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+```cpp
+[[nodiscard]] ::fabot::joystick_teleop::Capabilities get_capabilities(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::joystick_teleop::Capabilities get_capabilities(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+**Returns** [`Capabilities`](#capabilities)
+
+### keep_alive
+
+<ApiMetaBar kind="command" timeout="100 ms" overloads="2 overloads" />
+
+```cpp
+[[nodiscard]] ::fabot::joystick_teleop::Receipt keep_alive(
+    const std::string& session_id, std::uint64_t sequence, std::uint64_t sent_ns,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{100}) const;
+
+[[nodiscard]] ::fabot::joystick_teleop::Receipt keep_alive(
+    const ::fabot::joystick_teleop::Heartbeat& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{100}) const;
+```
+
+**Returns** [`Receipt`](#receipt)
+
+### pause
+
+<ApiMetaBar kind="command" timeout="500 ms" overloads="2 overloads" />
+
+```cpp
+[[nodiscard]] ::fabot::joystick_teleop::StopProgress pause(
+    const std::string& session_id, const std::string& attempt_id, std::uint64_t generation,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{500}) const;
+```
+
+The request overload takes `const ::fabot::joystick_teleop::Revocation&`. **Returns** [`StopProgress`](#stopprogress)
+
+### stop
+
+<ApiMetaBar kind="command" timeout="500 ms" overloads="2 overloads" />
+
+```cpp
+[[nodiscard]] ::fabot::joystick_teleop::StopProgress stop(
+    const std::string& session_id, const std::string& attempt_id, std::uint64_t generation,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{500}) const;
+```
+
+The request overload takes `const ::fabot::joystick_teleop::Revocation&`. **Returns** [`StopProgress`](#stopprogress)
+
+### start
+
+<ApiMetaBar kind="operation" resource="session_transition" cancellable />
+
+Request overload only.
+
+```cpp
+[[nodiscard]] StartOperation start(
+    const ::fabot::joystick_teleop::OpenSession& request) const;
+```
+
+`OpenSession` fields: `backend`, `mode`. A successful result is `SessionInfo`.
+
+### enable
+
+<ApiMetaBar kind="operation" resource="session_transition" cancellable />
+
+Real-robot follow is off by default. This step needs on-site authorization.
+
+```cpp
+[[nodiscard]] EnableOperation enable(
+    const ::fabot::joystick_teleop::ControlAttempt& request) const;
+```
+
+`ControlAttempt` fields: `session_id`, `attempt_id`, `profile_revision`, `parts_mask`. A successful result is `Ready`.
+
+### resume
+
+<ApiMetaBar kind="operation" resource="session_transition" cancellable />
+
+```cpp
+[[nodiscard]] ResumeOperation resume(
+    const ::fabot::joystick_teleop::ControlAttempt& request) const;
+```
+
+## Channels
+
+This skill has **no channels**.
+
+## Events
+
+`events()` returns `FabotJoystickTeleopEvents`. Business events are `arm_teleop_failed` and `arm_teleop_stopped`, with payload `SessionChanged`. Platform events are `fault_changed` and `lifecycle_changed`.
+
+:::warning Callback thread
+Event callbacks run on the SDK I/O thread. Keep them short and do not call blocking APIs.
+:::
+
+## Types and enums
+
+Fields use snake_case.
+
+### Capabilities
+
+`protocol_version`, `backend`, `mode`, `can_control`, `reason`, `input_timeout_ms`, `heartbeat_timeout_ms`, `profile_revision`.
+
+### SessionInfo
+
+`session_id`, `protocol_version`, `profile_revision`, `robot_time_ns`.
+
+### Ready
+
+`attempt_id`, `generation`.
+
+### Receipt
+
+`accepted_seq`, `received_ns`, `robot_time_ns`, `phase`.
+
+### StopProgress
+
+`attempt_id`, `generation`, `phase`, `confirmed`, `reason`.
+
+### SessionChanged
+
+`phase`, `reason`, `generation`, `confirmed`.
+
+### Status
+
+`status()` returns `std::nullopt` when the payload is empty. Fields: `phase` (default `"idle"`), `session_ref`, `attempt_id`, `generation`, `connected`, `input_valid`, `neutral`, `engaged`, `accepted_seq`, `sent_seq`, `frame_age_ms`, `dropped_frames`, `reason`, `stop_confirmed`, `observed_ns`.
+
+### JoystickTeleopConfig
+
+`get_config()` / `set_config()` / `edit_config()` use `fabot::skills::joystick_teleop::JoystickTeleopConfig`. The config domain is `joystick`.
+
+| Field | Default | Description |
+|------|------|------|
+| `joystick.joy_device` | `""` | Joystick device; empty requires exactly one device |
+| `joystick.ready_timeout_s` | `30` | Seconds to wait for the first complete input |
+| `joystick.deadzone` | `0.1` | Stick dead zone |
+| `joystick.r3_button` | `11` | R3 button index |
+| `joystick.switch_button` | `1` | Switch arms while centered |
+
+## Status, faults, and resources
+
+| Resource | Policy | Held by | Does not lock |
+|------|------|----------|----------|
+| `session_transition` | as declared on the robot | `start`, `enable`, `resume` | Other Commands |
+
+<ApiDetails summary="Common proxy members">
+
+- **Health and lifecycle**: `health()`, `lifecycle()`, `faults()`, `self_check(...)`, `ping(...)`, `status()`
+- **Identity**: `kSkillId` (`fabot_joystick_teleop`), `handle()`, `slot_id()`, `has_adapter()`, `events()`
+- **Config**: `get_config() -> JoystickTeleopConfig`, `set_config(const JoystickTeleopConfig&)`, `edit_config(...)`
+
+</ApiDetails>
+
+## See also
+
+- [Skills Overview](./index.md)
+- [Teleop](../teleop.md)
+- [VR Teleop VrTeleop](./vr_teleop.md)
+- [Python joystick teleop](../../../python/reference/skills/joystick_teleop.md)

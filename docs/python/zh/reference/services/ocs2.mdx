@@ -1,0 +1,167 @@
+---
+title: 运控服务 Ocs2
+status: draft
+description: 运控服务的启停与启动配置。入口 robot.services.ocs2。配置域 launch，下一次启动才生效。
+owner: fabot-core
+updated: 2026-12-16
+---
+
+import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
+
+# 运控服务 Ocs2
+
+<ApiHeader
+  id="fabot_ocs2"
+  slots={['robot.services.ocs2']}
+  domain="—"
+  version="0.1.0"
+  importPath="from fabot.services.ocs2 import Ocs2Config, LaunchConfig"
+  summary="Ocs2ServiceHandle 只做进程启停和 launch 配置读写。没有图查询或运动命令。"
+  traits={[
+    { label: '进程控制', kind: 'command' },
+    { label: '启动配置', kind: 'property' },
+  ]}
+/>
+
+## 核心概念与工作模型
+
+`robot.services.ocs2` 是 `Ocs2ServiceHandle`，服务 id 为 `fabot_ocs2`。句柄上只有启停、`status()` 和配置读写，不继承能力代理，没有 `events`。
+
+配置域只有 `launch`。它描述下一次启动时怎么拉起运控：版本、由谁启动、控制模式、机型、硬件、图形以及末端。`set_config()` 成功只表示配置已保存，要 `restart()` 之后的新进程才按新配置启动。
+
+枚举的当前取值列在下面。增删以 `Ocs2Config.field_options()` 为准，不要把列表写死在业务代码里。
+
+## 快速上手
+
+```python
+from fabot import Robot
+from fabot.services.ocs2 import LaunchHardware
+
+with Robot.connect() as robot:
+    ocs2 = robot.services.ocs2
+    cfg = ocs2.get_config()
+    cfg.launch.hardware = LaunchHardware.Real
+    ocs2.set_config(cfg)
+    ocs2.restart()
+```
+
+## API 速查索引
+
+| 入口 | 类型 | 说明 |
+|------|------|------|
+| [`start`](#start) / [`stop`](#stop) / [`restart`](#restart) | <ApiBadge kind="command" /> | 进程控制 |
+| [`status`](#status) | <ApiBadge kind="command" /> | `ServiceState` |
+| [`is_running`](#is_running) | <ApiBadge kind="command" /> | 是否在运行 |
+| [`get_config`](#get_config) / [`set_config`](#set_config) / [`edit_config`](#edit_config) | <ApiBadge kind="command" /> | `Ocs2Config` |
+
+## 方法
+
+### start
+
+<ApiMetaBar kind="command" />
+
+```python
+start() -> None
+```
+
+`launch.spawn` 为 `managed` 时由本服务拉起运控。为 `external` 时，运控要已经在外部启动并且工作区已经挂上，本进程只保持存活，让适配器经 ROS 连过去；没挂上时启动失败。`stop()` 只停这个进程。
+
+### stop
+
+<ApiMetaBar kind="command" />
+
+```python
+stop() -> None
+```
+
+### restart
+
+<ApiMetaBar kind="command" />
+
+```python
+restart() -> None
+```
+
+### status
+
+<ApiMetaBar kind="command" />
+
+```python
+status() -> ServiceState
+```
+
+字段见 [平台服务概览](./index.md#status--is_running)。
+
+### is_running
+
+<ApiMetaBar kind="command" />
+
+```python
+is_running() -> bool
+```
+
+等于 `status().is_running`。
+
+### get_config
+
+<ApiMetaBar kind="command" />
+
+```python
+get_config() -> Ocs2Config
+```
+
+### set_config
+
+<ApiMetaBar kind="command" />
+
+```python
+set_config(config: Ocs2Config, *, only_domains=None) -> Ocs2Config
+```
+
+域只有 `launch`。冲突抛 `ConfigurationConflict`。
+
+### edit_config
+
+<ApiMetaBar kind="command" />
+
+```python
+edit_config()
+```
+
+```python
+with robot.services.ocs2.edit_config() as cfg:
+    cfg.launch.entry = "full"
+```
+
+## 数据类型与枚举
+
+### Ocs2Config
+
+`SERVICE_ID` 为 `fabot_ocs2`。唯一字段是 `launch`（`LaunchConfig`）。
+
+### LaunchConfig
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `version` | `LaunchVersion` | `latest` | 按哪一代启动参数运行。`latest` 当前是 `v1_6_37`。也可选 `v1_6_37`、`v1_6_26`、`v1_vg`。不认识的值会让启动失败 |
+| `spawn` | `LaunchSpawn` | `managed` | `managed`：本服务执行启动。`external`：只在外部工作区已挂上时生效，本进程不拉起控制器 |
+| `vr_route` | `LaunchVrRoute` | `disabled` | `disabled` 关闭。`remapped` 只用于受管启动且版本为 `v1_6_37` 的分体或整机。改完后重启运控 |
+| `entry` | `LaunchEntry` | `split` | `split` 分体，`dual` 只起双臂，`full` 整机 |
+| `robot` | `LaunchRobot` | `auto` | 机型键。`auto` 按机型和 `entry` 选择描述；`dual` 用裸臂，`split` 与 `full` 用整机。具体键只用于一次性覆盖，写错会落到默认机型参数 |
+| `hardware` | `LaunchHardware` | `mock_components` | `real` 使用真实硬件。`mock_components` 与 `isaac` 用于无硬件联调。末端总线不在这个字段里 |
+| `launch_mode` | `LaunchLaunchMode` | `full` | `full` 不额外限制；`control_only` 只起控制栈；`rviz_only` 只开可视化。没有可用桌面时会降到 `control_only` |
+| `eef_mode` | `LaunchEefMode` | `profile` | `profile`：末端来自机器人本地配置。`override`：用 `eef_left` / `eef_right` |
+| `eef_left` | `LaunchEefLeft` | `none` | 左侧末端。只在 `eef_mode` 为 `override` 时使用。`none` 表示没有夹爪 |
+| `eef_right` | `LaunchEefRight` | `none` | 右侧末端，规则与左侧相同 |
+
+`robot` 的取值：`auto`、`fiveages_w2`、`fiveages_w2r`、`fiveages_s2`、`fiveages_s2r`、`fiveages_wce3`、`m6_ccs`、`m20s_ccs`、`ar5_ccs`。
+
+`eef_left` 与 `eef_right` 的取值：`none`、`rg75`、`epgi180`、`ag2f90_c`、`ag2f90_c_soft`、`ag2f90_d`、`ag2f120s`、`ag2f120s_d`、`erg32`、`linkerhand_o6`、`linkerhand_l6`、`linkerhand_o7`、`freedom_v1`、`freedom_v2`、`inspire_e2`、`inspire_f2`、`xhand1`、`theohand_std16a`、`wuji_hand2`、`dh_3_7`、`ruiyan_h2`。
+
+写入 YAML 时，`none` 要加引号，否则会被读成空值。
+
+## 相关
+
+- [平台服务概览](./index.md)
+- [服务配置](../../usage/configuration/services.md)
+- [C++ 运控服务](../../../cpp/reference/services/ocs2.md)

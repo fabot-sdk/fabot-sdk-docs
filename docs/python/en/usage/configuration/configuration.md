@@ -2,7 +2,7 @@
 title: Configuration
 status: draft
 owner: fabot-core
-updated: 2026-11-19
+updated: 2026-12-24
 ---
 
 # Configuration
@@ -27,7 +27,7 @@ print(cfg.io.adapter_id)            # "fabot_io"
 print(cfg.to_yaml())
 ```
 
-Every slot on `RobotConfig` is a `SlotBinding` attribute (`cfg.io`, `cfg.left_arm`, `cfg.chassis`; the full 24 slots are listed in [Robot Entry](../../reference/robot.md)).
+Every slot on `RobotConfig` is a `SlotBinding` attribute (`cfg.io`, `cfg.left_arm`, `cfg.chassis`; the full 23 slots are listed in [Robot Entry](../../reference/robot.md)).
 
 ### Changing bindings
 

@@ -2,7 +2,7 @@
 title: 机械臂示例
 status: draft
 owner: fabot-core
-updated: 2026-11-19
+updated: 2026-12-24
 ---
 
 # 机械臂示例
@@ -77,6 +77,33 @@ robot.right_arm.set_compliance_mask([0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
 print(robot.right_arm.get_compliance_mask())
 ```
 
+左右臂共享掩码、目标力、行程软限、清零和贴合配置。旧控制器对下面的新接口返回 `NotSupported`。
+
+```python
+from fabot.capabilities.arm import CompliancePathKind
+from fabot.types import Point3d, Pose3d
+
+print(robot.left_arm.get_compliance_status())
+robot.left_arm.set_surface_tracking(enable=False, max_bias_angle=0.0)
+print(robot.left_arm.get_cartesian_impedance())
+
+start = Pose3d(x=0.30, y=0.10, z=0.40, qw=1.0, frame_id="arm_base")
+end = Pose3d(x=0.32, y=0.10, z=0.40, qw=1.0, frame_id="arm_base")
+mid = Point3d(x=0.31, y=0.12, z=0.40)
+op = robot.left_arm.move_compliance_path(
+    [start, end],
+    kinds=[CompliancePathKind.LINE, CompliancePathKind.ARC],
+    via=[mid],
+)
+print(op.wait(timeout=30.0))
+```
+
+位姿伺服可指定受控末端；空串走原请求：
+
+```python
+applied = robot.left_arm.servo_pose(start, end_frame="tool_tip")
+```
+
 ## 设置到位阈值
 
 `set_arrival_thresholds` 整体替换该槽位的到位判定阈值；到位要求连续两次采样都落在阈值内。
@@ -104,6 +131,18 @@ try:
         print(frame.sequence, frame.payload.positions)
 finally:
     ch.close()
+```
+
+## 导纳拖拽
+
+只作用于这一条臂。`DISABLED` 回到位置控制；`LOW` 与 `HIGH` 进入关节阻抗拖拽，当前控制器上读回都是 `HIGH`。
+
+```python
+from fabot.capabilities.arms import ImpedanceMode
+
+print(robot.left_arm.get_impedance())
+robot.left_arm.set_impedance(ImpedanceMode.LOW)
+robot.left_arm.set_impedance(ImpedanceMode.DISABLED)
 ```
 
 ## 相关链接

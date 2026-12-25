@@ -2,7 +2,7 @@
 title: 升降柱示例
 status: draft
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-24
 ---
 
 # 升降柱示例
@@ -23,6 +23,8 @@ fabot::lift::HomeMove home;
 auto op = robot.lift().move_home(home);
 op.get();                                  // 等终态
 ```
+
+升降柱没有独立使能接口。位置命令、`servo_height` 与 `move_home` 会自行完成故障恢复并使能。
 
 ## 绝对与相对运动
 
@@ -53,6 +55,18 @@ auto sub = channel.on_frame([](fabot::lift::HeightChannelEvent event) {
         // frame->payload
     }
 });
+```
+
+## 记住并召回高度点
+
+名字去掉首尾空白，1–64 字节。同名再次保存会覆盖。回零成功或编码器故障会清空已存的点。
+
+```cpp
+auto saved = robot.lift().save_height_point("pick");
+fabot::lift::HeightPointName recall;
+recall.name = "pick";
+auto op = robot.lift().move_height_point(recall);
+robot.lift().delete_height_point("pick");
 ```
 
 ## 相关

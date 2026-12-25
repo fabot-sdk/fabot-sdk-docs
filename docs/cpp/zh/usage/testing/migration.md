@@ -3,7 +3,7 @@ title: 与 Python 的差异
 status: draft
 description: fabot C++ SDK 与 Python SDK 的逐项差异：调用形态、错误与诊断码、坐标系缺口、Mock 通道、命名别名、发布与安装通道，附 Python 写法到 C++ 写法的对照表。
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-24
 ---
 
 # 与 Python 的差异
@@ -134,22 +134,46 @@ const char* mode_name(fabot::client::RobotMode mode);
 | 注入命令返回值 | 给 proxy 挂 handler | `MockRobot` 的 `on_<method>` |
 | 推送通道帧 | 有推送入口 | `MockBackend::set_subscribe_handler` + `push_frame` |
 | 推送事件 | 有推送入口 | `MockBackend::push_event` |
-| 设置版本 | 可设 | `MockBackend::set_version` |
+| 系统版本（`info().system_version`） | `MockBackend.product_version`（默认 `"0.0.0"`） | `MockBackend::set_version` |
 
 C++ 的通道默认不 stub，开通道会失败，这是最容易踩的一处。见 [Mock](./mock.md)。
 
 ## 命名别名
 
-C++ 生成器为几个 Python 风格的名字生成了别名，只在目标方法存在时出现：
+当前公开头不再生成下列旧名字，只保留实际方法：
 
-| 别名 | 实际方法 | 出现位置 |
-|------|----------|----------|
+| 已删除的名字 | 保留的方法 | 出现位置 |
+|--------------|------------|----------|
 | `get_joints` | `get_joint` | arm / arms / body / gripper / hand / head / motion |
 | `get_intrinsics` | `get_calibration` | camera |
 | `get_state` | `get_status` | light / screen / voice |
 | `get_stations` | `get_station` | chassis |
 
-两套写法都能用，文档以「实际方法」为准。
+`get_stations` 已从底盘代理删除。文档只写保留的方法名。
+
+## 从 1.1.0 文档迁到当前开发线
+
+下面这些改名 Python 与 C++ 相同，只是调用写成成员函数。新增的 `info` / `urdf` / `align` / `frame_align` / `host` / `tf` 见 [更新日志](../../changelog.md)。
+
+| 1.1.0 文档 | 当前开发线 |
+|------------|------------|
+| `robot.state()` | `robot.status()`，返回 `RobotStatus`（含原 `mode` / `health`，以及槽位状态袋） |
+| `robot.version()` | 已删除。系统版本用 `robot.info().system_version`；SDK 版本用 `fabot::Robot::sdk_version()` |
+| `robot.estop().state()` | `robot.estop().status()` |
+| `robot.logs().history(...)` | `robot.services().obs_collector().query_logs(...)` |
+| `robot.obs().store()` | `robot.services().obs_collector().get_store()` |
+| 服务句柄 `.state()` | `.status()` |
+| `get_stations()` | 已删除，只用 `get_station()`。站点 id 改为 `std::string` |
+| `get_joints()` | 已删除，只用 `get_joint()` |
+| `voice_aiui.get_state()` | `get_status()` |
+| 面屏 `get_state()` | 已删除，只用 `get_status()` |
+| 升降柱 `get_enable()` / `set_enable()` | 已删除 |
+| `robot.teleop()` | 已删除。改用 [`robot.skills().joystick_teleop()`](../../reference/skills/joystick_teleop.md) / [`robot.skills().vr_teleop()`](../../reference/skills/vr_teleop.md)。说明见 [teleop](../../reference/teleop.md) |
+| `frame_align` 的 `get_views()` | `list_views()` |
+| `frame_align` 的 `capture_aligned()` | `capture()` |
+| `frame_align` 的 `get_snapshot()` | 已删除。预览用 `robot.align().snapshot()` |
+| `robot.align().capture_aligned()` | `robot.align().capture()` |
+| 升降柱 `set_height_zero()` | 已删除 |
 
 ## 技能投影
 

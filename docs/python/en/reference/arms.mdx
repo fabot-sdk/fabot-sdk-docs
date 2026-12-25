@@ -3,7 +3,7 @@ title: Arms
 status: draft
 description: Dual-arm reference. Left and right samples travel in one call. ArmsMode.COUPLED keeps the relative end pose captured when coupling is enabled. ImpedanceMode selects admittance drag. Slot robot.arms. Seven motion Operations share resource arms (queue) and have no manifest deadline.
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-24
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -19,7 +19,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   importPath="from fabot.capabilities.arms import ArmsMode, ImpedanceMode, DualPose, DualJoints, ArrivalThresholds"
   summary="Coupled dual-arm control: left and right joints and end poses are returned together. COUPLED keeps the relative end pose from the moment coupling is enabled. ImpedanceMode switches admittance drag. Seven trajectory Operations share resource arms (queue) and have no default deadline in the manifest."
   traits={[
-    { label: '27 Commands', kind: 'command' },
+    { label: '29 Commands', kind: 'command' },
     { label: '7 Operations', kind: 'operation' },
     { label: '2 Channels', kind: 'channel' },
     { label: '1 Frame Property', kind: 'property' },
@@ -43,7 +43,7 @@ flowchart LR
 - **Coupling and admittance**:
   - `ArmsMode.INDEPENDENT`: each side tracks its own target.
   - `ArmsMode.COUPLED`: keep the left-right relative end pose captured when coupling is enabled.
-  - `ImpedanceMode.DISABLED` returns to stiff position control. `LOW` / `HIGH` are low and high admittance stiffness for drag teaching.
+  - `ImpedanceMode.DISABLED` returns to stiff position control. `LOW` / `HIGH` select joint-impedance drag. On the current controller both read back as `HIGH` and do not change stiffness.
 - **Frames and units**:
   - An empty `frame_id` uses the slot base. `base_frame` defaults to `arm_base`.
   - An empty `end_frame` uses the active tool TCP, or the flange when no tool is mounted.
@@ -85,7 +85,7 @@ with Robot.connect() as robot:
 
 | Entry | Kind | Default timeout | Description |
 |-------|------|-----------------|-------------|
-| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | Read both joint samples (alias `get_joints`) |
+| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | Read both joint samples |
 | [`get_pose`](#get_pose) | <ApiBadge kind="command" /> | `1000 ms` | Read both end poses as `DualPose` |
 | [`get_mode`](#get_mode) / [`set_mode`](#set_mode) | <ApiBadge kind="command" /> | `1000 / 2000 ms` | Read or switch `ArmsMode` |
 | [`get_impedance`](#get_impedance) / [`set_impedance`](#set_impedance) | <ApiBadge kind="command" /> | `2000 / 5000 ms` | Read or switch admittance drag |
@@ -98,6 +98,7 @@ with Robot.connect() as robot:
 | [Velocity and acceleration limits (12 commands)](#motion-limits--default-duration) | <ApiBadge kind="command" /> | `2000 ms` | Joint / linear / angular velocity and acceleration caps |
 | [Jerk and default duration (4 commands)](#motion-limits--default-duration) | <ApiBadge kind="command" /> | `1000 ms` | Joint jerk cap and the `TimingMode.DEFAULT` duration |
 | [`get_arrival_thresholds`](#get_arrival_thresholds) / [`set_arrival_thresholds`](#set_arrival_thresholds) | <ApiBadge kind="command" /> | `1000 ms` | Read or replace arrival tolerances (memory only) |
+| [`get_cartesian_impedance`](#get_cartesian_impedance) / [`set_cartesian_impedance`](#set_cartesian_impedance) | <ApiBadge kind="command" /> | `2000 / 7000 ms` | Read or write six Cartesian stiffness values for both arms |
 
 ### Real-time Servo
 
@@ -135,7 +136,7 @@ with Robot.connect() as robot:
 
 #### get_joint
 
-<ApiMetaBar kind="command" timeout="1000 ms" alias="get_joints" />
+<ApiMetaBar kind="command" timeout="1000 ms" />
 
 Read both joint samples. `left` and `right` share one timestamp.
 
@@ -307,7 +308,7 @@ set_arrival_thresholds(
     *,
     joint_tolerance: float = 0.02,
     pose_position_tolerance: float = 0.02,
-    pose_orientation_tolerance: float = 0.05,
+    pose_orientation_tolerance: float = 0.635,
     wait_timeout: float = 5.0,
     timeout_ms: int = 1000,
 ) -> ArrivalThresholds
@@ -317,11 +318,36 @@ set_arrival_thresholds(
 |-----------|------|--------------------|-------------|
 | `joint_tolerance` | `float` | `0.02` | Joint arrival tolerance (rad); must be a finite positive number |
 | `pose_position_tolerance` | `float` | `0.02` | End position tolerance (m); must be a finite positive number |
-| `pose_orientation_tolerance` | `float` | `0.05` | Orientation tolerance, `1 - \|dot(q, q_target)\|`, not radians |
+| `pose_orientation_tolerance` | `float` | `0.635` | Orientation tolerance, `1 - \|dot(q, q_target)\|`, not radians |
 | `wait_timeout` | `float` | `5.0` | Extra arrival wait after the nominal duration (s) |
 | `timeout_ms` | `int` | `1000` | Call timeout (ms) |
 
 **Returns**: [`ArrivalThresholds`](#arrivalthresholds)
+
+#### get_cartesian_impedance
+
+<ApiMetaBar kind="command" timeout="2000 ms" />
+
+Read the six Cartesian stiffness values shared by both arms. Returns `NotSupported` when the controller does not provide the API.
+
+```python
+get_cartesian_impedance(*, timeout_ms: int = 2000) -> list[float]
+```
+
+#### set_cartesian_impedance
+
+<ApiMetaBar kind="command" timeout="7000 ms" />
+
+Write Cartesian stiffness for both arms and return the applied list. The controller must be in `HOLD`. The first three axes are in `(0, 3000]`; the last three are in `(0, 300]`.
+
+```python
+set_cartesian_impedance(*, stiffness: list[float], timeout_ms: int = 7000) -> list[float]
+```
+
+| Parameter | Type | Required / default | Description |
+|-----------|------|--------------------|-------------|
+| `stiffness` | `list[float]` | <ApiBadge kind="required" /> | Six Cartesian stiffness values |
+| `timeout_ms` | `int` | `7000` | Call timeout (ms) |
 
 ### Real-time Servo
 
@@ -338,13 +364,14 @@ Stop tracking by sending a new target or switching back to a trajectory. Do not 
 `left` and `right` are keyword-only. The return value is the applied pair.
 
 ```python
-servo_pose(*, left: Pose3d, right: Pose3d, timeout_ms: int = 1000) -> DualPose
+servo_pose(*, left: Pose3d, right: Pose3d, end_frame: str = "", timeout_ms: int = 1000) -> DualPose
 ```
 
 | Parameter | Type | Required / default | Description |
 |-----------|------|--------------------|-------------|
 | `left` | [`Pose3d`](./types.md) | <ApiBadge kind="required" /> | Left target pose |
 | `right` | [`Pose3d`](./types.md) | <ApiBadge kind="required" /> | Right target pose |
+| `end_frame` | `str` | `""` | Controlled end shared by both arms; empty sends the original request and defaults to each side's TCP |
 | `timeout_ms` | `int` | `1000` | Call timeout (ms) |
 
 **Returns**: [`DualPose`](#dualpose)
@@ -383,6 +410,8 @@ move_joint(
     velocity: float = 0.0,
     acceleration: float = 0.0,
     jerk: float = 0.0,
+    left_tolerance: float = 0.0,
+    right_tolerance: float = 0.0,
 ) -> MoveJointOperation
 ```
 
@@ -390,6 +419,7 @@ move_joint(
 |--------------------|------|--------------------|-------------|
 | `target` | [`DualJoints`](#dualjoints) | <ApiBadge kind="required" /> | Left and right joint targets (rad) |
 | `tolerance` | `float` | `0.0` | Joint arrival tolerance (rad). `0` uses the slot default |
+| `left_tolerance` / `right_tolerance` | `float` | `0.0` | Per-arm joint L2 (rad). `0` uses `tolerance`. Any side above 0 switches arrival to a per-arm L2 |
 
 **Returns**: `MoveJointOperation`
 
@@ -410,6 +440,8 @@ move_joint_path(
     velocity: float = 0.0,
     acceleration: float = 0.0,
     jerk: float = 0.0,
+    left_tolerance: float = 0.0,
+    right_tolerance: float = 0.0,
 ) -> MoveJointPathOperation
 ```
 
@@ -417,6 +449,7 @@ move_joint_path(
 |--------------------|------|--------------------|-------------|
 | `waypoints` | `list[DualJoints]` | <ApiBadge kind="required" /> | Waypoints, at least 2. Elements are [`DualJoints`](#dualjoints) |
 | `tolerance` | `float` | `0.0` | Final joint tolerance (rad). `0` uses the slot default |
+| `left_tolerance` / `right_tolerance` | `float` | `0.0` | Same as [`move_joint`](#move_joint) |
 
 **Returns**: `MoveJointPathOperation`
 
@@ -439,6 +472,10 @@ move_pose(
     velocity: float = 0.0,
     acceleration: float = 0.0,
     jerk: float = 0.0,
+    left_position_tolerance: float = 0.0,
+    left_orientation_tolerance: float = 0.0,
+    right_position_tolerance: float = 0.0,
+    right_orientation_tolerance: float = 0.0,
 ) -> MovePoseOperation
 ```
 
@@ -448,6 +485,7 @@ move_pose(
 | `end_frame` | `str` | `""` | Controlled end. Empty uses the TCP or the flange |
 | `position_tolerance` | `float` | `0.0` | Position tolerance (m). `0` uses the slot default |
 | `orientation_tolerance` | `float` | `0.0` | Orientation tolerance (`1 - \|dot\|`). `0` uses the slot default |
+| `left_position_tolerance` / `left_orientation_tolerance` / `right_position_tolerance` / `right_orientation_tolerance` | `float` | `0.0` | Per-arm arrival. `0` uses the shared value above. Per-arm orientation is a rotation angle in radians |
 
 **Returns**: `MovePoseOperation`
 
@@ -470,6 +508,10 @@ move_pose_relative(
     velocity: float = 0.0,
     acceleration: float = 0.0,
     jerk: float = 0.0,
+    left_position_tolerance: float = 0.0,
+    left_orientation_tolerance: float = 0.0,
+    right_position_tolerance: float = 0.0,
+    right_orientation_tolerance: float = 0.0,
 ) -> MovePoseRelativeOperation
 ```
 
@@ -494,13 +536,17 @@ move_pose_path(
     velocity: float = 0.0,
     acceleration: float = 0.0,
     jerk: float = 0.0,
+    left_position_tolerance: float = 0.0,
+    left_orientation_tolerance: float = 0.0,
+    right_position_tolerance: float = 0.0,
+    right_orientation_tolerance: float = 0.0,
 ) -> MovePosePathOperation
 ```
 
 | Specific parameter | Type | Required / default | Description |
 |--------------------|------|--------------------|-------------|
 | `waypoints` | `list[DualPose]` | <ApiBadge kind="required" /> | End-pose waypoints, at least 2. Elements are [`DualPose`](#dualpose) |
-| `end_frame` / `position_tolerance` / `orientation_tolerance` | `str` / `float` | `""` / `0.0` / `0.0` | Same as [`move_pose`](#move_pose) |
+| `end_frame` / `position_tolerance` / `orientation_tolerance` | `str` / `float` | `""` / `0.0` / `0.0` | Same as [`move_pose`](#move_pose), including per-side tolerances |
 
 **Returns**: `MovePosePathOperation`
 
@@ -523,13 +569,17 @@ move_pose_arc_by_points(
     velocity: float = 0.0,
     acceleration: float = 0.0,
     jerk: float = 0.0,
+    left_position_tolerance: float = 0.0,
+    left_orientation_tolerance: float = 0.0,
+    right_position_tolerance: float = 0.0,
+    right_orientation_tolerance: float = 0.0,
 ) -> MovePoseArcByPointsOperation
 ```
 
 | Specific parameter | Type | Required / default | Description |
 |--------------------|------|--------------------|-------------|
 | `target` | [`DualPoseArcByPoints`](#dualposearcbypoints) | <ApiBadge kind="required" /> | Left and right arcs (`via` + `end`) |
-| `end_frame` / `position_tolerance` / `orientation_tolerance` | `str` / `float` | `""` / `0.0` / `0.0` | Same as [`move_pose`](#move_pose) |
+| `end_frame` / `position_tolerance` / `orientation_tolerance` | `str` / `float` | `""` / `0.0` / `0.0` | Same as [`move_pose`](#move_pose), including per-side tolerances |
 
 **Returns**: `MovePoseArcByPointsOperation`
 
@@ -552,13 +602,17 @@ move_pose_arc_by_center(
     velocity: float = 0.0,
     acceleration: float = 0.0,
     jerk: float = 0.0,
+    left_position_tolerance: float = 0.0,
+    left_orientation_tolerance: float = 0.0,
+    right_position_tolerance: float = 0.0,
+    right_orientation_tolerance: float = 0.0,
 ) -> MovePoseArcByCenterOperation
 ```
 
 | Specific parameter | Type | Required / default | Description |
 |--------------------|------|--------------------|-------------|
 | `target` | [`DualPoseArcByCenter`](#dualposearcbycenter) | <ApiBadge kind="required" /> | Left and right center arcs |
-| `end_frame` / `position_tolerance` / `orientation_tolerance` | `str` / `float` | `""` / `0.0` / `0.0` | Same as [`move_pose`](#move_pose) |
+| `end_frame` / `position_tolerance` / `orientation_tolerance` | `str` / `float` | `""` / `0.0` / `0.0` | Same as [`move_pose`](#move_pose), including per-side tolerances |
 
 **Returns**: `MovePoseArcByCenterOperation`
 
@@ -623,10 +677,16 @@ The request wrapper `Mode` has a single field `mode` (default `INDEPENDENT`). `g
 | Value | Number | Description |
 |-------|--------|-------------|
 | `DISABLED` | `0` | Admittance off; stiff position control |
-| `LOW` | `1` | Low-stiffness admittance for lighter dragging |
-| `HIGH` | `2` | High-stiffness admittance |
+| `LOW` | `1` | Joint-impedance drag |
+| `HIGH` | `2` | Joint-impedance drag. On the current controller this and `LOW` both read back as `HIGH` and do not change stiffness |
 
-The request wrapper `Impedance` has a single field `mode` (default `DISABLED`). The read and write methods return `ImpedanceMode`.
+The request wrapper `Impedance` has a single field `mode` (default `DISABLED`). The read and write methods return `ImpedanceMode`. A single-arm call checks that arm only; the dual-arm call requires matching feedback from both sides.
+
+### CartesianImpedance
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `stiffness` | `list[float]` | `[]` | Six Cartesian stiffness values |
 
 ### DualPose
 
@@ -661,7 +721,7 @@ Paired center arcs. `left` / `right` are each a [`PoseArcByCenter`](./types.md) 
 |-------|------|---------|-------------|
 | `joint_tolerance` | `float` | `0.02` | Joint arrival tolerance (rad); finite and positive |
 | `pose_position_tolerance` | `float` | `0.02` | End position tolerance (m); finite and positive |
-| `pose_orientation_tolerance` | `float` | `0.05` | Orientation tolerance, `1 - \|dot(q, q_target)\|`, not radians |
+| `pose_orientation_tolerance` | `float` | `0.635` | Orientation tolerance, `1 - \|dot(q, q_target)\|`, not radians |
 | `wait_timeout` | `float` | `5.0` | Extra arrival wait after the motion duration (s) |
 
 `set_arrival_thresholds()` returns this struct. There is no separate Applied wrapper.

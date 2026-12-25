@@ -1,0 +1,361 @@
+---
+title: Dataset Record DatasetRecord
+status: draft
+description: "C++ dataset record skill reference: robot.skills().dataset_record(). Reads sensors and align views only, and sends no motion commands. Every entry is a Command, plus three channels."
+owner: fabot-core
+updated: 2026-12-24
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# Dataset Record DatasetRecord
+
+<ApiHeader
+  id="fabot_dataset_record"
+  slots={['robot.skills().dataset_record()']}
+  domain="perception"
+  version="1.2.0"
+  importPath="#include <fabot/skills.hpp>"
+  summary="fabot::skills_impl::DatasetRecord derives from FabotDatasetRecordProxy. It records from frame-align views, reads sensors only, and sends no motion commands. Every Command has two overloads."
+  traits={[
+    { label: '19 Commands · 2 overloads', kind: 'command' },
+    { label: 'No Operation', kind: 'neutral' },
+    { label: '3 Channels', kind: 'channel' },
+    { label: 'status()', kind: 'property' },
+  ]}
+/>
+
+## Concepts
+
+Recording depends on [frame alignment](./frame_align.md) views. The default profile `bimanual_720p_h264` uses view `vla_bimanual`. The recorder reads sensors and aligned results. It sends no motion commands.
+
+```mermaid
+flowchart LR
+    Align["frame_align views"] --> Session["open_session"]
+    Session --> Episode["start_episode"]
+    Episode --> Stop["stop_episode"]
+    Stop --> Query["list_episodes"]
+    Session --> Close["close_session"]
+```
+
+- **There is no Operation and no resource lock.**
+- **Only one session can be open.**
+- **A stop return means the request was accepted.** Final results show up on `progress`, `episode_committed`, `episode_rejected`, or `get_diagnostics()`.
+- **`capture_mode`** commonly takes `manual_episode`, `continuous_segmented`, or `ring_trigger`.
+
+## Quick start
+
+```cpp
+auto& rec = robot.skills().dataset_record();
+rec.open_session("cups", "", "", "Place the cup on the tray");
+rec.start_episode();
+rec.stop_episode("success");
+const auto report = rec.close_session();
+std::cout << report.committed << ' ' << report.last_error << '\n';
+const auto listed = rec.list_episodes("cups", 0, 20, "", "COMMITTED");
+std::cout << listed.json << '\n';
+```
+
+## API index
+
+| Entry | Kind | Default timeout | Description |
+|------|------|----------|------|
+| [`open_session`](#open_session) | <ApiBadge kind="command" /> | `5000 ms` | Open a recording session |
+| [`close_session`](#close_session) | <ApiBadge kind="command" /> | `30000 ms` | Close the session |
+| [`start_episode`](#start_episode) | <ApiBadge kind="command" /> | `5000 ms` | Start an episode |
+| [`stop_episode`](#stop_episode) | <ApiBadge kind="command" /> | `5000 ms` | Stop the episode |
+| [`split_episode`](#split_episode) | <ApiBadge kind="command" /> | `5000 ms` | Split the episode |
+| [`discard_episode`](#discard_episode) | <ApiBadge kind="command" /> | `5000 ms` | Discard the episode |
+| [`delete_last_episode`](#delete_last_episode) | <ApiBadge kind="command" /> | `5000 ms` | Soft-delete the latest valid episode |
+| [`mark_segment`](#mark_segment) | <ApiBadge kind="command" /> | `5000 ms` | Mark an interval |
+| [`get_diagnostics`](#get_diagnostics) | <ApiBadge kind="command" /> | `5000 ms` | Recording progress |
+| [`get_storage_summary`](#get_storage_summary) | <ApiBadge kind="command" /> | `5000 ms` | Storage summary |
+| [`list_datasets`](#list_datasets) | <ApiBadge kind="command" /> | `5000 ms` | List datasets |
+| [`get_dataset`](#get_dataset) | <ApiBadge kind="command" /> | `5000 ms` | Read a dataset |
+| [`list_episodes`](#list_episodes) | <ApiBadge kind="command" /> | `5000 ms` | List episodes |
+| [`get_episode`](#get_episode) | <ApiBadge kind="command" /> | `5000 ms` | Read an episode |
+| [`create_dataset`](#create_dataset) | <ApiBadge kind="command" /> | `5000 ms` | Create a dataset |
+| [`annotate_episode`](#annotate_episode) | <ApiBadge kind="command" /> | `5000 ms` | Annotate |
+| [`delete_episode`](#delete_episode) | <ApiBadge kind="command" /> | `5000 ms` | Soft-delete |
+| [`restore_episode`](#restore_episode) | <ApiBadge kind="command" /> | `5000 ms` | Restore |
+| [`purge_quarantine`](#purge_quarantine) | <ApiBadge kind="command" /> | `5000 ms` | Purge quarantined files |
+| [`progress`](#progress) | <ApiBadge kind="channel" /> | — | Progress |
+| [`episode_committed`](#episode_committed) | <ApiBadge kind="channel" /> | — | Committed |
+| [`episode_rejected`](#episode_rejected) | <ApiBadge kind="channel" /> | — | Rejected |
+
+## Methods
+
+Types live in `fabot::dataset_record`. Every Command has a convenience overload and a request overload. Convenience overloads are listed below.
+
+### open_session
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="2 overloads" />
+
+```cpp
+[[nodiscard]] ::fabot::dataset_record::Progress open_session(
+    const std::string& dataset_id, const std::string& profile_id = "",
+    const std::string& capture_mode = "", const std::string& task = "",
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+The request overload takes `const SessionOptions&`. **Returns** [`Progress`](#progress-1)
+
+### close_session
+
+<ApiMetaBar kind="command" timeout="30000 ms" overloads="2 overloads" />
+
+```cpp
+[[nodiscard]] ::fabot::dataset_record::Progress close_session(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{30000}) const;
+```
+
+### start_episode
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="2 overloads" />
+
+```cpp
+[[nodiscard]] ::fabot::dataset_record::Progress start_episode(
+    const std::string& task = "", const std::string& tags_json = "",
+    const std::string& metadata_json = "", const std::string& expected_session_id = "",
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+### stop_episode
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="2 overloads" />
+
+```cpp
+[[nodiscard]] ::fabot::dataset_record::Progress stop_episode(
+    const std::string& outcome = "", const std::string& stop_source = "",
+    const std::string& expected_session_id = "", const std::string& expected_episode_id = "",
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+### split_episode
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="2 overloads" />
+
+```cpp
+[[nodiscard]] ::fabot::dataset_record::Progress split_episode(
+    const std::string& task = "", const std::string& tags_json = "",
+    const std::string& metadata_json = "", const std::string& expected_session_id = "",
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+### discard_episode
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="2 overloads" />
+
+```cpp
+[[nodiscard]] ::fabot::dataset_record::Progress discard_episode(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+### delete_last_episode
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="2 overloads" />
+
+```cpp
+[[nodiscard]] ::fabot::dataset_record::Metadata delete_last_episode(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+### mark_segment
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="2 overloads" />
+
+```cpp
+[[nodiscard]] ::fabot::dataset_record::Progress mark_segment(
+    const std::string& kind, const std::string& label = "", bool finish = false,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+### get_diagnostics
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="2 overloads" />
+
+```cpp
+[[nodiscard]] ::fabot::dataset_record::Progress get_diagnostics(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+### get_storage_summary
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="2 overloads" />
+
+```cpp
+[[nodiscard]] ::fabot::dataset_record::Metadata get_storage_summary(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+### list_datasets
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="2 overloads" />
+
+```cpp
+[[nodiscard]] ::fabot::dataset_record::Metadata list_datasets(
+    std::uint32_t offset = 0, std::uint32_t limit = 20,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+### get_dataset
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="2 overloads" />
+
+```cpp
+[[nodiscard]] ::fabot::dataset_record::Metadata get_dataset(
+    const std::string& dataset_id,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+### list_episodes
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="2 overloads" />
+
+```cpp
+[[nodiscard]] ::fabot::dataset_record::Metadata list_episodes(
+    const std::string& dataset_id, std::uint32_t offset = 0, std::uint32_t limit = 20,
+    const std::string& session_id = "", const std::string& status = "",
+    const std::string& quality = "", const std::string& outcome = "",
+    const std::string& task = "",
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+### get_episode
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="2 overloads" />
+
+```cpp
+[[nodiscard]] ::fabot::dataset_record::Metadata get_episode(
+    const std::string& dataset_id, const std::string& episode_id,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+### create_dataset
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="2 overloads" />
+
+```cpp
+[[nodiscard]] ::fabot::dataset_record::Metadata create_dataset(
+    const std::string& dataset_id, const std::string& task = "",
+    const std::string& tags_json = "",
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+### annotate_episode
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="2 overloads" />
+
+```cpp
+[[nodiscard]] ::fabot::dataset_record::Metadata annotate_episode(
+    const std::string& dataset_id, const std::string& episode_id,
+    const std::string& patch_json, std::uint64_t expected_revision = 0,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+### delete_episode
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="2 overloads" />
+
+```cpp
+[[nodiscard]] ::fabot::dataset_record::Metadata delete_episode(
+    const std::string& dataset_id, const std::string& episode_id,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+### restore_episode
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="2 overloads" />
+
+```cpp
+[[nodiscard]] ::fabot::dataset_record::Metadata restore_episode(
+    const std::string& dataset_id, const std::string& episode_id,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+### purge_quarantine
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="2 overloads" />
+
+```cpp
+[[nodiscard]] ::fabot::dataset_record::Metadata purge_quarantine(
+    const std::string& dataset_id,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+## Channels
+
+`qos` defaults to `fabot::client::QosProfile::Latest`. `next()` waits 5 seconds by default.
+
+### progress
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] ProgressChannel progress(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+### episode_committed
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] EpisodeCommittedChannel episode_committed(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+### episode_rejected
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] EpisodeRejectedChannel episode_rejected(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+## Events
+
+This skill publishes no business events of its own. Platform events are available on the skill.
+
+## Types and enums
+
+### Progress {#progress-1}
+
+`dataset_id`, `session_id`, `episode_id`, `frames`, `queue_depth`, `pending`, `committed`, `rejected`, `free_bytes`, `quality`, `warning`, `last_error`, `last_episode_id`, `fps`, `encode_ms`.
+
+### Metadata
+
+`json`, `total`.
+
+### EpisodeResult
+
+`dataset_id`, `session_id`, `episode_id`, `frames`, `reason`, `index` (default `-1`).
+
+### Status
+
+`recording` defaults to `false`, `frames` / `queue_depth` to `0`, `last_error` to an empty string.
+
+## Config DatasetRecordConfig
+
+Config domains are `profiles`, `quality`, and `storage`. Default profile `bimanual_720p_h264`, align view `vla_bimanual`, `30` fps, `1280×720`, encoder `libopenh264`.
+
+## Status, faults, and resources
+
+| Resource | Policy | Held by | Does not lock |
+|------|------|----------|----------|
+| — | — | none | Every command on this page and the three channels |
+
+<ApiDetails summary="Common proxy members">
+
+- **Health and lifecycle**: `health()`, `lifecycle()`, `faults()`, `self_check(...)`, `ping(...)`, `status()`
+- **Identity**: `kSkillId` (`fabot_dataset_record`), `handle()`, `slot_id()`, `has_adapter()`, `events()`
+- **Config**: `get_config() -> DatasetRecordConfig`, `set_config(const DatasetRecordConfig&)`, `edit_config(...)`
+
+</ApiDetails>
+
+## See also
+
+- [Skills Overview](./index.md)
+- [Frame Alignment FrameAlign](./frame_align.md)
+- [Python dataset record](../../../python/reference/skills/dataset_record.md)

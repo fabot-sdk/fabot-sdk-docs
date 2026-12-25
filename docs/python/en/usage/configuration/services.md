@@ -2,40 +2,52 @@
 title: Platform Services
 status: draft
 owner: fabot-core
-updated: 2026-11-17
+updated: 2026-12-24
 ---
 
 # Platform Services
 
-Platform services expose only a **small set of platform operations** to the SDK: start / stop / restart, state queries and config access. Business APIs are not open to clients. Only services declared client-visible show up in `robot.services`.
+Platform services are reached through `robot.services`. `host`, `ros2`, `obs_collector`, `ocs2`, and `xrt` can be started, stopped, and configured. `tf` and `urdf` are robot-side services without process control. The standalone Orbbec camera service handle is no longer on the SDK.
 
 ## Entries and services
 
-`robot.services` exposes a handle per client-visible service, by short name:
+`robot.services` is an attribute. Process handles expose `SERVICE_ID` and `CONFIG`.
 
 | Property | service id | Handle | Config type |
 |----------|-----------|--------|-------------|
+| `robot.services.host` | `fabot_hostd` | `HostdServiceHandle` | `HostdConfig` |
 | `robot.services.ros2` | `fabot_ros2` | `Ros2ServiceHandle` | `Ros2Config` |
 | `robot.services.obs_collector` | `fabot_obs_collector` | `ObsCollectorServiceHandle` | `ObsCollectorConfig` |
+| `robot.services.ocs2` | `fabot_ocs2` | `Ocs2ServiceHandle` | `Ocs2Config` |
+| `robot.services.xrt` | `fabot_xrt` | `XrtServiceHandle` | `XrtConfig` |
+| `robot.services.host.orbbec_launch_files` | — | Host service method | `list[HostOrbbecLaunchFile]` |
+| `robot.services.tf` | — | `TfServiceHandle` | — |
+| `robot.services.urdf` | — | `UrdfServiceHandle` | — |
 
-The `SERVICE_ID` / `CONFIG` class attributes on each handle give the service id and config type.
+- `host` is the robot-host entry for diagnostics and staged motion settings. See "Host service" below.
+- `ros2` queries and calls nodes, topics, services, actions, and parameters. See "ROS 2 graph access" below.
+- `obs_collector` persists logs, metrics, events, and freeze snapshots. See "Observability collector" below.
+- `ocs2` launches motion from `launch` on the next start. The default `hardware` is `mock_components`. Fields are in [ocs2](../../reference/services/ocs2.md).
+- `xrt` is the on-demand headset receiver used for onboard capture by the VR skill. See "Headset receiver" below.
+- Camera launch files come from `robot.services.host.orbbec_launch_files()`. See [Orbbec Camera Launch Files](../../reference/services/orbbec_sdk_ros2.md).
+- `tf` is the robot-side frame service. See "Frames" below. The client tree is `robot.frames`.
+- `urdf` reads the model manifest and resource ranges. See "Model resources" below. The whole model is `robot.urdf.load()`.
 
-- `ros2` is the ROS 2 graph-access service: alongside the usual lifecycle and config operations it exposes node / topic / service / action / parameter queries and calls, see "ROS 2 graph access" below.
-- `obs_collector` is the observability collector that persists logs / metrics / events and owns the flight recorder, see "Observability collector" below.
+`start` / `stop` / `status` and config read/write belong to `host`, `ros2`, `obs_collector`, `ocs2`, and `xrt`. `tf` and `urdf` do not have those methods.
 
 ## Platform operations
 
 | Operation | Description |
 |-----------|-------------|
 | `start()` / `stop()` / `restart()` | Lifecycle control |
-| `state()` | `ServiceState` snapshot |
-| `is_running()` | Running check (same as `state().is_running`) |
+| `status()` | `ServiceState` snapshot |
+| `is_running()` | Running check (same as `status().is_running`) |
 | `get_config()` / `set_config(cfg)` | Read / CAS-update the service config (raises `ConfigurationConflict`) |
 
 ```python
 svc = robot.services.ros2                # Ros2ServiceHandle
 svc.start()
-print(svc.state(), svc.is_running())
+print(svc.status(), svc.is_running())
 
 cfg = svc.get_config()                  # typed config dataclass
 svc.set_config(cfg)                     # CAS; raises ConfigurationConflict
@@ -43,7 +55,7 @@ svc.set_config(cfg)                     # CAS; raises ConfigurationConflict
 
 ## Lifecycle control
 
-`start()` / `stop()` / `restart()` are synchronous: they submit the desired state and raise `FabotError` when the request fails (see [Error Handling](../diagnostics/errors.md)). Process transitions are asynchronous, so confirm with `state()` / `is_running()` after the call, or subscribe to `service_state_changed`.
+`start()` / `stop()` / `restart()` are synchronous: they submit the desired state and raise `FabotError` when the request fails (see [Error Handling](../diagnostics/errors.md)). Process transitions are asynchronous, so confirm with `status()` / `is_running()` after the call, or subscribe to `service_state_changed`.
 
 :::warning
 `stop()` / `restart()` affect everything that depends on the service. While `ros2` restarts, all ROS 2 graph and action access through it is unavailable; while `obs_collector` restarts, observability data stops being persisted.
@@ -51,7 +63,7 @@ svc.set_config(cfg)                     # CAS; raises ConfigurationConflict
 
 ## State query
 
-`state()` returns `ServiceState`:
+`status()` returns `ServiceState`:
 
 | Field | Type | Description |
 |-------|------|-------------|
@@ -123,7 +135,7 @@ Short Commands default to 3000 ms; `call_service` / `publish` / `send_goal` requ
 svc = robot.services.obs_collector
 cfg = svc.get_config()
 print(cfg.obs.quota_percent, cfg.obs.retention_days.log)
-print(svc.state())
+print(svc.status())
 ```
 
 Main fields of `ObsCollectorConfig.obs`:
@@ -138,7 +150,37 @@ Main fields of `ObsCollectorConfig.obs`:
 | `queue_capacity` | Write-queue length |
 | `flight_recorder_mb` / `max_frame_kb` | Flight-recorder memory budget and per-frame cap |
 
-To inspect current disk usage and existing freeze files, use `robot.obs.store()`, see [Logs, Metrics & Observability](../diagnostics/observability.md).
+Read disk usage and the freeze list with `get_store()`. Read log history with `query_logs()`. Read metric history with `query_metrics()` or `query_metrics_page()`. Attributes on the return objects are camelCase. Fields are in [ObsCollector](../../reference/services/obs_collector.md).
+
+```python
+store = svc.get_store()
+logs = svc.query_logs(min_level="WARN", limit=50)
+metrics = svc.query_metrics(limit=50)
+page = svc.query_metrics_page(limit=100)
+```
+
+## Host service
+
+`robot.services.host` is the robot-host entry: diagnostics, a camera shared-memory probe, and staged motion settings. Process methods are `start` / `stop` / `restart` / `status` / `is_running`. Config uses `get_config` / `set_config` / `edit_config`. Business methods are in [host](../../reference/services/host.md).
+
+## Headset receiver
+
+`robot.services.xrt` starts and stops the headset receiver on demand for onboard capture used by the VR skill. The handle only offers process control, status, and the `capture` config. It has no business commands. Capture overview and diagnostics are queried on the VR skill: `get_capture_status()` and `get_capture_diagnostics()`. See [xrt](../../reference/services/xrt.md) and [VR teleop](../../reference/skills/vr_teleop.md).
+
+```python
+xrt = robot.services.xrt
+if not xrt.is_running():
+    xrt.start()
+print(xrt.status(), xrt.get_config().capture.stop_timeout_ms)
+```
+
+## Frames
+
+`robot.services.tf` reads and writes robot-side frames: `get_tree`, `lookup_transform`, `set_frame`, `remove_frame`, `set_tool`, `apply_calibration`, and `dynamic_stream`. It has no process control. The client entry `robot.frames` is separate. See [Frames](../../reference/frames.md) and [tf](../../reference/services/tf.md).
+
+## Model resources
+
+`robot.services.urdf` uses `get_manifest()` for the manifest and `read_resource()` for a byte range. The whole model is the client call `robot.urdf.load()`. See [urdf](../../reference/services/urdf.md).
 
 ## Runtime environment configuration
 
@@ -175,6 +217,6 @@ Callbacks run on the SDK I/O thread: keep them short and never call blocking API
 
 ## Related
 
-- Service API reference (signatures, `ros2` graph and action APIs, config fields): [Platform Services Overview](../../index.md)
+- Service API reference: [Platform Services Overview](../../reference/services/index.md)
 - Config-domain access and conflict retries: [Configuration](./configuration.md)
 - Service state events and subscription conventions: [Events & Data Channels](../data/events-channels.md)

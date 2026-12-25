@@ -2,7 +2,7 @@
 title: Mock 示例
 status: draft
 owner: fabot-core
-updated: 2026-11-16
+updated: 2026-12-17
 ---
 
 # Mock 示例
@@ -19,9 +19,22 @@ from fabot import Robot
 robot = Robot.mock()
 
 print(robot.connection.is_connected())      # True
-print(robot.state())                        # 空快照
+print(robot.status())                       # 空快照
 print(robot.chassis.get_pose())             # 默认 Pose2d(0, 0, 0)
 ```
+
+## 按槽位混用
+
+连上真机，只把列出的槽位换成本地钩子。省略 `mock_slots` 时仍是普通 `Robot`。
+
+```python
+with Robot.connect("127.0.0.1", mock_slots=["right_gripper"]) as robot:
+    robot.right_gripper.on_get_opening = lambda: 0.25
+    print(robot.right_gripper.get_opening())    # 0.25
+    print(robot.left_gripper.get_opening())     # 真机
+```
+
+未列出的槽位不能注册钩子。列出的槽位在注册之前调用会以 `NotFound` 失败。语义见 [Mock 测试](../usage/testing/mock.md)。
 
 ## 注入命令响应
 

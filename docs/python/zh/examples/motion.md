@@ -2,7 +2,7 @@
 title: 运动示例
 status: draft
 owner: fabot-core
-updated: 2026-11-19
+updated: 2026-12-24
 ---
 
 # 运动示例
@@ -11,7 +11,7 @@ updated: 2026-11-19
 
 ## 查询与切换运动体制
 
-`get_mode` / `set_mode` 均为 Command。`MotionMode` 枚举为 `HOLD` / `OCS2` / `MOVEJ` / `COMPLIANCE`；`COMPLIANCE` 在当前控制栈上没有可进入的顺应状态，`set_mode` 会被拒绝。
+`get_mode` / `set_mode` 均为 Command。`MotionMode` 枚举为 `HOLD` / `OCS2` / `MOVEJ` / `COMPLIANCE`。`set_mode` 接受这四个取值，返回实际生效体制。
 
 ```python
 from fabot import Robot
@@ -41,9 +41,19 @@ with Robot.connect("127.0.0.1", 7557) as robot:
 wbc = robot.motion.get_wbc_state()
 print(wbc.body_mode, wbc.head_mode, wbc.arms_mode)
 print(wbc.left_arm_enabled, wbc.right_arm_enabled, wbc.chassis_locked)
+print(wbc.home_joint_reference_enabled, wbc.head_midpoint_gaze_active)
 
 com = robot.motion.get_center_of_mass()
 print(com.position, com.status, com.min_safe_margin)   # status 为 SupportStatus
+```
+
+控制权、运动栈与全身能力快照用下面三个查询；Home 关节参考用 `set_home_joint_reference` 开关：
+
+```python
+print(robot.motion.get_control_owner())
+print(robot.motion.get_active_stack())
+print(robot.motion.get_wbc_capabilities())
+robot.motion.set_home_joint_reference(True)
 ```
 
 ## 回零
@@ -76,8 +86,8 @@ target = WholeBodyJointTarget(
 )
 robot.motion.move_joint(target, mode=TimingMode.DURATION, duration=3.0).wait(timeout=60.0)
 
-# 全身位姿伺服（短周期）
-# robot.motion.servo_pose(left_arm=left_pose, right_arm=right_pose, body=body_pose)
+# 全身位姿伺服（短周期）；空串 end_frame 走原请求
+# robot.motion.servo_pose(left_arm=left_pose, right_arm=right_pose, body=body_pose, end_frame="tool_tip")
 ```
 
 ## 读取一次全身关节并订阅流

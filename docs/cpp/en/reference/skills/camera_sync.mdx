@@ -3,7 +3,7 @@ title: CameraSync
 status: draft
 description: "C++ CameraSync reference: command overloads, SyncedFrameSetWire results, two channels, the status bag, and the absence of a resource lock."
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-16
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -42,7 +42,7 @@ flowchart LR
 - **No Operation and no resource lock.**
 - **Wire result.** [`capture_synced`](#capture_synced) and [`synced_frames`](#synced_frames) carry [`SyncedFrameSetWire`](#syncedframesetwire). Members hold a `carrier` and there is no expanded `frames` list. The Python client expands the same result into a `SyncedFrameSet` of image frames.
 - **Transport.** The convenience overload calls `prepare_frame_transport`: an empty `client_boot_id` is filled with the local boot id, and `AUTO` becomes `INLINE_REQUIRED` when this host should not use shared memory. That overload does not retry after a failure.
-- **Two timeouts.** Request field `timeout_ms` defaults to `5000` and is how long to wait for the set. Command timeout `timeout` defaults to `10000 ms` and bounds the RPC.
+- **Two timeouts.** Request field `timeout_ms` defaults to `5000` and is how long to wait for the set. When `rpc_timeout` is omitted, that same value bounds the RPC.
 - **Pointers.** `groups`, `members`, `frame`, and `carrier` are `std::unique_ptr`. Test them before use.
 
 ## Quick Start
@@ -72,7 +72,7 @@ int main() {
 | Entry | Kind | Default timeout | Resource | Description |
 |------|------|----------|--------|------|
 | [`get_sync_groups`](#get_sync_groups) | <ApiBadge kind="command" /> | `1000 ms` | — | Read a `SyncGroupList` |
-| [`capture_synced`](#capture_synced) | <ApiBadge kind="command" /> | command `10000 ms` | — | Capture a `SyncedFrameSetWire`; in-request wait defaults to `5000 ms` |
+| [`capture_synced`](#capture_synced) | <ApiBadge kind="command" /> | command `5000 ms` | — | Capture a `SyncedFrameSetWire`; an omitted `rpc_timeout` uses the in-request `timeout_ms` |
 | [`sync_groups`](#sync_groups) | <ApiBadge kind="channel" /> | — | — | Group list; `info()` only |
 | [`synced_frames`](#synced_frames) | <ApiBadge kind="channel" /> | — | — | Frame stream of `SyncedFrameSetWire` |
 | [`fault_changed`](#events) | <ApiBadge kind="event" /> | — | — | Fault set changed |
@@ -103,9 +103,9 @@ Reads the sync-group list.
 
 ### capture_synced
 
-<ApiMetaBar kind="command" timeout="10000 ms" overloads="2" />
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="2" />
 
-Captures one synced set. The first five convenience arguments fill [`SyncedCaptureOptions`](#syncedcaptureoptions); the last argument is the command timeout.
+Captures one synced set. The convenience overload stores `timeout_ms` on [`SyncedCaptureOptions`](#syncedcaptureoptions). When `rpc_timeout` is omitted, the call timeout is that `timeout_ms`.
 
 ```cpp
 [[nodiscard]] ::fabot::camera_sync::SyncedFrameSetWire capture_synced(
@@ -114,11 +114,11 @@ Captures one synced set. The first five convenience arguments fill [`SyncedCaptu
     std::uint32_t timeout_ms = 5000,
     ::fabot::camera::FrameTransportHint transport_hint = ::fabot::camera::FrameTransportHint::AUTO,
     const std::string& client_boot_id = "",
-    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
+    std::optional<std::chrono::milliseconds> rpc_timeout = std::nullopt) const;
 
 [[nodiscard]] ::fabot::camera_sync::SyncedFrameSetWire capture_synced(
     const ::fabot::camera_sync::SyncedCaptureOptions& request,
-    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
+    std::optional<std::chrono::milliseconds> rpc_timeout = std::nullopt) const;
 ```
 
 **Parameters**
@@ -131,7 +131,7 @@ Captures one synced set. The first five convenience arguments fill [`SyncedCaptu
 | `transport_hint` | `FrameTransportHint` | `AUTO` | See [`FrameTransportHint`](#frametransporthint) |
 | `client_boot_id` | `const std::string&` | `""` | Filled with the local boot id when empty on the convenience overload |
 | `request` | `const SyncedCaptureOptions&` | <ApiBadge kind="required" /> | Request-struct overload |
-| `timeout` | `std::chrono::milliseconds` | `10000 ms` | Command timeout |
+| `rpc_timeout` | `std::optional<std::chrono::milliseconds>` | `nullopt` | Call timeout. Omitted means the request's `timeout_ms` |
 
 **Returns** [`SyncedFrameSetWire`](#syncedframesetwire)
 

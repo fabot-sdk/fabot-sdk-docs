@@ -2,7 +2,7 @@
 title: 急停与故障事件示例
 status: draft
 owner: fabot-core
-updated: 2026-11-17
+updated: 2026-12-16
 ---
 
 # 急停与故障事件示例
@@ -45,13 +45,13 @@ token = robot.events.subscribe(on_event, name="fabot.estop.changed")
 
 ## 触发与解除急停
 
-`robot.estop.engage()` 触发整机急停闩锁，`robot.state().mode` 进入 `RobotMode.Estopped`；`release()` 解除。两个方法都返回最新的 `EstopState`。
+`robot.estop.engage()` 触发整机急停闩锁，`robot.status().mode` 进入 `RobotMode.Estopped`；`release()` 解除。两个方法都返回最新的 `EstopState`。
 
 ```python
 state = robot.estop.engage(reason="manual test", source="app")
 print(state.asserted, state.reason)
 
-print(robot.state().mode, robot.state().is_estopped)
+print(robot.status().mode, robot.status().is_estopped)
 
 state = robot.estop.release(reason="test done", source="app")
 print(state.asserted)
@@ -67,7 +67,7 @@ import time
 robot.estop.release(reason="site check done")
 
 for _ in range(50):
-    st = robot.state()
+    st = robot.status()
     if not st.is_estopped:
         break
     time.sleep(0.1)

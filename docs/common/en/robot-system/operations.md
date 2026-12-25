@@ -2,7 +2,7 @@
 title: Robot System Operations & Local Console
 status: draft
 owner: fabot-core
-updated: 2026-11-20
+updated: 2026-12-24
 ---
 
 # Robot System Operations & Local Console
@@ -27,7 +27,7 @@ The robot system usually arrives with the robot: installed at the factory or dur
 
 - You generally **do not install** the robot system yourself — connect to the robot as delivered.
 - To reinstall, upgrade or replace a machine, follow [Installing & Upgrading the Robot System](../python/getting-started/install.md); configure parameters after a fresh install or swap with [Configuring the Robot System](./config.md).
-- It is managed by the systemd unit `fabot.service`. The installer alone does not enable boot-time start; whether it is enabled at delivery depends on the deployment, and `fabot status` shows the current enabled state.
+- It is managed by the systemd unit `fabot.service`. A new installation enables that service with workloads idle. Whether workloads are already running at delivery depends on the deployment; `fabot status` shows the Manager service and the workload phase.
 
 ## The `fabot` command
 
@@ -35,21 +35,24 @@ An installed robot provides one entry point, `fabot`, run on the robot host. It 
 
 | Command | Purpose |
 |---------|---------|
-| `fabot start` / `stop` / `restart` | Start / stop / restart the robot system (`fabot.service`, i.e. the whole active slot). `stop` ends the whole process group, so SDK connections drop with it |
-| `fabot status` | One summary: version, active slot, `fabot.service` active / enabled, whether config overlays are in place, and whether each port is listening. Read-only; exits 0 even when things are down |
-| `fabot enable` / `disable` | Turn boot-time start of `fabot.service` on / off |
-| `fabot doctor` | Check install and runtime item by item; exits 1 when any check fails and prints the command that repairs it |
+| `fabot start` / `stop` / `restart` | Start / stop / restart the current robot workloads through Manager. Manager and the separate console stay online. `stop` waits for teleoperation and recording to release, then drains and stops every managed workload |
+| `fabot status` | One summary: version, active slot, Manager service `fabot.service` active / enabled, workload phase and ready count, the applied scene, blockers, config overlays, and whether each port is listening. Read-only; exits 0 even when things are down |
+| `fabot enable` / `disable` | Turn boot-time start of `fabot.service` on / off. Enabled after a new install |
+| `fabot doctor` | Check install and runtime item by item; exits 1 when any check fails and prints the command that repairs it. While workloads are idle it skips business-port and frame shared-memory checks |
 | `fabot logs [-f]` | Read the `fabot.service` journal |
 | `fabot version` | Print the product root, architecture, active slot, version, and the program each command resolves to |
 | `fabot console ...` | The local console, see below |
 
-`start` / `stop` / `restart` / `enable` / `disable` go through systemd. When the current user is not root, the command says what it is about to change and then lets `sudo` ask for the password.
+`start` / `stop` / `restart` submit through the local Manager and wait up to 60 seconds. A timeout returns 1 and leaves the operation in progress; use `fabot status` to see blockers. Only `start` tries to bring an offline Manager online through systemd. `enable` / `disable` only change boot-time start; they do not start or stop the unit. When privilege is required and the current user is not root, the command says what it is about to change and then lets `sudo` ask for the password.
+
+To start, stop or restart the Manager process itself (`fabot.service`), use `fabot-admin start` / `stop` / `restart`. That is separate from workload start and stop above.
 
 A typical first check on a new robot:
 
 ```console
-$ fabot status          # version, unit state, listening ports
+$ fabot status          # Manager service, workload phase, listening ports
 $ fabot doctor          # item-by-item health, fails carry the fix
+$ fabot start           # after a new install, start workloads from the current configuration
 $ fabot logs -f         # follow the journal through startup
 ```
 
@@ -80,8 +83,18 @@ Values follow the live system, so no fixed sample output is shown here.
 A few easy confusions:
 
 - `fabot console stop` stops `fabot-console.service` only. A console started in the foreground with `fabot console` is a different process — end it with Ctrl-C.
-- The console unit does not depend on `fabot.service`: restarting the robot system leaves the console running, and a console started first simply shows "not connected".
-- The console is a human-facing operations page. To read the same state from an application, use the SDK: `robot.state()`, `robot.faults()`, `robot.logs` and friends, see [Status, Faults & Lifecycle](../python/usage/data/status-faults.md) and [Logs, Metrics & Observability](../python/usage/diagnostics/observability.md).
+- The console unit does not follow workload start and stop: `fabot stop` leaves the console and Manager running, and a console started first simply shows "not connected".
+- The console is a human-facing operations page. To read the same state from an application, use the SDK: `robot.status()`, `robot.faults()`, `robot.logs` and friends, see [Status, Faults & Lifecycle](../python/usage/data/status-faults.md) and [Logs, Metrics & Observability](../python/usage/diagnostics/observability.md).
+
+## On-site recording and teleoperation
+
+Run these on the robot host. Flags are listed by `fabot <command> -h`:
+
+| Command | Purpose |
+|---------|---------|
+| `fabot record DATASET --task TASK` | Open a recording session. Optional `--profile`, `--mode`, `--daily`, `--vr-trigger` |
+| `fabot dataset …` | Local offline dataset maintenance: `inspect`, `validate`, `sync`, `export` and the rest, see `fabot dataset -h` |
+| `fabot vr start [--robot HOST]` | Preview headset input. Preview is the default; real-robot follow is off by default |
 
 ## Related pages
 

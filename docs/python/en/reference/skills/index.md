@@ -1,9 +1,9 @@
 ---
 title: Skills Overview
 status: draft
-description: "Overview of the skills reference section: entry point robot.skills, currently two skills — multi-camera sync camera_sync and voice semantics voice_aiui. A skill proxy mirrors a capability proxy (slot_id / handle / events / status() / health() / lifecycle() / faults() / self_check() / ping() plus config access) but never appears in robot.slots and bypasses slot resolution."
+description: "Overview of the skills reference section: entry point robot.skills, currently six skills — camera_sync, frame_align, dataset_record, joystick_teleop, vr_teleop, and voice_aiui. A skill proxy mirrors a capability proxy but never appears in robot.slots."
 owner: fabot-core
-updated: 2026-11-17
+updated: 2026-12-24
 ---
 
 # Skills Overview
@@ -11,12 +11,16 @@ updated: 2026-11-17
 ## Module Overview
 
 - Entry: `robot.skills`
-- A skill is an independent unit on the robot that combines several capability slots into a higher-level semantic feature. The SDK generates two skills today: multi-camera sync `camera_sync` and voice semantics `voice_aiui`.
+- A skill is an independent unit on the robot that combines several capability slots into a higher-level semantic feature. The SDK generates six skills today: multi-camera sync `camera_sync`, frame alignment `frame_align`, dataset record `dataset_record`, joystick teleop `joystick_teleop`, VR teleop `vr_teleop`, and voice semantics `voice_aiui`.
 - Skill proxies mirror capability proxies (`slot_id` / `handle` / `events` / `status()` / `health()` / `lifecycle()` / `faults()` / `self_check()` / `ping()` plus config access) but **do not appear in `robot.slots`** and are not resolved through slot lookup.
 
 | Skill | Entry | `SKILL_ID` | Config type | Config domains | Chapter |
 |-------|-------|-----------|-------------|----------------|---------|
 | Multi-camera sync | `robot.skills.camera_sync` | `fabot_camera_sync` | `CameraSyncConfig` | `alignment` / `frame_region` | [camera_sync.md](./camera_sync.md) |
+| Frame alignment | `robot.skills.frame_align` | `fabot_frame_align` | `FrameAlignConfig` | `arena_budget` / `views` | [frame_align.md](./frame_align.md) |
+| Dataset record | `robot.skills.dataset_record` | `fabot_dataset_record` | `DatasetRecordConfig` | `profiles` / `quality` / `storage` | [dataset_record.md](./dataset_record.md) |
+| Joystick teleop | `robot.skills.joystick_teleop` | `fabot_joystick_teleop` | `JoystickTeleopConfig` | `joystick` | [joystick_teleop.md](./joystick_teleop.md) |
+| VR teleop | `robot.skills.vr_teleop` | `fabot_vr_teleop` | `VrTeleopConfig` | `pico` | [vr_teleop.md](./vr_teleop.md) |
 | Voice semantics | `robot.skills.voice_aiui` | `fabot_voice_aiui` | `VoiceAiuiConfig` | `aiui` | [voice_aiui.md](./voice_aiui.md) |
 
 Whether a skill is deployed and enabled comes from the robot configuration: read `is_available` before calling anything else. It is true when the skill slot is enabled with an adapter bound; if no configuration is readable it falls back to checking whether the handle is valid. When the skill is not deployed, resolving the handle or issuing commands fails.
@@ -40,7 +44,6 @@ Common surface of a skill proxy (skill chapters document only what is skill-spec
 | `self_check` | Command | Run the skill self-check on demand, returns `SelfCheckReport`; writes the fault latch |
 | `ping` | Command | Round-trip probe `PingReport` |
 | `has_adapter` | Attribute | Whether an adapter is bound |
-| `as_adapter` | Command | Typed view onto a concrete adapter |
 | `get_config` / `set_config` / `edit_config` | Command / context manager | Skill config-domain access |
 
 ## Methods
@@ -56,7 +59,7 @@ robot.skills.<name>.lifecycle() -> CapabilityLifecycleSnapshot
 robot.skills.<name>.faults() -> Faults
 ```
 
-All four are read-only queries taking no arguments. `status()` reads the status bag directly and raises `RuntimeError` when nothing has been reported; the robot-wide `robot.status()` has **no** skill fields. Status fields per skill are in the respective chapter.
+All four are read-only queries with no parameters. `status()` reads the status bag and raises `RuntimeError` when nothing has been reported. The robot-wide `robot.status()` has **no** skill fields. Per-skill status fields are in the matching chapter.
 
 ### self_check
 
@@ -67,9 +70,9 @@ robot.skills.<name>.self_check(timeout_ms: int = 0, *, timeout: float | None = N
 | Name | Type | Default | Description |
 |------|------|---------|-------------|
 | `timeout_ms` | `int` | `0` | Call timeout in milliseconds; `0` uses the client default |
-| `timeout` | `float \| None` | `None` | Seconds spelling of the same bound |
+| `timeout` | `float \| None` | `None` | Same wait in seconds |
 
-Writes the fault latch, see [Self-check](../../usage/diagnostics/self-check.md).
+Writes the fault latch. See [Self-check](../../usage/diagnostics/self-check.md).
 
 ### ping
 
@@ -80,14 +83,14 @@ robot.skills.<name>.ping(payload: bytes = b"", count: int = 1, timeout_ms: int =
 | Name | Type | Default | Description |
 |------|------|---------|-------------|
 | `payload` | `bytes` | `b""` | Payload bytes |
-| `count` | `int` | `1` | Number of samples |
+| `count` | `int` | `1` | Sample count |
 | `timeout_ms` | `int` | `1000` | Per-probe timeout in milliseconds |
 
 ### get_config / set_config / edit_config
 
 ```python
-robot.skills.<name>.get_config() -> CameraSyncConfig | VoiceAiuiConfig
-robot.skills.<name>.set_config(config) -> CameraSyncConfig | VoiceAiuiConfig
+robot.skills.<name>.get_config() -> CameraSyncConfig | FrameAlignConfig | DatasetRecordConfig | JoystickTeleopConfig | VrTeleopConfig | VoiceAiuiConfig
+robot.skills.<name>.set_config(config) -> CameraSyncConfig | FrameAlignConfig | DatasetRecordConfig | JoystickTeleopConfig | VrTeleopConfig | VoiceAiuiConfig
 robot.skills.<name>.edit_config()  # context manager
 ```
 
@@ -99,13 +102,13 @@ robot.skills.<name>.edit_config()  # context manager
 
 ## Channels
 
-`robot.skills` itself has no channels. Per-skill channels are in the "Channels" section of [camera_sync.md](./camera_sync.md) and [voice_aiui.md](./voice_aiui.md).
+`robot.skills` itself has no channels. Per-skill channels are in the matching chapter. `camera_sync`, `frame_align`, `dataset_record`, `vr_teleop`, and `voice_aiui` have channels; `joystick_teleop` has none.
 
 ## Events
 
 Subscribe through `robot.skills.<name>.events`. Callbacks run on the SDK I/O thread: keep them short and never call blocking APIs. Every event carries an `EventHeader` (`name` / `slot_id` / `capability_id` / `sequence` / `timestamp_us` / `trace_id` / `node_id`).
 
-Both skills publish platform events only:
+`camera_sync`, `frame_align`, `dataset_record`, and `voice_aiui` publish platform events only. `joystick_teleop` and `vr_teleop` also publish `arm_teleop_failed` and `arm_teleop_stopped`.
 
 | Entry | Event type | Payload |
 |-------|-----------|---------|
@@ -154,6 +157,10 @@ Whether a skill occupies resources depends on its Operations:
 | Skill | Resource | Policy | Occupied by |
 |-------|----------|--------|-------------|
 | `camera_sync` | — | — | No Operations, occupies nothing |
+| `frame_align` | — | — | No Operations, occupies nothing |
+| `dataset_record` | — | — | No Operations, occupies nothing |
+| `joystick_teleop` | `session_transition` | as declared on the robot | `start`, `enable`, `resume` |
+| `vr_teleop` | `session_transition` | as declared on the robot | `open_session`, `calibrate`, `acquire_control` |
 | `voice_aiui` | `speaker` | `reject` | `speak` |
 
 ## Related
@@ -162,3 +169,4 @@ Whether a skill occupies resources depends on its Operations:
 - Config-domain access and conflict retries: [Configuration](../../examples/configuration.md)
 - Camera hardware and streams: [Camera](../camera.md)
 - Voice hardware and streams: [Voice](../voice.md)
+- Teleop entry: [Teleop](../teleop.md)

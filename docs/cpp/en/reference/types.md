@@ -3,7 +3,7 @@ title: Core Types and Enums
 status: draft
 description: Field-level reference for fabot C++ SDK structs and enums — RobotState two-axis state, EstopState, SlotHealth, StatusBag, LogRecord, MetricRecord, PingReport, SelfCheckReport, ObsStore, plus the RobotStatus and RobotFaults slot layout.
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-24
 ---
 
 # Core Types and Enums
@@ -105,7 +105,7 @@ Returned by `robot.status()`, with a fixed set of status bags:
 
 ### RobotFaults
 
-Returned by `robot.faults()`, holding one semantic fault bag per slot: `body`, `left_arm`, `right_arm`, `left_hand`, `right_hand`, `left_gripper`, `right_gripper`, `head`, `chassis`, `power_1`, `power_2`, `io`, `motion`, `teleop`, `arms`, five `camera` slots, `screen`, `light`, `voice`, `lift`, plus `revision`.
+Returned by `robot.faults()`, holding one semantic fault bag per slot: `body`, `left_arm`, `right_arm`, `left_hand`, `right_hand`, `left_gripper`, `right_gripper`, `head`, `chassis`, `power_1`, `power_2`, `io`, `motion`, `arms`, five `camera` slots, `screen`, `light`, `voice`, `lift`, plus `revision`.
 
 :::note Two fault events, not one
 A single slot's fault stream is `fabot.fault.changed` (`FaultChangedEvent`); the robot-wide aggregate is `fabot.faults.changed` (`FaultsChangedEvent`).

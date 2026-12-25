@@ -2,16 +2,20 @@
 title: Skills & Extensions
 status: draft
 owner: fabot-core
-updated: 2026-11-17
+updated: 2026-12-24
 ---
 
 # Skills & Extensions
 
-Besides the 16 capability modules, the SDK exposes **skills**: units that combine several capability slots into a higher-level semantic feature. Skills are reached through `robot.skills` and look like a capability proxy (`slot_id` / `handle` / `events` / `health()` / `lifecycle()` / `faults()` / `ping()` plus config access), but they operate a skill unit on the robot rather than a single capability slot.
+Besides the 15 capability modules, the SDK exposes **skills**: units that combine several capability slots into a higher-level semantic feature. Skills are reached through `robot.skills` and look like a capability proxy (`slot_id` / `handle` / `events` / `health()` / `lifecycle()` / `faults()` / `ping()` plus config access), but they operate a skill unit on the robot rather than a single capability slot.
 
 | Skill | Entry | Purpose |
 |-------|-------|---------|
 | Multi-camera sync | `robot.skills.camera_sync` | Pair frames from several camera slots into a `SyncedFrameSet` |
+| Frame alignment | `robot.skills.frame_align` | Align camera, joint, and pose members to one instant using a configured view |
+| Dataset record | `robot.skills.dataset_record` | Record a dataset from frame-align views; sensors only |
+| Joystick teleop | `robot.skills.joystick_teleop` | Joystick preview and takeover |
+| VR teleop | `robot.skills.vr_teleop` | VR preview and takeover |
 | Voice semantics | `robot.skills.voice_aiui` | Transcripts, intents and synthesized speech on top of the `voice` hardware capability |
 
 ## Checking availability
@@ -35,7 +39,7 @@ Pairs the same logical stream from several camera slots by timestamp, producing 
 
 ```python
 robot.skills.camera_sync.get_sync_groups(*, timeout_ms: int = 1000) -> SyncGroupList
-robot.skills.camera_sync.capture_synced(*, group_id: str = "", wait_for_fresh: bool = True, timeout_ms: int = 5000, transport_hint: FrameTransportHint = FrameTransportHint.AUTO, client_boot_id: str = "") -> SyncedFrameSet
+robot.skills.camera_sync.capture_synced(*, group_id: str = "", wait_for_fresh: bool = True, timeout_ms: int = 5000, transport_hint: FrameTransportHint = FrameTransportHint.AUTO, client_boot_id: str = "", rpc_timeout_ms: int | None = None) -> SyncedFrameSet
 robot.skills.camera_sync.sync_groups(qos_profile: str = "latest") -> SyncGroupsChannel
 robot.skills.camera_sync.synced_frames(qos_profile: str = "latest") -> SyncedFramesChannel
 ```
@@ -44,9 +48,10 @@ robot.skills.camera_sync.synced_frames(qos_profile: str = "latest") -> SyncedFra
 |------|------|---------|-------------|
 | `group_id` | `str` | `""` | Sync group id; empty uses the configured default group |
 | `wait_for_fresh` | `bool` | `True` | Whether to wait for a fresh set |
-| `timeout_ms` | `int` | `5000` | Capture timeout in milliseconds |
+| `timeout_ms` | `int` | `5000` | How long to wait for the set, in milliseconds. Also the call timeout when `rpc_timeout_ms` is omitted |
 | `transport_hint` | `FrameTransportHint` | `AUTO` | Frame transport preference |
 | `client_boot_id` | `str` | `""` | Client boot id; empty fills it automatically |
+| `rpc_timeout_ms` | `int \| None` | `None` | Overrides only the RPC timeout |
 
 **`SyncGroupList` fields**: `groups` (`list[SyncGroup]`) / `clock_domain` / `clock_epoch_id` / `ptp_locked` / `active_group_count` / `region_overrun_total`.
 
@@ -131,9 +136,27 @@ if aiui.is_available:
 `robot.voice` manages the microphone and speaker themselves (volume, mute, wake word, raw audio streams); `robot.skills.voice_aiui` manages the semantics (transcripts, intents, synthesis). Both can be used together.
 :::
 
+## Frame alignment (frame_align)
+
+Collect camera, joint, and pose members into one instant using a view from the skill config. The entry is `robot.skills.frame_align`. Use `capture` for one set and `bundles` for a stream. On the same host, continuous shared-memory reads go through the client session from `robot.align`, which is not the skill proxy.
+
+Config domains are `arena_budget` and `views`, read and written with `get_config()` / `set_config()` / `edit_config()`. Method signatures, result shapes, and the session API are in [Frame Alignment FrameAlign](../../reference/skills/frame_align.md).
+
+## Dataset record (dataset_record)
+
+Record a dataset from frame-align views. The entry is `robot.skills.dataset_record`. Open a session with `open_session`, and start or stop an episode with `start_episode` / `stop_episode`. Recording reads sensors only and sends no motion commands. See [Dataset Record DatasetRecord](../../reference/skills/dataset_record.md).
+
+## Joystick teleop (joystick_teleop)
+
+The joystick teleop entry is `robot.skills.joystick_teleop`. Read `get_capabilities` and `status` first. `start` opens a preview session; real-robot follow is off by default. See [Joystick Teleop JoystickTeleop](../../reference/skills/joystick_teleop.md).
+
+## VR teleop (vr_teleop)
+
+The VR teleop entry is `robot.skills.vr_teleop`. `open_session` requires `protocol_major`. The default grant is preview. Onboard PICO preview needs `robot.services.xrt`. See [VR Teleop VrTeleop](../../reference/skills/vr_teleop.md).
+
 ## Adding a custom skill
 
-A skill is an independent unit on the robot, configured through config domains exactly like a capability adapter. Recognizing a skill on the application side needs deployment and configuration on the robot. The SDK only exposes the generated skill entries (`camera_sync` and `voice_aiui` today). See [Configuration](./configuration.md) for the config-domain mechanics.
+A skill is an independent unit on the robot, configured through config domains exactly like a capability adapter. Recognizing a skill on the application side needs deployment and configuration on the robot. The SDK only exposes the generated skill entries (`camera_sync`, `frame_align`, `dataset_record`, `joystick_teleop`, `vr_teleop`, and `voice_aiui` today). See [Configuration](./configuration.md) for the config-domain mechanics.
 
 ## Related
 

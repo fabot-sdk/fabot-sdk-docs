@@ -3,7 +3,7 @@ title: ROS 2 服务 Ros2
 status: draft
 description: ROS 2 服务参考。图查询、话题、服务调用、参数与 send_goal。send_goal 占用 goal，策略 queue，操作时限 30000 ms，可取消。入口 robot.services.ros2。
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-16
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -28,7 +28,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
 
 ## 核心概念与工作模型
 
-`robot.services.ros2` 是 `Ros2ServiceHandle`。图查询和话题读写是短命令；`send_goal` 是长时操作。进程的启停是平台控制，超时固定 25000 ms，不占用 `goal`。
+`robot.services.ros2` 是 `Ros2ServiceHandle`。图查询和话题读写是短命令；`send_goal` 是长时操作。进程的启停是平台控制，不占用 `goal`。
 
 ```mermaid
 flowchart LR
@@ -39,10 +39,10 @@ flowchart LR
 ```
 
 - **图查询必须传入 `include_hidden` 和 `wait_ms`。** 这两个参数没有默认值。请求体 `GraphQuery` / `NameQuery` / `NodeRef` 上的字段默认是 `include_hidden=false`、`wait_ms=200`，便捷方法不会替调用方填上。`timeout_ms` 默认 `3000`。
-- **`call_service` 的 `timeout_ms` 必填。** 它同时写入请求里的调用预算，并作为这次命令的客户端超时。命令声明的服务器超时是 `10000` ms。
+- **`call_service` 的 `timeout_ms` 必填。** 它写入请求里的调用预算。`rpc_timeout_ms` 默认 `None`，此时客户端超时也用 `timeout_ms`；传入后只替换客户端超时。命令声明的服务器超时是 `10000` ms。
 - **`send_goal` 的 `timeout_ms` 必填，写入目标请求。** 操作本身的截止时间是 `30000` ms，资源 `goal`，策略 `queue`，可取消。客户端没有单独的操作超时参数。
 - **`subscribe` 的 `reliability` 与 `depth` 必填。** 请求体默认 `reliability=0`、`depth=10`，便捷方法仍要求显式传入。`listen` 才给这两个参数默认值。
-- **字段名**用下划线（`message_type`、`timeout_ms`）。生成对象同时接受驼峰别名。
+- 方法参数用下划线（`message_type`、`timeout_ms`）。返回对象和请求对象的属性是驼峰，例如 `messageType`、`timeoutMs`。配置字段仍是下划线。
 - 节点名配置只在进程启动时读取。`set_config()` 之后要 `restart()` 才作用到新进程。
 
 ## 快速上手
@@ -79,10 +79,10 @@ with Robot.connect() as robot:
 | [`set_parameter`](#set_parameter) | <ApiBadge kind="command" /> | `10000 ms` | — | 写参数 |
 | [`send_goal`](#send_goal) | <ApiBadge kind="operation" /> | `30000 ms` | `goal` | 发送动作目标，可取消 |
 | [`messages`](#messages) | <ApiBadge kind="channel" /> | — | — | 已订阅话题的消息流 |
-| [`start`](#start) | <ApiBadge kind="command" /> | `25000 ms` | — | 启动进程 |
-| [`stop`](#stop) | <ApiBadge kind="command" /> | `25000 ms` | — | 停止进程 |
-| [`restart`](#restart) | <ApiBadge kind="command" /> | `25000 ms` | — | 重启进程 |
-| [`state`](#state) | <ApiBadge kind="command" /> | — | — | `ServiceState` |
+| [`start`](#start) | <ApiBadge kind="command" /> | — | — | 启动进程 |
+| [`stop`](#stop) | <ApiBadge kind="command" /> | — | — | 停止进程 |
+| [`restart`](#restart) | <ApiBadge kind="command" /> | — | — | 重启进程 |
+| [`status`](#status) | <ApiBadge kind="command" /> | — | — | `ServiceState` |
 | [`is_running`](#is_running) | <ApiBadge kind="command" /> | — | — | 是否在运行 |
 | [`get_config`](#get_config) | <ApiBadge kind="command" /> | — | — | 读节点配置 |
 | [`set_config`](#set_config) | <ApiBadge kind="command" /> | — | — | 提交节点配置 |
@@ -174,7 +174,7 @@ list_actions(*, include_hidden: bool, wait_ms: int, timeout_ms: int = 3000) -> l
 <ApiMetaBar kind="command" timeout="必填" />
 
 ```python
-call_service(*, name: str, message_type: str, payload: str, timeout_ms: int) -> str
+call_service(*, name: str, message_type: str, payload: str, timeout_ms: int, rpc_timeout_ms: int | None = None) -> str
 ```
 
 | 参数 | 类型 | 必填 / 默认 | 说明 |
@@ -182,7 +182,8 @@ call_service(*, name: str, message_type: str, payload: str, timeout_ms: int) -> 
 | `name` | `str` | <ApiBadge kind="required" /> | 服务名 |
 | `message_type` | `str` | <ApiBadge kind="required" /> | 类型名 |
 | `payload` | `str` | <ApiBadge kind="required" /> | 请求载荷 |
-| `timeout_ms` | `int` | <ApiBadge kind="required" /> | 写入请求，并作为客户端超时（毫秒） |
+| `timeout_ms` | `int` | <ApiBadge kind="required" /> | 写入请求的调用预算（毫秒） |
+| `rpc_timeout_ms` | `int \| None` | `None` | 客户端超时。`None` 时沿用 `timeout_ms` |
 
 **返回**：应答 payload 字符串。请求体 `Call.timeout_ms` 在自行构造时默认 `5000`；本方法没有这个默认值。
 
@@ -214,7 +215,7 @@ subscribe(*, name: str, message_type: str, reliability: int, depth: int, timeout
 | `depth` | `int` | <ApiBadge kind="required" /> | 队列深度。请求体默认 `10`，这里仍须传入 |
 | `timeout_ms` | `int` | `3000` | 命令超时（毫秒） |
 
-**返回**：租约 id 字符串。消息从 [`messages`](#messages) 读出，用 `subscription_id` 区分租约。
+**返回**：租约 id 字符串。消息从 [`messages`](#messages) 读出，用 `subscriptionId` 区分租约。
 
 #### unsubscribe
 
@@ -306,11 +307,11 @@ outcome = op.wait(timeout=30.0)
 
 ### 进程控制
 
-`start` / `stop` / `restart` 的客户端超时是类属性 `CONTROL_TIMEOUT_MS`（`25000`），没有超时参数。`stop()` 与 `restart()` 会影响依赖该进程的图访问。
+`start` / `stop` / `restart` 没有超时参数。`stop()` 与 `restart()` 会影响依赖该进程的图访问。
 
 #### start
 
-<ApiMetaBar kind="command" timeout="25000 ms" />
+<ApiMetaBar kind="command" />
 
 ```python
 start() -> None
@@ -318,7 +319,7 @@ start() -> None
 
 #### stop
 
-<ApiMetaBar kind="command" timeout="25000 ms" />
+<ApiMetaBar kind="command" />
 
 ```python
 stop() -> None
@@ -326,21 +327,21 @@ stop() -> None
 
 #### restart
 
-<ApiMetaBar kind="command" timeout="25000 ms" />
+<ApiMetaBar kind="command" />
 
 ```python
 restart() -> None
 ```
 
-#### state
+#### status
 
 <ApiMetaBar kind="command" />
 
 ```python
-state() -> ServiceState
+status() -> ServiceState
 ```
 
-平台没有该服务的行时，返回 `service_id` 已填、其余为缺省值的快照。字段见 [平台服务概览](./index.md#state--is_running)。
+平台没有该服务的行时，返回 `service_id` 已填、其余为缺省值的快照。字段见 [平台服务概览](./index.md#status--is_running)。
 
 #### is_running
 
@@ -350,7 +351,7 @@ state() -> ServiceState
 is_running() -> bool
 ```
 
-等于 `state().is_running`。
+等于 `status().is_running`。
 
 ### 节点配置
 
@@ -454,16 +455,16 @@ print(message.topic, message.payload)
 
 ### EndpointInfo
 
-`node` 与 `message_type`，类型均为 `str | None`。
+`node` 与 `messageType`，类型均为 `str | None`。
 
 ### TopicMessage
 
 | 字段 | 类型 | 默认 | 说明 |
 |------|------|------|------|
-| `subscription_id` | `str \| None` | `None` | 租约 id |
+| `subscriptionId` | `str \| None` | `None` | 租约 id |
 | `topic` | `str \| None` | `None` | 话题名 |
-| `message_type` | `str \| None` | `None` | 类型名 |
-| `stamp_ns` | `int` | `0` | 时间戳（纳秒） |
+| `messageType` | `str \| None` | `None` | 类型名 |
+| `stampNs` | `int` | `0` | 时间戳（纳秒） |
 | `payload` | `str \| None` | `None` | 消息载荷 |
 
 ### Goal
@@ -471,9 +472,9 @@ print(message.topic, message.payload)
 | 字段 | 类型 | 默认 | 说明 |
 |------|------|------|------|
 | `name` | `str \| None` | `None` | 动作名 |
-| `message_type` | `str \| None` | `None` | 类型名 |
+| `messageType` | `str \| None` | `None` | 类型名 |
 | `payload` | `str \| None` | `None` | 目标载荷 |
-| `timeout_ms` | `int` | `30000` | 目标超时（毫秒） |
+| `timeoutMs` | `int` | `30000` | 目标超时（毫秒） |
 
 ### GoalProgress
 
@@ -485,11 +486,11 @@ print(message.topic, message.payload)
 
 ### Call
 
-`name`、`message_type`、`payload`，以及 `timeout_ms`（默认 `5000`）。`call_service` 要求调用方传入 `timeout_ms`。
+`name`、`messageType`、`payload`，以及 `timeoutMs`（默认 `5000`）。`call_service` 的参数名仍是 `timeout_ms`，写入这个属性。
 
 ### Subscribe
 
-`name`、`message_type`、`reliability`（默认 `0`）、`depth`（默认 `10`）。
+`name`、`messageType`、`reliability`（默认 `0`）、`depth`（默认 `10`）。
 
 ### Ros2Config
 
@@ -511,7 +512,7 @@ print(message.topic, message.payload)
 
 - **健康与生命周期**：`health()`、`lifecycle()`、`faults()`、`self_check(...)`、`ping(...)`
 - **标识**：`SERVICE_ID`（`fabot_ros2`）、`slot_id`、`handle`、`events`
-- **适配器**：`has_adapter`、`as_adapter(adapter_type)`
+- **适配器**：`has_adapter`。适配器转换只在能力槽上
 
 </ApiDetails>
 

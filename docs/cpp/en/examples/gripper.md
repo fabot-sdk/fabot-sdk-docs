@@ -2,7 +2,7 @@
 title: Gripper Example
 status: draft
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-24
 ---
 
 # Gripper Example
@@ -20,7 +20,7 @@ gripper.set_velocity_limit(0.1);
 gripper.set_force_limit(20.0);
 
 fabot::gripper::OpeningMove move;
-move.target = 0.8;                 // target opening
+move.target = 0.8;                 // required; pass 0.0 to close fully
 move.wait_timeout = 5.0;
 auto op = gripper.move_opening(move);
 ```

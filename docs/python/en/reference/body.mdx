@@ -3,7 +3,7 @@ title: Body
 status: draft
 description: Torso reference. Four-DoF joint targets, a degenerate waist pose (x reach / z lift / phi pitch), waist velocity servo, and BodyMode constraints. Slot robot.body. Motion Operations take resource body (queue) with a 60-second default deadline.
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-24
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -19,7 +19,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   importPath="from fabot.capabilities.body import BodyMode, WaistPose, WaistTwist, ArrivalThresholds"
   summary="Torso (waist) control: joint targets, a degenerate planar pose, velocity servo, and the constraint mode used under whole-body control. Six motion Operations take resource body (queue) with a 60-second default deadline."
   traits={[
-    { label: '24 Commands', kind: 'command' },
+    { label: '25 Commands', kind: 'command' },
     { label: '6 Operations', kind: 'operation' },
     { label: '2 Channels', kind: 'channel' },
     { label: '1 Frame Property', kind: 'property' },
@@ -33,7 +33,7 @@ The torso slot is `robot.body`. Joint targets are the waist's four degrees of fr
 ```mermaid
 flowchart LR
     Read["State, mode, and limits\nCommand · no lock"] --> Ctrl["Torso controller"]
-    Servo["Waist servo\nservo_pose / servo_waist_twist\nCommand · no lock"] --> Ctrl
+    Servo["Waist servo\nservo_pose / servo_twist / servo_waist_twist\nCommand · no lock"] --> Ctrl
     Motion["Joint and waist motion\nmove_joint / move_waist / move_pose\nOperation"] --> Queue["Resource body (queue, 60 s)"]
     Queue --> Ctrl
     Ctrl --> Streams["Channels\njoint / pose"]
@@ -74,7 +74,7 @@ with Robot.connect() as robot:
 
 | Entry | Kind | Default timeout | Description |
 |-------|------|-----------------|-------------|
-| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | Read the torso joint sample (alias `get_joints`) |
+| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | Read the torso joint sample |
 | [`get_pose`](#get_pose) | <ApiBadge kind="command" /> | `1000 ms` | Read the torso pose as `Pose3d` |
 | [`get_mode`](#get_mode) / [`set_mode`](#set_mode) | <ApiBadge kind="command" /> | `1000 ms` | Read or switch `BodyMode` |
 
@@ -91,6 +91,7 @@ with Robot.connect() as robot:
 |-------|------|-----------------|-------------|
 | [`servo_waist_twist`](#servo_waist_twist) | <ApiBadge kind="command" /> | `1000 ms` | Waist speed servo. Each ratio is in [-1, 1] |
 | [`servo_pose`](#servo_pose) | <ApiBadge kind="command" /> | `1000 ms` | Send one pose target and read back the applied pose |
+| [`servo_twist`](#servo_twist) | <ApiBadge kind="command" /> | `1000 ms` | Send one end-effector velocity servo target |
 
 ### Motion, Channels & Events
 
@@ -119,7 +120,7 @@ with Robot.connect() as robot:
 
 #### get_joint
 
-<ApiMetaBar kind="command" timeout="1000 ms" alias="get_joints" />
+<ApiMetaBar kind="command" timeout="1000 ms" />
 
 Read the torso joint sample: position (rad), velocity, effort, and timestamp.
 
@@ -273,6 +274,7 @@ servo_pose(
     qw: float = 1.0,
     frame_id: str = "",
     stamp_ns: int = 0,
+    end_frame: str = "",
     timeout_ms: int = 1000,
 ) -> Pose3d
 ```
@@ -284,9 +286,37 @@ servo_pose(
 | `qx` / `qy` / `qz` / `qw` | `float` | `0.0` / `0.0` / `0.0` / `1.0` | Orientation quaternion |
 | `frame_id` | `str` | `""` | Reference frame. Empty uses the slot base |
 | `stamp_ns` | `int` | `0` | Goal time (ns). `0` means latest |
+| `end_frame` | `str` | `""` | Controlled end. Empty sends the original request and defaults to the TCP or flange |
 | `timeout_ms` | `int` | `1000` | Call timeout (ms) |
 
 **Returns**: [`Pose3d`](./types.md)
+
+#### servo_twist
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Send one end-effector velocity servo target and return the applied twist.
+
+```python
+servo_twist(
+    *,
+    linear: Vector3d,
+    angular: Vector3d,
+    frame_id: str = "",
+    stamp_ns: int = 0,
+    timeout_ms: int = 1000,
+) -> Twist3d
+```
+
+| Parameter | Type | Required / default | Description |
+|-----------|------|--------------------|-------------|
+| `linear` | `Vector3d` | <ApiBadge kind="required" /> | Linear velocity (m/s) |
+| `angular` | `Vector3d` | <ApiBadge kind="required" /> | Angular velocity (rad/s) |
+| `frame_id` | `str` | `""` | Reference frame. Empty uses the slot base |
+| `stamp_ns` | `int` | `0` | Goal time (ns). `0` means latest |
+| `timeout_ms` | `int` | `1000` | Call timeout (ms) |
+
+**Returns**: [`Twist3d`](./types.md)
 
 ### Motion Operations
 
@@ -569,7 +599,7 @@ This module has no `status()` bag. Read joints and pose with `get_joint()` / `ge
 
 | Resource | Policy | Default deadline | Holders | Unlocked |
 |----------|--------|------------------|---------|----------|
-| `body` | `queue` | `60000 ms` | All 6 `move_*` Operations | Queries, mode, limits, arrival thresholds, `servo_pose`, `servo_waist_twist` |
+| `body` | `queue` | `60000 ms` | All 6 `move_*` Operations | Queries, mode, limits, arrival thresholds, `servo_pose`, `servo_twist`, `servo_waist_twist` |
 
 Motions on the lock run in submission order. Each handle accepts `cancel()`.
 

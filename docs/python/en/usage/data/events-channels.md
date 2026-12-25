@@ -2,7 +2,7 @@
 title: Events & Data Channels
 status: draft
 owner: fabot-core
-updated: 2026-11-25
+updated: 2026-12-24
 ---
 
 # Events & Data Channels
@@ -89,12 +89,19 @@ robot.events.emit(
 | `robot.events.config_changed` | `ConfigChangedEvent` | `config`: `ConfigState` |
 | `robot.events.service_state_changed` | `ServiceStateChangedEvent` | `service_state`: `ServiceState` |
 | `robot.events.faults_changed` | `FaultsChangedEvent` | `faults`: `RobotFaults` (fault bags per slot) |
+| `robot.events.reset_pressed` | `ResetPressedEvent` | `reset_pressed`: `ResetPressed` (`chip` / `line`). Long press of the robot-wide reset button; event name `fabot.reset.pressed` |
+| `robot.events.sdk_connected` | `SdkConnectedEvent` | `sdk_connected`: `SdkConnected`. Event name `fabot.sdk.connected` |
+| `robot.events.sdk_disconnected` | `SdkDisconnectedEvent` | `sdk_disconnected`: `SdkDisconnected`. Event name `fabot.sdk.disconnected` |
 
-Payload fields are documented in the events / state sections of [Robot Entry](../../reference/robot.md); the status and fault model is in [Status, Faults & Lifecycle](./status-faults.md).
+`SdkConnected` carries the identity fields plus `manager_instance_id` and `revision`. `SdkDisconnected` inherits those and adds `reason`, `last_seen_at_us` and `duration_ms`. The identity fields are `client_instance_id`, `client_id`, `sdk_version`, `sdk_language`, `runtime`, `client_type`, `app_name`, `app_version`, `transport`, `ip_source`, `endpoint`, `session_id` and `connected_at_us`. `app_name` and `app_version` may be `None`.
+
+The list of sessions currently online is `robot.manager.sdk_sessions()`, which returns `SdkSessions` (`manager_instance_id` / `revision` / `sampled_at_us` / `capacity` / `sessions` / `self_session_id`). Each row is an `SdkSession`: the identity fields above, plus `client_ip`, `last_seen_at_us` and `lease_remaining_ms`. The field table is in the manager section of [Robot Entry](../../reference/robot.md).
+
+Payload fields are documented in the events / status sections of [Robot Entry](../../reference/robot.md); the status and fault model is in [Status, Faults & Lifecycle](./status-faults.md).
 
 ### Capability events
 
-All 16 capability modules provide two events:
+All 15 capability modules provide two events:
 
 - `robot.<slot>.events.fault_changed`: this slot's fault set changed; payload is that module's `Faults` (`revision` plus `records`).
 - `robot.<slot>.events.lifecycle_changed`: lifecycle or health changed; payload is a `CapabilityLifecycleSnapshot`.
@@ -172,7 +179,7 @@ All three deliver frames in sequence order. Any other value raises `ValueError`.
 
 ## Event type index
 
-Platform event types live in `fabot.core`: `EstopChangedEvent`, `RobotStateChangedEvent`, `RegistryChangedEvent`, `ConfigChangedEvent`, `ServiceStateChangedEvent`, `FaultChangedEvent`, `FaultsChangedEvent`, `LifecycleChangedEvent`, `ManagerConnectionChangedEvent`. Each capability module's `events` also has a `FaultChangedEvent` bound to that module's `Faults` type. All provide `matches()` / `from_event()` / `try_from_event()`.
+Platform event types live in `fabot.core`: `EstopChangedEvent`, `RobotStateChangedEvent`, `RegistryChangedEvent`, `ConfigChangedEvent`, `ServiceStateChangedEvent`, `FaultChangedEvent`, `FaultsChangedEvent`, `LifecycleChangedEvent`, `ManagerConnectionChangedEvent`, `SdkConnectedEvent`, `SdkDisconnectedEvent`. `SdkSession` and `SdkSessions` are imported from `fabot.core` as well. Each capability module's `events` also has a `FaultChangedEvent` bound to that module's `Faults` type. All provide `matches()` / `from_event()` / `try_from_event()`.
 
 `fabot.robot.FaultsChangedEvent` (the product-layer variant, imported from `fabot.robot` — not an attribute of `robot.events`) is the product-layer variant of the same event: its payload is a typed `RobotFaults` rather than a flat `RobotFaultSnapshot`.
 

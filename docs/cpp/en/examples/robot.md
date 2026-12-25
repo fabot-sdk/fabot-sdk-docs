@@ -2,12 +2,12 @@
 title: "Whole Robot: E-stop and Fault Events"
 status: draft
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-16
 ---
 
 # Whole Robot: E-stop and Fault Events
 
-Robot-wide entries live on `fabot::Robot`: `estop()`, `events()`, `state()`, `faults()`. The full table is in [The Robot Facade](../reference/robot.md).
+Robot-wide entries live on `fabot::Robot`: `estop()`, `events()`, `status()`, `faults()`. The full table is in [The Robot Facade](../reference/robot.md).
 
 ## Reading robot state
 
@@ -27,11 +27,11 @@ int main()
     auto robot = std::move(result.value());
     robot.wait_ready();
 
-    const auto state = robot.state();
-    std::cout << "mode=" << static_cast<int>(state.mode)
-              << " health=" << static_cast<int>(state.health) << '\n';
+    const auto status = robot.status();
+    std::cout << "mode=" << static_cast<int>(status.mode)
+              << " health=" << static_cast<int>(status.health) << '\n';
 
-    for (const auto& reason : state.root_causes) {
+    for (const auto& reason : status.root_causes) {
         std::cout << "root cause 0x" << std::hex << reason.code
                   << " from " << reason.source << '\n';
     }

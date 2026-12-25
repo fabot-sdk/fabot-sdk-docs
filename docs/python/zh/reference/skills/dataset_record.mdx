@@ -1,0 +1,353 @@
+---
+title: 数据集录制 DatasetRecord
+status: draft
+description: 数据集录制技能参考：入口 robot.skills.dataset_record。只读传感器与对齐视图，不发运动指令。全部入口是 Command，另有 progress / episode_committed / episode_rejected 三条通道。
+owner: fabot-core
+updated: 2026-12-24
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# 数据集录制 DatasetRecord
+
+<ApiHeader
+  id="fabot_dataset_record"
+  slots={['robot.skills.dataset_record']}
+  domain="perception"
+  version="1.2.0"
+  importPath="from fabot.skills.dataset_record import DatasetRecord, DatasetRecordConfig"
+  summary="按帧对齐视图录制数据集。只读传感器，不发运动指令。开会话、分段与查询都是 Command。"
+  traits={[
+    { label: '19 Commands', kind: 'command' },
+    { label: '无 Operation', kind: 'neutral' },
+    { label: '3 Channels', kind: 'channel' },
+    { label: '支持 status()', kind: 'property' },
+  ]}
+/>
+
+## 核心概念与工作模型
+
+录制依赖 [帧对齐](./frame_align.md) 的视图。配方里的 `align_view_id` 指向视图 id，默认配方 `bimanual_720p_h264` 使用 `vla_bimanual`。录制端只读传感器和对齐结果，不发运动指令，也不改遥操或急停。
+
+```mermaid
+flowchart LR
+    Align["frame_align 视图"] --> Session["open_session"]
+    Session --> Episode["start_episode"]
+    Episode --> Stop["stop_episode"]
+    Stop --> Query["list_episodes"]
+    Session --> Close["close_session"]
+```
+
+- **没有 Operation，也不占用资源锁。**
+- **一次只能打开一个会话。** 首次打开可创建数据集，也可先 [`create_dataset`](#create_dataset)。
+- **停止返回表示请求已受理。** 最终提交或驳回看 `progress`、`episode_committed`、`episode_rejected`，或再查 [`get_diagnostics`](#get_diagnostics)。
+- **`capture_mode`** 常用取值是 `manual_episode`、`continuous_segmented`、`ring_trigger`。空串使用技能默认。
+
+## 快速上手
+
+```python
+from fabot import Robot
+
+with Robot.connect() as robot:
+    rec = robot.skills.dataset_record
+    rec.open_session(dataset_id="cups", task="把杯子放进托盘")
+    try:
+        rec.start_episode()
+        input("演示结束后按回车")
+        rec.stop_episode(outcome="success")
+    finally:
+        report = rec.close_session()
+    print(report.committed, report.lastError)
+    print(rec.list_episodes(dataset_id="cups", status="COMMITTED").json)
+```
+
+## API 速查索引
+
+| 入口 | 类型 | 默认超时 | 说明 |
+|------|------|----------|------|
+| [`open_session`](#open_session) | <ApiBadge kind="command" /> | `5000 ms` | 打开录制会话 |
+| [`close_session`](#close_session) | <ApiBadge kind="command" /> | `30000 ms` | 关闭会话并排空队列 |
+| [`start_episode`](#start_episode) | <ApiBadge kind="command" /> | `5000 ms` | 开始一段 |
+| [`stop_episode`](#stop_episode) | <ApiBadge kind="command" /> | `5000 ms` | 停止并提交本段 |
+| [`split_episode`](#split_episode) | <ApiBadge kind="command" /> | `5000 ms` | 切到下一段 |
+| [`discard_episode`](#discard_episode) | <ApiBadge kind="command" /> | `5000 ms` | 放弃本段 |
+| [`delete_last_episode`](#delete_last_episode) | <ApiBadge kind="command" /> | `5000 ms` | 软删除最近有效段 |
+| [`mark_segment`](#mark_segment) | <ApiBadge kind="command" /> | `5000 ms` | 标记区间 |
+| [`get_diagnostics`](#get_diagnostics) | <ApiBadge kind="command" /> | `5000 ms` | 读取录制进度 |
+| [`get_storage_summary`](#get_storage_summary) | <ApiBadge kind="command" /> | `5000 ms` | 存储概况 |
+| [`list_datasets`](#list_datasets) | <ApiBadge kind="command" /> | `5000 ms` | 列出数据集 |
+| [`get_dataset`](#get_dataset) | <ApiBadge kind="command" /> | `5000 ms` | 读取一个数据集 |
+| [`list_episodes`](#list_episodes) | <ApiBadge kind="command" /> | `5000 ms` | 列出分段 |
+| [`get_episode`](#get_episode) | <ApiBadge kind="command" /> | `5000 ms` | 读取一段 |
+| [`create_dataset`](#create_dataset) | <ApiBadge kind="command" /> | `5000 ms` | 创建数据集 |
+| [`annotate_episode`](#annotate_episode) | <ApiBadge kind="command" /> | `5000 ms` | 标注一段 |
+| [`delete_episode`](#delete_episode) | <ApiBadge kind="command" /> | `5000 ms` | 软删除一段 |
+| [`restore_episode`](#restore_episode) | <ApiBadge kind="command" /> | `5000 ms` | 恢复软删除 |
+| [`purge_quarantine`](#purge_quarantine) | <ApiBadge kind="command" /> | `5000 ms` | 清理隔离文件 |
+| [`progress`](#progress) | <ApiBadge kind="channel" /> | — | 录制进度 |
+| [`episode_committed`](#episode_committed) | <ApiBadge kind="channel" /> | — | 分段已提交 |
+| [`episode_rejected`](#episode_rejected) | <ApiBadge kind="channel" /> | — | 分段被驳回 |
+
+## 方法
+
+> `*` 之后的参数只能按关键字传入。开会话、分段与查询都是 Command。
+
+### open_session
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+```python
+open_session(*, dataset_id: str, profile_id: str = "", capture_mode: str = "", task: str = "", timeout_ms: int = 5000) -> Progress
+```
+
+**返回**：[`Progress`](#progress-1)
+
+### close_session
+
+<ApiMetaBar kind="command" timeout="30000 ms" />
+
+```python
+close_session(*, timeout_ms: int = 30000) -> Progress
+```
+
+### start_episode
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+```python
+start_episode(*, task: str = "", tags_json: str = "", metadata_json: str = "", expected_session_id: str = "", timeout_ms: int = 5000) -> Progress
+```
+
+### stop_episode
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+```python
+stop_episode(*, outcome: str = "", stop_source: str = "", expected_session_id: str = "", expected_episode_id: str = "", timeout_ms: int = 5000) -> Progress
+```
+
+### split_episode
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+```python
+split_episode(*, task: str = "", tags_json: str = "", metadata_json: str = "", expected_session_id: str = "", timeout_ms: int = 5000) -> Progress
+```
+
+### discard_episode
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+```python
+discard_episode(*, timeout_ms: int = 5000) -> Progress
+```
+
+### delete_last_episode
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+```python
+delete_last_episode(*, timeout_ms: int = 5000) -> Metadata
+```
+
+### mark_segment
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+`kind` 必填。同一类别传 `finish=True` 结束区间。
+
+```python
+mark_segment(*, kind: str, label: str = "", finish: bool = False, timeout_ms: int = 5000) -> Progress
+```
+
+### get_diagnostics
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+```python
+get_diagnostics(*, timeout_ms: int = 5000) -> Progress
+```
+
+### get_storage_summary
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+```python
+get_storage_summary(*, timeout_ms: int = 5000) -> Metadata
+```
+
+### list_datasets
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+```python
+list_datasets(*, offset: int = 0, limit: int = 20, timeout_ms: int = 5000) -> Metadata
+```
+
+### get_dataset
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+```python
+get_dataset(*, dataset_id: str, timeout_ms: int = 5000) -> Metadata
+```
+
+### list_episodes
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+```python
+list_episodes(*, dataset_id: str, offset: int = 0, limit: int = 20, session_id: str = "", status: str = "", quality: str = "", outcome: str = "", task: str = "", timeout_ms: int = 5000) -> Metadata
+```
+
+### get_episode
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+```python
+get_episode(*, dataset_id: str, episode_id: str, timeout_ms: int = 5000) -> Metadata
+```
+
+### create_dataset
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+```python
+create_dataset(*, dataset_id: str, task: str = "", tags_json: str = "", timeout_ms: int = 5000) -> Metadata
+```
+
+### annotate_episode
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+```python
+annotate_episode(*, dataset_id: str, episode_id: str, patch_json: str, expected_revision: int = 0, timeout_ms: int = 5000) -> Metadata
+```
+
+### delete_episode
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+```python
+delete_episode(*, dataset_id: str, episode_id: str, timeout_ms: int = 5000) -> Metadata
+```
+
+### restore_episode
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+```python
+restore_episode(*, dataset_id: str, episode_id: str, timeout_ms: int = 5000) -> Metadata
+```
+
+### purge_quarantine
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+```python
+purge_quarantine(*, dataset_id: str, timeout_ms: int = 5000) -> Metadata
+```
+
+## 数据通道
+
+`qos_profile` 默认 `"latest"`。`next()` 默认等待 5 秒。
+
+### progress
+
+<ApiMetaBar kind="channel" />
+
+```python
+progress(qos_profile: str = "latest") -> ProgressChannel
+```
+
+载荷是 [`Progress`](#progress-1)。
+
+### episode_committed
+
+<ApiMetaBar kind="channel" />
+
+```python
+episode_committed(qos_profile: str = "latest") -> EpisodeCommittedChannel
+```
+
+载荷是 [`EpisodeResult`](#episoderesult)。
+
+### episode_rejected
+
+<ApiMetaBar kind="channel" />
+
+```python
+episode_rejected(qos_profile: str = "latest") -> EpisodeRejectedChannel
+```
+
+载荷是 [`EpisodeResult`](#episoderesult)。
+
+## 事件
+
+本技能没有专属业务事件，只暴露平台事件。
+
+## 数据类型与枚举
+
+### Progress {#progress-1}
+
+| 属性 | 默认 | 说明 |
+|------|------|------|
+| `datasetId` / `sessionId` / `episodeId` | `None` | 数据集、会话、当前段 |
+| `frames` | `0` | 已写入帧数 |
+| `queueDepth` | `0` | 写队列深度 |
+| `pending` / `committed` / `rejected` | `0` | 待处理、已提交、已驳回计数 |
+| `freeBytes` | `0` | 剩余字节 |
+| `quality` / `warning` / `lastError` | `None` | 质量、告警、最近错误 |
+| `lastEpisodeId` | `None` | 最近一段 id |
+| `fps` / `encodeMs` | `0.0` | 帧率与编码耗时 |
+
+### Metadata
+
+`json` 是 JSON 文本，`total` 是过滤后的总数。列表默认每页 20 条。
+
+### EpisodeResult
+
+`datasetId`、`sessionId`、`episodeId`、`frames`、`reason`、`index`（缺省 `-1`）。
+
+### Status
+
+| 字段 | 默认 | 说明 |
+|------|------|------|
+| `recording` | `False` | 是否正在录制 |
+| `frames` | `0` | 当前段帧数 |
+| `queue_depth` | `0` | 队列深度 |
+| `last_error` | `""` | 最近错误 |
+
+### DatasetRecordConfig
+
+配置域是 `profiles`、`quality`、`storage`。`SKILL_ID` 为 `fabot_dataset_record`。
+
+| 字段 | 默认 | 说明 |
+|------|------|------|
+| `profiles.default_profile` | `bimanual_720p_h264` | 默认配方 |
+| `profiles.items[].align_view_id` | `vla_bimanual` 等 | 依赖的帧对齐视图 |
+| `profiles.items[].fps` / `width` / `height` | `30` / `1280` / `720` | 帧率与分辨率 |
+| `profiles.items[].encoder` / `bitrate` | `libopenh264` / `6000000` | 编码器与码率 |
+| `quality.min_frames` | `15` | 最少帧数 |
+| `storage.warn_free_mb` | `50000` | 剩余空间告警，MB |
+
+## 状态、故障与资源并发
+
+| 资源 | 策略 | 占用成员 | 不占资源 |
+|------|------|----------|----------|
+| — | — | 无 | 本节全部命令与三条通道 |
+
+<ApiDetails summary="公共 Proxy 成员">
+
+- **健康与生命周期**：`health()`、`lifecycle()`、`faults()`、`self_check(...)`、`ping(...)`、`status()`、`is_available`
+- **标识**：`SKILL_ID`（`fabot_dataset_record`）、`slot_id`、`handle`、`has_adapter`、`events`
+- **配置**：`get_config() -> DatasetRecordConfig`、`set_config(config)`、`edit_config()`
+
+</ApiDetails>
+
+## 相关
+
+- [技能概览](./index.md)
+- [帧对齐 FrameAlign](./frame_align.md)
+- [技能与扩展](../../usage/configuration/skills.md)
+- [C++ 数据集录制](../../../cpp/reference/skills/dataset_record.md)

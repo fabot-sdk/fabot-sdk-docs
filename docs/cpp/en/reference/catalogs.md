@@ -1,61 +1,42 @@
 ---
-title: Text Catalogs (no C++ API)
+title: Text Catalogs
 status: draft
-description: The C++ SDK has no Catalogs text-catalog API. This page explains why, which situations need localized text, and three alternatives for readable text in a C++ application.
+description: The C++ text catalog fabot::Catalogs. load binds the tables compiled into the SDK. format_error, format_fault, format_log, format_metric and format_event render codes and keys as short sentences. The full error report is format_diagnostic.
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-17
 ---
 
-# Text Catalogs (no C++ API)
+# Text Catalogs
 
-The Python SDK ships `Catalogs`, which maps diagnostic codes, log keys and metric names to localized text. **The C++ SDK has no such API** — a deliberate asymmetry between the two.
+C++ has `fabot::Catalogs`. `Catalogs::load()` binds the text tables compiled into the SDK. A failed call already carries its reason and advice on `diagnostics.description` / `advice`. The catalog turns diagnostic codes, log keys, metric names and event names into short sentences. The full error report is `fabot::format_diagnostic`; see [Error Handling](../usage/diagnostics/errors.md).
 
-## Why it is missing
-
-The text catalog is a snapshot embedded in the SDK release, distributed as a data package inside the Python wheel. The C++ archive carries only headers, one `libfabot_sdk.so` and the CMake config — not that text data. The diagnostic codes themselves are identical across both SDKs; only the code→text mapping is absent.
-
-## When text is missing
-
-| Situation | State on the C++ side |
-|-----------|-----------------------|
-| A sync call fails | Throws `std::runtime_error`; `what()` has the message and the code as `0x%08X` only |
-| An async call fails | `Result::error()` has the full `code` / `message` / `category`, but still raw text |
-| A slot fault snapshot | The fault bag carries codes, with no localized description |
-| Logs / metrics | Passed through verbatim, not rendered |
-
-## Three alternatives
-
-### 1. Look codes up in the public table
-
-The diagnostic-code layout and its domain / module split are identical to Python. During development, consult the [Python diagnostic code reference](../../python/reference/error-codes.md), or the [Python catalogs page](../../python/reference/catalogs.md) to see how a code renders.
-
-### 2. Look them up on the robot host
-
-The robot system renders codes for you: `fabot doctor`, `fabot logs` and the local console all display readable text. On site this is the fastest route — see [Robot System Operations](../../robot-system/operations.md).
-
-### 3. Build a small table in your application
-
-When your UI must show readable errors, maintain a table for the codes you actually use:
+## Loading
 
 ```cpp
-const char* describe(std::uint32_t code)
-{
-    switch (code) {
-    case 0x010E0001: return "resource busy";
-    case 0x010E0002: return "invalid argument";
-    // …
-    default: return "unknown error";
-    }
-}
+auto catalogs = fabot::Catalogs::load("zh-CN");
+catalogs.set_language("en");
+
+auto& shared = fabot::Catalogs::default_catalogs();
+fabot::set_language("zh-CN");  // process default and default_catalogs()
 ```
 
-Two suggestions:
+An empty language uses the process default (`FABOT_LANG`, otherwise `en`). `zh` falls through to `zh-CN`, then to `en`.
 
-- Key on `code`, never on the `message` string — text changes between versions;
-- Cover only the codes you display; fall back to a generic message per `ErrorCategory` for the rest, see [Diagnostic Codes](./error-codes.md).
+## Lookup
+
+| Method | On a miss |
+|--------|-----------|
+| `format_error(code, fallback, locale)` | The fallback when it is non-empty, otherwise `0x` plus 8 hex digits |
+| `format_error(error, locale)` | Falls back to `diagnostics.detail`, not `message` |
+| `format_fault(code or a record with code)` | Uses the record's `message` as the fallback when it has one |
+| `format_log` / `format_metric` / `format_event` | Returns the key or the name |
+
+The free functions `fabot::format_error` and the rest are the same methods on `Catalogs::default_catalogs()`.
+
+`format_error` is the short reason and does not include `advice`. Print the full report — reason, context, advice on the last line — with `fabot::format_diagnostic(error, locale)`. `SdkError::what()` on a failed sync call is already that report.
 
 ## See also
 
 - [Diagnostic Codes](./error-codes.md): code layout and classification
-- [Error Handling](../usage/diagnostics/errors.md): the error model and retries
-- [Python Catalogs](../../python/reference/catalogs.md): the Python implementation, for comparison
+- [Error Handling](../usage/diagnostics/errors.md): `description`, `advice` and `format_diagnostic`
+- [Python Catalogs](../../python/reference/catalogs.md): the same tables from Python

@@ -1,0 +1,109 @@
+---
+title: Model Service Urdf
+status: draft
+description: C++ robot-side URDF service. Read the model manifest and a byte range of a resource. Load the whole model with robot.urdf().load(). Entry robot.services().urdf().
+owner: fabot-core
+updated: 2026-12-16
+---
+
+import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
+
+# Model Service Urdf
+
+<ApiHeader
+  id="fabot_urdf"
+  slots={['robot.services().urdf()']}
+  domain="service"
+  version="0.1.0"
+  importPath="#include <fabot/services.hpp>"
+  summary="UrdfServiceHandle derives from FabotUrdfProxy. It exposes get_manifest and read_resource, with no process control."
+  traits={[
+    { label: 'Model manifest', kind: 'command' },
+    { label: 'Ranged resource read', kind: 'command' },
+  ]}
+/>
+
+## Concepts
+
+`robot.services().urdf()` is the model service on the robot. It has no `start()` / `stop()` / `status()`, and no service config.
+
+Load the whole model with `robot.urdf().load()`, which returns `UrdfModel`. `load()` reads the manifest and then the XML. Meshes move only on `read_asset` or `export_to`. Public members are `xml`, `hash`, and `asset_paths`. Methods are `read_asset(uri)` and `export_to(directory)`. See [Robot](../robot.md) for where the facade sits.
+
+## Quick Start
+
+```cpp
+#include <fabot/robot.hpp>
+#include <iostream>
+
+int main() {
+    auto conn = fabot::Robot::connect("127.0.0.1", 7557).get();
+    if (!conn) return 1;
+    auto robot = std::move(conn.value());
+    const auto manifest = robot.services().urdf().get_manifest();
+    std::cout << manifest.snapshot << ' ' << manifest.xml_bytes << '\n';
+    const auto model = robot.urdf().load();
+    std::cout << model.hash << '\n';
+    return 0;
+}
+```
+
+## API Index
+
+| Entry | Kind | Default timeout | Description |
+|------|------|----------|------|
+| [`get_manifest`](#get_manifest) | <ApiBadge kind="command" /> | `3000 ms` | Model manifest |
+| [`read_resource`](#read_resource) | <ApiBadge kind="command" /> | `3000 ms` | Read a byte range |
+
+## Methods
+
+### get_manifest
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="2" />
+
+```cpp
+[[nodiscard]] ::fabot::urdf_service::ModelManifest get_manifest(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::urdf_service::ModelManifest get_manifest(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+`snapshot` binds the XML and every asset digest. `xml_hash` alone does not.
+
+### read_resource
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="2" />
+
+```cpp
+[[nodiscard]] std::vector<std::uint8_t> read_resource(
+    const std::string& snapshot, const std::string& uri,
+    std::uint32_t offset, std::uint32_t length,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::urdf_service::ResourceChunk read_resource(
+    const ::fabot::urdf_service::ResourceRange& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+The convenience overload returns bytes. The request overload returns `ResourceChunk`. `uri` is relative to `robot.urdf`. A resource with an empty path or digest is missing.
+
+## Types
+
+### ModelManifest
+
+`snapshot`, `xml_hash`, `xml_bytes` (`uint32_t`, default `0`), `assets` (`vector<unique_ptr<ModelResource>>`).
+
+### ModelResource
+
+`uri`, `path`, `sha256`, `size_bytes` (default `0`). An empty `path` or `sha256` means the resource is missing.
+
+## Events
+
+`events()` provides `fault_changed` and `lifecycle_changed`.
+
+## See Also
+
+- [Robot](../robot.md): `robot.urdf().load()`
+- [Services Overview](./index.md)
+- [Python Model Service](../../../python/reference/services/urdf.md)

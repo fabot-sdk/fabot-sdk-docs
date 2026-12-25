@@ -2,7 +2,7 @@
 title: 事件与数据通道
 status: draft
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-17
 ---
 
 # 事件与数据通道
@@ -24,7 +24,11 @@ auto token = robot.events().faults_changed().subscribe(
     });
 ```
 
-公共平台事件：`fault_changed` / `lifecycle_changed`（槽位级）；`estop_changed` / `robot_state_changed` / `registry_changed` / `config_changed` / `service_state_changed` / `faults_changed`（整机级）。
+公共平台事件：`fault_changed` / `lifecycle_changed`（槽位级）；`estop_changed` / `robot_state_changed` / `registry_changed` / `config_changed` / `service_state_changed` / `faults_changed` / `reset_pressed` / `sdk_connected` / `sdk_disconnected`（整机级）。`reset_pressed` 是整机复位按钮长按，事件为 `fabot::client::ResetPressedEvent`，载荷 `reset_pressed.chip` 与 `reset_pressed.line`。
+
+`sdk_connected()` 的回调收到 `Result<fabot::client::SdkConnectedEvent>`，载荷在 `sdk_connected` 上：身份字段，加上 `manager_instance_id` 与 `revision`。`sdk_disconnected()` 的载荷是 `SdkDisconnected`，再加 `reason`、`last_seen_at_us` 与 `duration_ms`。身份字段是 `session_id`、`client_instance_id`、`client_id`、`sdk_version`、`sdk_language`、`runtime`、`client_type`、`app_name`、`app_version`、`transport`、`ip_source`、`endpoint`、`connected_at_us`。
+
+当前在线会话用 `robot.manager().sdk_sessions()`，返回 `fabot::client::SdkSessions`。成员是 `manager_instance_id`、`revision`、`sampled_at_us`、`capacity`、`sessions`、`self_session_id`。每一行是 `SdkSession`：上面的身份字段，再加上 `client_ip`、`last_seen_at_us`、`lease_remaining_ms`。字段表见 [Robot 门面](../../reference/robot.md) 的 manager 节。
 
 通配订阅用 `subscribe(callback, name, slot)`。
 

@@ -2,14 +2,15 @@
 title: Mock Testing
 status: draft
 owner: fabot-core
-updated: 2026-11-16
+updated: 2026-12-24
 ---
 
 # Mock Testing
 
-The SDK ships a mock backend so you can develop, integrate and unit test without a robot. Two styles:
+The SDK ships a mock backend so you can develop, integrate and unit test without a robot. Three styles:
 
 - `Robot.mock()`: one line for a `MockRobot` with every slot available, plus behaviour hooks (recommended; covers most cases).
+- Mix by slot: stay connected to the live robot and replace only the listed slots with local mock callbacks.
 - `MockBackend` + `Robot.from_backend()`: full manual control of the low level, including events, channel frames and connection changes (advanced).
 
 ## Quick start: `Robot.mock()`
@@ -21,9 +22,29 @@ robot = Robot.mock()                     # MockRobot, a Robot subclass
 robot.connection.is_connected()          # True: connected from the start, no connect()/wait_ready()
 ```
 
-- `MockRobot` exposes the same 24 slot properties as `Robot`, so application code does not branch; each proxy is the matching mock proxy (for example `ChassisMockProxy`, a `ChassisProxy` subclass) with extra `on_<command>` hooks.
-- Skills have mock proxies too: `robot.skills.camera_sync` / `robot.skills.voice_aiui` report `is_available == True`.
+- `MockRobot` exposes the same 23 slot properties as `Robot`, so application code does not branch; each proxy is the matching mock proxy (for example `ChassisMockProxy`, a `ChassisProxy` subclass) with extra `on_<command>` hooks.
+- Skills have mock proxies too: `robot.skills.camera_sync` / `robot.skills.frame_align` / `robot.skills.voice_aiui` / `robot.skills.joystick_teleop` / `robot.skills.vr_teleop` / `robot.skills.dataset_record` report `is_available == True`.
 - `robot.services`, `robot.metrics`, `robot.logs` and `robot.frames` work as with a real connection (service control merely succeeds and keeps the previous state).
+- `robot.scenarios` fails on a mock connection: the public methods raise `ValueError` (`scenarios require a non-mock connection`).
+
+## Mixing a live robot with a local mock
+
+`connect`, `from_endpoint`, `from_config` and `from_backend` take a keyword-only `mock_slots`. A non-empty list of slot ids returns `MockRobot`. Omitting it, or passing an empty sequence, returns `Robot`.
+
+Listed slots answer only through local `on_*` hooks; the call stays in this process. Every other slot, plus skills, services and robot-wide queries such as `info()`, stay on the live connection. `is_mock_slot(slot_id)` tells them apart. An unknown slot id raises `ValueError`.
+
+Calling a mixed slot before its hook is registered fails as `NotFound` (the message contains `is not stubbed`). The default shell described for `Robot.mock()` applies to the all-slot mock. A slot that was not listed rejects a hook (`ValueError`: `<slot_id> is not a mock slot`). After the live connection drops, listed slots keep answering from their local hooks.
+
+```python
+from fabot import Robot
+
+with Robot.connect("127.0.0.1", mock_slots=["right_gripper"]) as robot:
+    robot.right_gripper.on_get_opening = lambda: 0.25
+    print(robot.is_mock_slot("right_gripper"), robot.right_gripper.get_opening())
+    print(robot.left_gripper.get_opening())   # live robot
+```
+
+Signatures and `is_mock_slot` are on [Robot Entry](../../reference/robot.md).
 
 ## Injecting Command behaviour
 
@@ -81,10 +102,11 @@ For custom terminal states or intermediate snapshots use `MockBackend.set_operat
 | Operation | Immediate `Succeeded` with an empty `result` |
 | Channel | Opening a channel fails with `NotFound` ("not stubbed"): the mock registers no default channel handler |
 | Events | Nothing is emitted |
-| Robot state | `state()` / `status()` / `faults()` return empty snapshots |
+| Robot state | `status()` / `faults()` return empty snapshots; `info().system_version` defaults to `"0.0.0"` |
 | Self-check | A slot `self_check()` returns an empty report with `overall=Pass`, `type=Ibit`, `items=[]`; slots have no adapter bound by default, so the robot-level `self_check()` runs nothing and returns `overall=Skip`, `slots=[]` |
-| E-stop / config / services | `engage` / `release` update an in-memory `EstopState`; `configuration` `get` / `apply` maintain an in-memory config and revision; service control succeeds while state stays `Unknown` |
-| Skills | Skill proxies are available and `is_available` is `True` |
+| E-stop / config / services | `engage` / `release` update an in-memory `EstopState`, read back with `estop.status()`; `configuration` `get` / `apply` maintain an in-memory config and revision; service control succeeds while `status()` stays `Unknown` |
+| Skills | All six skill proxies are available and `is_available` is `True` |
+| Scenarios | `robot.scenarios` public methods raise `ValueError` (`scenarios require a non-mock connection`) |
 
 :::note Status bags and config in the mock
 Slots start unbound in the mock, so:

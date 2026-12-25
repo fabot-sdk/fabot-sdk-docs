@@ -2,7 +2,7 @@
 title: Mock example
 status: draft
 owner: fabot-core
-updated: 2026-11-16
+updated: 2026-12-17
 ---
 
 # Mock example
@@ -19,9 +19,22 @@ from fabot import Robot
 robot = Robot.mock()
 
 print(robot.connection.is_connected())      # True
-print(robot.state())                        # empty snapshot
+print(robot.status())                       # empty snapshot
 print(robot.chassis.get_pose())             # default Pose2d(0, 0, 0)
 ```
+
+## Mixing live slots with a local mock
+
+Stay connected to the robot and replace only the listed slots with local hooks. Omitting `mock_slots` still returns a plain `Robot`.
+
+```python
+with Robot.connect("127.0.0.1", mock_slots=["right_gripper"]) as robot:
+    robot.right_gripper.on_get_opening = lambda: 0.25
+    print(robot.right_gripper.get_opening())    # 0.25
+    print(robot.left_gripper.get_opening())     # live robot
+```
+
+A slot that was not listed cannot take a hook. Calling a listed slot before the hook is registered fails as `NotFound`. The rules are in [Mock Testing](../usage/testing/mock.md).
 
 ## Injecting command responses
 

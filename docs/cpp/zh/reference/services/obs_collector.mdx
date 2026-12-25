@@ -3,7 +3,7 @@ title: 观测采集 ObsCollector
 status: draft
 description: C++ 观测采集服务参考。配额、轮转与保留。入口 robot.services().obs_collector()。进程只在启动时读配置。set_config 返回 void。
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-17
 ---
 
 import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
@@ -16,7 +16,7 @@ import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
   domain="—"
   version="0.1.0"
   importPath="#include <fabot/services.hpp>"
-  summary="fabot::ObsCollectorServiceHandle 只做进程控制与配置读写。服务身份有 id 与 version，没有能力域。没有业务命令、通道、事件或资源锁。set_config 返回 void。"
+  summary="fabot::ObsCollectorServiceHandle 继承 FabotObsCollectorProxy。除启停和配置外，query_logs 读历史日志，query_metrics 与 query_metrics_page 读历史指标，get_store 读存储快照。没有数据通道或资源锁。set_config 返回 void。"
   traits={[
     { label: '进程控制', kind: 'command' },
     { label: '配置读写', kind: 'property' },
@@ -25,7 +25,7 @@ import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
 
 ## 核心概念与工作模型
 
-`robot.services().obs_collector()` 的服务 id 为 `fabot_obs_collector`。
+`robot.services().obs_collector()` 的服务 id 为 `fabot_obs_collector`，句柄继承 `FabotObsCollectorProxy`。历史日志用 `query_logs()`，历史指标用 `query_metrics()` 与 `query_metrics_page()`，磁盘占用和冻帧清单用 `get_store()`。返回结构的成员是下划线。
 
 ```mermaid
 flowchart LR
@@ -36,8 +36,8 @@ flowchart LR
 ```
 
 - **进程只在启动时读配置。** `set_config` 写回后调用 `stop()` 再 `start()`。
-- **控制调用内部超时 25000 ms。** `start` / `stop` / `restart` 没有超时参数。
-- **没有 `edit_config()`。** `set_config` 整份写回并返回 `void`。
+- **`start` / `stop` / `restart` 没有超时参数。**
+- **`set_config` 整份写回并返回 `void`。** `edit_config` 在回调里改配置再写回。
 - 队列满时按 DEBUG/INFO 日志、指标、WARN/ERROR 日志的顺序丢弃。`queue_capacity` 为 `0` 时启动回退到 `8192`。
 
 ## 快速上手
@@ -64,13 +64,18 @@ int main() {
 
 | 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
 |------|------|----------|--------|------|
-| [`start`](#start) | <ApiBadge kind="command" /> | `25000 ms` | — | 启动并读配置 |
-| [`stop`](#stop) | <ApiBadge kind="command" /> | `25000 ms` | — | 停止 |
-| [`restart`](#restart) | <ApiBadge kind="command" /> | `25000 ms` | — | 重启 |
-| [`state`](#state) | <ApiBadge kind="command" /> | — | — | `ServiceState` |
+| [`start`](#start) | <ApiBadge kind="command" /> | — | — | 启动并读配置 |
+| [`stop`](#stop) | <ApiBadge kind="command" /> | — | — | 停止 |
+| [`restart`](#restart) | <ApiBadge kind="command" /> | — | — | 重启 |
+| [`status`](#status) | <ApiBadge kind="command" /> | — | — | `ServiceState` |
 | [`is_running`](#is_running) | <ApiBadge kind="command" /> | — | — | 是否在运行 |
+| [`query_logs`](#query_logs) | <ApiBadge kind="command" /> | `10000 ms` | — | 历史日志 |
+| [`query_metrics`](#query_metrics) | <ApiBadge kind="command" /> | `10000 ms` | — | 历史指标 |
+| [`query_metrics_page`](#query_metrics_page) | <ApiBadge kind="command" /> | `10000 ms` | — | 分页历史指标 |
+| [`get_store`](#get_store) | <ApiBadge kind="command" /> | `10000 ms` | — | 存储快照 |
 | [`get_config`](#get_config) | <ApiBadge kind="command" /> | — | — | 读配置 |
 | [`set_config`](#set_config) | <ApiBadge kind="command" /> | — | — | 整份写回 |
+| [`edit_config`](#edit_config) | <ApiBadge kind="command" /> | — | — | 回调里改配置 |
 
 头文件：`<fabot/services.hpp>`、`<fabot/services/obs_collector.hpp>`。
 
@@ -78,7 +83,7 @@ int main() {
 
 ### start
 
-<ApiMetaBar kind="command" timeout="25000 ms" />
+<ApiMetaBar kind="command" />
 
 ```cpp
 void start();
@@ -86,7 +91,7 @@ void start();
 
 ### stop
 
-<ApiMetaBar kind="command" timeout="25000 ms" />
+<ApiMetaBar kind="command" />
 
 ```cpp
 void stop();
@@ -94,18 +99,18 @@ void stop();
 
 ### restart
 
-<ApiMetaBar kind="command" timeout="25000 ms" />
+<ApiMetaBar kind="command" />
 
 ```cpp
 void restart();
 ```
 
-### state
+### status
 
 <ApiMetaBar kind="command" />
 
 ```cpp
-[[nodiscard]] fabot::client::ServiceState state() const;
+[[nodiscard]] fabot::client::ServiceState status() const;
 ```
 
 没有该服务的行时，快照只填 `service_id`（`fabot_obs_collector`）。字段见 [平台服务概览](./index.md)。
@@ -117,6 +122,133 @@ void restart();
 ```cpp
 [[nodiscard]] bool is_running() const;
 ```
+
+### query_logs
+
+<ApiMetaBar kind="command" timeout="10000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] std::vector<std::unique_ptr<::fabot::telemetry::LogRecord>> query_logs(
+    const std::string& unit = "", const std::string& slot = "",
+    const std::string& min_level = "", std::uint32_t limit = 200,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
+
+[[nodiscard]] ::fabot::obs_collector::LogHistory query_logs(
+    const ::fabot::obs_collector::LogQuery& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
+```
+
+空字符串表示不按该项过滤。便捷重载返回 `LogRecord` 列表；request 重载返回 `LogHistory`。`LogRecord` 成员：
+
+| 成员 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `ts_us` | `uint64_t` | `0` | 时间，微秒 |
+| `level` | `string` | `""` | 级别 |
+| `component` | `string` | `""` | 组件 |
+| `action` | `string` | `""` | 动作 |
+| `message` | `string` | `""` | 正文 |
+| `trace_id` | `string` | `""` | 跟踪 id |
+| `node_id` | `string` | `""` | 节点 |
+| `instance_id` | `string` | `""` | 实例 |
+| `component_id` | `string` | `""` | 组件 id |
+| `method` | `string` | `""` | 方法 |
+| `operation_id` | `string` | `""` | 操作 id |
+| `channel_id` | `string` | `""` | 通道 id |
+| `error_category` | `string` | `""` | 错误类别 |
+| `attrs` | `vector<unique_ptr<KeyValue>>` | 空 | 附加键值 |
+| `identity` | `unique_ptr<RecordIdentity>` | 空 | 记录身份 |
+| `code` | `uint32_t` | `0` | 代码 |
+| `src` | `string` | `""` | 来源 |
+| `seq` | `uint64_t` | `0` | 序号 |
+| `is_raw` | `bool` | `false` | 是否原始记录 |
+
+### query_metrics
+
+<ApiMetaBar kind="command" timeout="10000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] std::vector<std::unique_ptr<::fabot::telemetry::MetricRecord>> query_metrics(
+    const std::string& unit = "", const std::string& name = "",
+    std::uint32_t limit = 200,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
+
+[[nodiscard]] ::fabot::obs_collector::MetricHistory query_metrics(
+    const ::fabot::obs_collector::MetricQuery& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
+```
+
+按时间正序返回最新的匹配样本。空字符串表示不按该项过滤。`limit` 默认 200。采集器还会限制单次应答的编码大小。便捷重载直接返回 `MetricRecord` 列表；request 重载返回 `MetricHistory`，记录在 `records` 里。`MetricRecord` 成员：
+
+| 成员 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `ts_us` | `uint64_t` | `0` | 采样时刻，微秒 |
+| `name` | `string` | `""` | 指标名 |
+| `type` | `fabot::telemetry::MetricType` | `UNKNOWN` | `UNKNOWN` / `GAUGE` / `COUNTER` / `HISTOGRAM` |
+| `value` | `unique_ptr<MetricValue>` | 空 | 采样值 |
+| `identity` | `unique_ptr<RecordIdentity>` | 空 | 记录身份 |
+| `start_ts_us` | `uint64_t` | `0` | 累计窗口起点，微秒 |
+| `labels` | `vector<unique_ptr<KeyValue>>` | 空 | 标签 |
+| `seq` | `uint64_t` | `0` | 序号 |
+
+`MetricValue` 的成员：`scalar`、`count`、`sum`、`minimum`、`maximum`、`bounds`、`counts`。Gauge 和 counter 读 `scalar`；histogram 读 `count` / `sum` / `minimum` / `maximum` / `bounds` / `counts`。
+
+`RecordIdentity` 的成员：`unit`、`domain`、`module_`、`source`。模块名的成员是 `module_`。`KeyValue` 的成员是 `key` 与 `value`。
+
+`MetricQuery` 的成员：`unit`、`name`、`limit`（默认 200）。
+
+### query_metrics_page
+
+<ApiMetaBar kind="command" timeout="10000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::obs_collector::MetricPage query_metrics_page(
+    const std::string& unit = "", const std::string& name = "",
+    std::uint32_t limit = 500, std::uint64_t start_us = 0, std::uint64_t end_us = 0,
+    const std::string& cursor = "",
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
+
+[[nodiscard]] ::fabot::obs_collector::MetricPage query_metrics_page(
+    const ::fabot::obs_collector::MetricPageQuery& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
+```
+
+两个重载都返回 `MetricPage`。取 `[start_us, end_us)` 内最新的匹配样本，时间是 UTC 纪元微秒。`0` 表示这一侧不设边界。`limit` 默认 500。把 `next_cursor` 和相同的过滤条件再传入，得到更早的样本。
+
+| 成员 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `records` | `vector<unique_ptr<MetricRecord>>` | 空 | 本页记录，时间正序 |
+| `next_cursor` | `string` | `""` | 下一页游标；空字符串表示没有更早的匹配 |
+
+`MetricPageQuery` 的成员：`unit`、`name`、`limit`（默认 500）、`start_us`、`end_us`、`cursor`。
+
+### get_store
+
+<ApiMetaBar kind="command" timeout="10000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::obs_collector::ObsStore get_store(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
+
+[[nodiscard]] ::fabot::obs_collector::ObsStore get_store(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
+```
+
+**返回** `ObsStore`：
+
+| 成员 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `root` | `string` | `""` | 数据根目录 |
+| `quota_percent` | `double` | `0.0` | 配额百分比 |
+| `quota_bytes` | `uint64_t` | `0` | 配额字节 |
+| `used_bytes` | `uint64_t` | `0` | 已用字节 |
+| `directories` | `vector<unique_ptr<ObsDirectory>>` | 空 | 各类目录占用 |
+| `freezes` | `vector<unique_ptr<ObsFreeze>>` | 空 | 冻帧文件 |
+| `freezes_truncated` | `bool` | `false` | 冻帧列表是否被截断 |
+
+`ObsDirectory`：`name`、`bytes`（`uint64_t`，默认 `0`）、`files`（`uint32_t`，默认 `0`）。
+
+`ObsFreeze`：`file`、`bytes`（默认 `0`）、`modified_us`（默认 `0`）、`code`（默认 `0`）、`source`。
 
 ### get_config
 
@@ -136,13 +268,23 @@ void set_config(const fabot::services::obs_collector::ObsCollectorConfig& config
 
 整份写回，返回 `void`。没有 `only_domains`。新配置在下一次 `start()` 被进程读取。
 
+### edit_config
+
+<ApiMetaBar kind="command" />
+
+```cpp
+void edit_config(const std::function<void(fabot::services::obs_collector::ObsCollectorConfig&)>& change) const;
+```
+
+回调里改配置，再整份写回。
+
 ## 数据通道
 
 没有数据通道。
 
 ## 事件
 
-句柄上没有事件入口。进程状态走整机的 `service_state_changed`，见 [平台服务概览](./index.md)。
+`events()` 上有 `fault_changed` 与 `lifecycle_changed`。进程状态另走整机的 `service_state_changed`，见 [平台服务概览](./index.md)。
 
 ## 数据类型与枚举
 

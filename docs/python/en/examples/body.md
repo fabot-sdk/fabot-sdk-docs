@@ -2,7 +2,7 @@
 title: Body example
 status: draft
 owner: fabot-core
-updated: 2026-11-19
+updated: 2026-12-24
 ---
 
 # Body example
@@ -76,4 +76,14 @@ try:
         print(frame.sequence, frame.payload.z)
 finally:
     ch.close()
+```
+
+## Pose and velocity servo
+
+```python
+from fabot.types import Pose3d, Vector3d
+
+pose = Pose3d(x=0.05, y=0.0, z=0.10, qw=1.0, frame_id="base_link")
+robot.body.servo_pose(pose, end_frame="tool_tip")
+robot.body.servo_twist(linear=Vector3d(x=0.0, y=0.0, z=0.0), angular=Vector3d(x=0.0, y=0.0, z=0.0))
 ```

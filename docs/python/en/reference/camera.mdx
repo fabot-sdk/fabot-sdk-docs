@@ -1,9 +1,9 @@
 ---
 title: Camera
 status: draft
-description: "Camera capability reference: one API shared by five slots. Session control, streams and capture, calibration and imaging, shared-memory or inline transport, 12 channels, and the status-bag fields."
+description: "Camera capability reference: one API shared by five slots. Session control, streams and capture, calibration and imaging, shared-memory or inline transport, 15 channels, and the status-bag fields."
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-17
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -19,9 +19,9 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   importPath="from fabot.capabilities.camera import StreamKind, DeviceState, FrameTransportHint"
   summary="Color, depth, registered depth, infrared, confidence, point cloud, and IMU, plus calibration, imaging control, and one-shot multi-stream capture. Five slots share the API and stay independent."
   traits={[
-    { label: '8 Commands', kind: 'command' },
+    { label: '9 Commands', kind: 'command' },
     { label: 'No Operations', kind: 'neutral' },
-    { label: '12 Channels', kind: 'channel' },
+    { label: '15 Channels', kind: 'channel' },
     { label: '3 Frame Properties', kind: 'property' },
     { label: 'Has status()', kind: 'property' },
   ]}
@@ -42,6 +42,7 @@ flowchart LR
 ```
 
 - **Session, streams, and capture are three layers.** `open` / `close` / `get_state` own the session. Streams are the color, depth, infrared, and IMU outputs. `capture` returns one `FrameSet`. Channels keep pushing the same kind of data.
+- **JPEG is a separate grab path.** `capture_compressed` grabs one JPEG from an open session. `color_compressed`, `depth_compressed`, and `registered_depth_compressed` keep delivering `CompressedImage`. A depth JPEG is false color over 0.2–5 m; ranging still reads the raw depth channel.
 - **Spatial registration and time pairing are different axes.** `registration_mode` decides whether depth aligned to color is produced. `enable_stream_sync` decides whether `FrameSet.sync_status` treats the streams as one instant. `depth` is always the raw depth optical frame. Aligned depth appears only on `registered_depth` and `FrameSet.registered_depth`.
 - **Transport.** `FrameTransportHint.AUTO` prefers shared memory when this host can map it, and otherwise asks for inline bytes. If reading the shared-memory pixels fails and the hint is not already `INLINE_REQUIRED`, the client switches to inline and retries once. `SHM_ONLY` asks for shared memory only, and still takes that same inline retry after a failed read. `INLINE_REQUIRED` puts pixels in the response and does not switch. An empty `client_boot_id` is filled with the local boot id before the call. `ImageFrame.data` is already the pixel bytes.
 - **These commands are not wrapped in `Outcome`.** Transport and timeout failures raise. A missing stream is `None` on `FrameSet`, or an `ImageFrame` whose `data` is empty.
@@ -97,7 +98,9 @@ with Robot.connect() as robot:
 
 | Entry | Kind | Default timeout | Resource | Summary |
 |------|------|----------|--------|------|
-| [`capture`](#capture) | <ApiBadge kind="command" /> | `8000 ms` | — | One multi-stream `FrameSet`; `timeout_ms` is also the call timeout |
+| [`capture`](#capture) | <ApiBadge kind="command" /> | `8000 ms` | — | One multi-stream `FrameSet`; `timeout_ms` is also the call timeout unless `rpc_timeout_ms` is set |
+| [`capture_compressed`](#capture_compressed) | <ApiBadge kind="command" /> | `8000 ms` | — | One JPEG from an open session; returns `CompressedImage` |
+| [`perf_frame_shm`](#perf_frame_shm) | <ApiBadge kind="neutral" /> | `1000 ms` | — | `frame_shm` probe: read a shared-memory frame of the given size and return `PingReport` |
 
 ### Channels and Events
 
@@ -105,6 +108,7 @@ with Robot.connect() as robot:
 |------|------|------|
 | [`frameset`](#frameset) | <ApiBadge kind="channel" /> | Multi-stream snapshot; payload is `FrameSet` |
 | [`color`](#color) / [`depth`](#depth) / [`registered_depth`](#registered_depth) | <ApiBadge kind="channel" /> | Color, raw depth, aligned depth; payload is `ImageFrame` |
+| [`color_compressed`](#color_compressed) / [`depth_compressed`](#depth_compressed) / [`registered_depth_compressed`](#registered_depth_compressed) | <ApiBadge kind="channel" /> | JPEG of color, depth, and aligned depth; payload is `CompressedImage` |
 | [`infrared`](#infrared) / [`infrared_left`](#infrared_left) / [`infrared_right`](#infrared_right) / [`confidence`](#confidence) | <ApiBadge kind="channel" /> | Infrared and confidence; payload is `ImageFrame` |
 | [`points`](#points) / [`imu`](#imu) | <ApiBadge kind="channel" /> | Point cloud `PointCloud`, IMU `ImuSample` |
 | [`rtsp`](#rtsp) / [`webrtc`](#webrtc) | <ApiBadge kind="channel" /> | Preview endpoints; read `info` for `MediaEndpoint` |
@@ -254,10 +258,10 @@ state = cam.set_imaging(
 
 <ApiMetaBar kind="command" timeout="8000 ms" />
 
-Grab one multi-stream set. `timeout_ms` is stored on the capture options and is also the call timeout. Both default to `8000`. This call does not take `camera_device`.
+Grab one multi-stream set. `timeout_ms` is stored on the capture options and, when `rpc_timeout_ms` is omitted, is also the call timeout. Both default to `8000`. This call does not take `camera_device`.
 
 ```python
-capture(*, streams: list[StreamKind] | None = None, wait_for_fresh: bool = True, max_age_ms: int = 500, timeout_ms: int = 8000, transport_hint: FrameTransportHint = FrameTransportHint.AUTO, client_boot_id: str = "") -> FrameSet
+capture(*, streams: list[StreamKind] | None = None, wait_for_fresh: bool = True, max_age_ms: int = 500, timeout_ms: int = 8000, transport_hint: FrameTransportHint = FrameTransportHint.AUTO, client_boot_id: str = "", rpc_timeout_ms: int | None = None) -> FrameSet
 ```
 
 | Parameter | Type | Required / default | Summary |
@@ -265,15 +269,62 @@ capture(*, streams: list[StreamKind] | None = None, wait_for_fresh: bool = True,
 | `streams` | `list[StreamKind] \| None` | `None` | Streams to grab; `None` leaves the field unset so the device returns what is available |
 | `wait_for_fresh` | `bool` | `True` | Wait for a new frame |
 | `max_age_ms` | `int` | `500` | Oldest acceptable cached frame, milliseconds |
-| `timeout_ms` | `int` | `8000` | Capture wait and call timeout, milliseconds |
+| `timeout_ms` | `int` | `8000` | Capture wait, milliseconds. Also the call timeout when `rpc_timeout_ms` is omitted |
 | `transport_hint` | `FrameTransportHint` | `AUTO` | Shared memory or inline |
 | `client_boot_id` | `str` | `""` | Client boot id; empty is filled with the local value before send |
+| `rpc_timeout_ms` | `int \| None` | `None` | RPC timeout in milliseconds. `None` uses `timeout_ms`. A value overrides only the call timeout |
 
 **Returns**: [`FrameSet`](#type-frameset). A missing stream is `None`.
 
+#### capture_compressed
+
+<ApiMetaBar kind="command" timeout="8000 ms" />
+
+Grab one JPEG from an open session and return [`CompressedImage`](#compressedimage). `stream` accepts only `COLOR`, `DEPTH`, and `REGISTERED_DEPTH`, and defaults to `COLOR`. This call does not take `camera_device`.
+
+`max_edge` of `0` keeps the original size. Any other value scales down uniformly and does not scale up. `jpeg_quality` is 1 through 100, default `85`. Freshness and the wait limit follow the capture options: `wait_for_fresh` defaults to `False`, so an image from the last `max_age_ms` (500 ms) is acceptable. `timeout_ms` is stored on the request and, when `rpc_timeout_ms` is omitted, is also the call timeout.
+
+`reuse_ms` reuses a JPEG produced with the same parameters. The age is the time since the source frame arrived on the host. `0` reuses only that same frame. Reuse across frames is capped at 100 ms, still limited by `max_age_ms`, and disabled when `wait_for_fresh` is true.
+
+```python
+capture_compressed(*, stream: StreamKind = StreamKind.COLOR, max_edge: int = 0, jpeg_quality: int = 85, wait_for_fresh: bool = False, max_age_ms: int = 500, timeout_ms: int = 8000, reuse_ms: int = 0, rpc_timeout_ms: int | None = None) -> CompressedImage
+```
+
+| Parameter | Type | Required / default | Summary |
+|------|------|-------------|------|
+| `stream` | [`StreamKind`](#streamkind) | `COLOR` | Only `COLOR`, `DEPTH`, or `REGISTERED_DEPTH` |
+| `max_edge` | `int` | `0` | `0` keeps the original size; any other value scales down and does not scale up |
+| `jpeg_quality` | `int` | `85` | 1 through 100 |
+| `wait_for_fresh` | `bool` | `False` | Wait for a new frame. `True` disables `reuse_ms` |
+| `max_age_ms` | `int` | `500` | Oldest acceptable image, milliseconds; also limits `reuse_ms` |
+| `timeout_ms` | `int` | `8000` | Wait limit, milliseconds. Also the call timeout when `rpc_timeout_ms` is omitted |
+| `reuse_ms` | `int` | `0` | Reuse window for a same-parameter JPEG, milliseconds. `0` reuses only the same frame; cross-frame reuse stays within 100 ms |
+| `rpc_timeout_ms` | `int \| None` | `None` | RPC timeout in milliseconds. `None` uses `timeout_ms`. A value overrides only the call timeout |
+
+**Returns**: [`CompressedImage`](#compressedimage)
+
+#### perf_frame_shm
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Reads one shared-memory frame of the requested size through the `frame_shm` ping probe. It is not a session command and does not take `camera_device`. A response without a shared-memory handle raises `ValueError`. The read time is stored on the sample as `shm_read_us` and the byte count as `byte_count`. `PingReport` percentiles are still computed from `rtt_us`.
+
+```python
+perf_frame_shm(*, width: int = 640, height: int = 480, format: PixelFormat = PixelFormat.RGB8, timeout_ms: int = 1000) -> PingReport
+```
+
+| Parameter | Type | Required / default | Summary |
+|------|------|-------------|------|
+| `width` | `int` | `640` | Probe frame width, pixels |
+| `height` | `int` | `480` | Probe frame height, pixels |
+| `format` | [`PixelFormat`](#pixelformat) | `RGB8` | Pixel format |
+| `timeout_ms` | `int` | `1000` | Probe timeout, milliseconds, must be ≥ 0 |
+
+**Returns**: `PingReport` (the sample is in `samples`)
+
 ## Channels
 
-Opening a channel takes a lease. Image, point-cloud, IMU, and `frameset` channels support `frames()`, `next()`, `renew()`, `close()`, and `with`. `frames(poll_timeout_ms=1000)` polls for 1000 ms by default. `next()` waits 5 seconds when both timeout arguments are omitted, and returns the payload directly. `rtsp` / `webrtc` have no frame iterator; read `info`. The default is `qos_profile="latest"`. See [Events and channels](../usage/data/events-channels.md).
+Opening a channel takes a lease. Image, point-cloud, IMU, `frameset`, and compressed JPEG channels support `frames()`, `next()`, `renew()`, `close()`, and `with`. `frames(poll_timeout_ms=1000)` polls for 1000 ms by default. `next()` waits 5 seconds when both timeout arguments are omitted, and returns the payload directly. `rtsp` / `webrtc` have no frame iterator; read `info`. The default is `qos_profile="latest"`. See [Events and channels](../usage/data/events-channels.md).
 
 The frame envelope is defined once. Business fields live on the payload type.
 
@@ -294,6 +345,9 @@ The frame envelope is defined once. Business fields live on the payload type.
 | [`infrared_left`](#infrared_left) | `InfraredLeftChannel` | [`ImageFrame`](#imageframe) | Left infrared |
 | [`infrared_right`](#infrared_right) | `InfraredRightChannel` | [`ImageFrame`](#imageframe) | Right infrared |
 | [`confidence`](#confidence) | `ConfidenceChannel` | [`ImageFrame`](#imageframe) | Confidence |
+| [`color_compressed`](#color_compressed) | `ColorCompressedChannel` | [`CompressedImage`](#compressedimage) | Color JPEG |
+| [`depth_compressed`](#depth_compressed) | `DepthCompressedChannel` | [`CompressedImage`](#compressedimage) | Depth JPEG, false-color preview |
+| [`registered_depth_compressed`](#registered_depth_compressed) | `RegisteredDepthCompressedChannel` | [`CompressedImage`](#compressedimage) | Aligned-depth JPEG, false-color preview |
 | [`points`](#points) | `PointsChannel` | [`PointCloud`](#pointcloud) | Point cloud |
 | [`imu`](#imu) | `ImuChannel` | [`ImuSample`](#imusample) | IMU |
 | [`rtsp`](#rtsp) | `RtspChannel` | [`MediaEndpoint`](#mediaendpoint) | `info`, not a frame iterator |
@@ -385,6 +439,36 @@ confidence(qos_profile: str = "latest") -> ConfidenceChannel
 ```
 
 The payload is [`ImageFrame`](#imageframe). Read it the same way as [`color`](#color).
+
+#### color_compressed
+
+<ApiMetaBar kind="channel" />
+
+Keeps delivering color JPEG. The `frames()` payload and the `next()` return value are both [`CompressedImage`](#compressedimage). Read it the same way as [`color`](#color).
+
+```python
+color_compressed(qos_profile: str = "latest") -> ColorCompressedChannel
+```
+
+#### depth_compressed
+
+<ApiMetaBar kind="channel" />
+
+Keeps delivering depth JPEG. Depth here is false color over 0.2–5 m. Ranging still reads raw [`depth`](#depth).
+
+```python
+depth_compressed(qos_profile: str = "latest") -> DepthCompressedChannel
+```
+
+#### registered_depth_compressed
+
+<ApiMetaBar kind="channel" />
+
+Keeps delivering JPEG of depth aligned to color. This is also a false-color preview. Ranging still reads the raw depth channel.
+
+```python
+registered_depth_compressed(qos_profile: str = "latest") -> RegisteredDepthCompressedChannel
+```
 
 #### points
 
@@ -718,6 +802,42 @@ Request body for `capture`. The convenience call fills these fields. On Python, 
 | `transport_hint` | [`FrameTransportHint`](#frametransporthint) | `AUTO` | Transport |
 | `client_boot_id` | `str \| None` | `None` | Client boot id |
 
+#### CompressedImage
+
+A standalone JPEG. Sequence, timestamp, and optical frame follow the source frame. `width` / `height` are the encoded size. `format` defaults to `JPEG`. A depth image is false color over 0.2–5 m; ranging still reads the raw depth channel. `data` holds the JPEG bytes and defaults to `None`.
+
+| Field | Type | Default | Summary |
+|------|------|------|------|
+| `slot` | `str \| None` | `None` | Slot id |
+| `stream` | [`StreamKind`](#streamkind) | `UNKNOWN` | Stream |
+| `registered_to` | [`StreamKind`](#streamkind) | `UNKNOWN` | Registration target |
+| `sequence` | `int` | `0` | Sequence, copied from the source frame |
+| `frame_id` | `str \| None` | `None` | Optical frame, copied from the source frame |
+| `stamp_ns` | `int` | `0` | Timestamp in nanoseconds, copied from the source frame |
+| `clock_domain` | `str \| None` | `None` | Clock domain |
+| `clock_quality` | [`ClockQuality`](#clockquality) | `UNKNOWN` | Timestamp quality |
+| `calibration_generation` | `int` | `0` | Calibration generation |
+| `source_width` | `int` | `0` | Source-frame width, pixels |
+| `source_height` | `int` | `0` | Source-frame height, pixels |
+| `width` | `int` | `0` | Encoded width, pixels |
+| `height` | `int` | `0` | Encoded height, pixels |
+| `format` | [`PixelFormat`](#pixelformat) | `JPEG` | Pixel format |
+| `data` | bytes or `None` | `None` | JPEG file bytes |
+
+#### CompressedCaptureOptions
+
+Request body for `capture_compressed`. The convenience call fills these fields. When `rpc_timeout_ms` is omitted, Python also uses `timeout_ms` as the call timeout.
+
+| Field | Type | Default | Summary |
+|------|------|------|------|
+| `stream` | [`StreamKind`](#streamkind) | `COLOR` | Only `COLOR`, `DEPTH`, or `REGISTERED_DEPTH` |
+| `max_edge` | `int` | `0` | `0` keeps the original size; any other value scales down and does not scale up |
+| `jpeg_quality` | `int` | `85` | 1 through 100 |
+| `wait_for_fresh` | `bool` | `False` | Wait for a new frame. `True` disables `reuse_ms` |
+| `max_age_ms` | `int` | `500` | Oldest acceptable image, milliseconds |
+| `timeout_ms` | `int` | `8000` | Wait limit, milliseconds |
+| `reuse_ms` | `int` | `0` | Reuse window for a same-parameter JPEG, milliseconds. `0` reuses only the same frame; cross-frame reuse stays within 100 ms and is still limited by `max_age_ms` |
+
 #### PointCloud
 
 `positions` is a packed float coordinate sequence. `colors` is packed color bytes. The type does not define a stride or channel order beyond `decimation`.
@@ -958,7 +1078,7 @@ Fields are in [Shared types and enums](./types.md).
 
 | Resource | Policy | Holders | Unlocked |
 |------|------|----------|----------|
-| `camera_device` | `queue` | `open`, `close`, `set_imaging` | `get_info`, `get_state`, `capture`, `get_calibration`, `get_imaging`, every channel |
+| `camera_device` | `queue` | `open`, `close`, `set_imaging` | `get_info`, `get_state`, `capture`, `capture_compressed`, `perf_frame_shm`, `get_calibration`, `get_imaging`, every channel |
 
 Each of the five slots has its own queue, so they can stream together. Holders on one slot run in submission order.
 

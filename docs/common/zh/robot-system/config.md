@@ -2,7 +2,7 @@
 title: 机器人系统配置
 status: draft
 owner: fabot-core
-updated: 2026-11-20
+updated: 2026-12-24
 ---
 
 # 机器人系统配置
@@ -98,9 +98,10 @@ data/config/current/
 ```console
 $ fabot status
 $ fabot doctor
+$ fabot start           # 新装后业务空闲时，按当前配置启动业务
 ```
 
-`doctor` 任一项 fail 时先按它给出的命令修复，再看下面的配置。
+新装后管理服务已在线，业务空闲。`doctor` 任一项 fail 时先按它给出的命令修复，再看下面的配置。需要机器人动起来做后面的绑定时，先 `fabot start`。
 
 ### 2. 绑定相机
 
@@ -157,7 +158,7 @@ $ fabot obs clean                   # 清理超过保留期的记录
 
 - 采集日志在 `$OBS_ROOT/<unit>/<日期>/log.jsonl`；原始 `stdout` / `stderr` 只在 `FABOT_LOG_RAW_FILES` 打开时才写。
 - 不要到 `/var/log/fabot` 或 `/var/lib/fabot` 找产品日志，当前安装形态不用这两个路径。
-- 应用侧读同样的数据用 `robot.logs` 与 `robot.obs`，见 [日志、指标与可观测性](../python/usage/diagnostics/observability.md)。
+- 应用侧读同样的数据用 `robot.logs` 与 `robot.services.obs_collector`，见 [日志、指标与可观测性](../python/usage/diagnostics/observability.md)。
 
 ## 升级之后
 

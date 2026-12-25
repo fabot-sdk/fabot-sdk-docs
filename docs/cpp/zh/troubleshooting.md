@@ -2,12 +2,12 @@
 title: 故障排除
 status: draft
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-17
 ---
 
 # 故障排除
 
-按症状组织的 C++ 排查条目。通用定位手段：同步调用失败抛 `std::runtime_error`（只带 message），要诊断码走传输层 `Result::error().code`；整机状态用 `robot.state()`，故障用 `robot.faults()`。
+按症状组织的 C++ 排查条目。通用定位手段：同步调用失败抛 `fabot::client::SdkError`（`std::runtime_error` 子类），诊断码在 `code`，失败原因与排查建议在 `diagnostics.description` 与 `diagnostics.advice`（传输层读 `Result::error()` 的同名字段），见 [错误处理](./usage/diagnostics/errors.md)；整机状态用 `robot.status()`，故障用 `robot.faults()`。
 
 ## 连不上
 
@@ -28,7 +28,7 @@ updated: 2026-12-09
 
 - 槽位未启用、未标记必需，或没有绑定适配器——`wait_ready` 只等这三者都满足的槽位；
 - 显式传槽位缩小范围：`robot.wait_ready({"left_arm"})`；
-- 查看 `robot.state().health` 与 `robot.faults()` 定位是哪个域出了问题。
+- 查看 `robot.status().health` 与 `robot.faults()` 定位是哪个域出了问题。
 
 ## 调用抛 std::logic_error
 

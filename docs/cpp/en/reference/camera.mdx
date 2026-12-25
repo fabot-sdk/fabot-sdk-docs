@@ -1,9 +1,9 @@
 ---
 title: Camera
 status: draft
-description: "C++ camera capability reference: dual overloads for session, capture, calibration, and imaging on CameraProxy, 12 channels, plus the status bag, faults, and the camera_device queue."
+description: "C++ camera capability reference: dual overloads for session, capture, calibration, and imaging on CameraProxy, 15 channels, plus the status bag, faults, and the camera_device queue."
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-17
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -19,9 +19,9 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   importPath="#include <fabot/capabilities/camera/camera_proxy.hpp>"
   summary="fabot::camera::CameraProxy covers color, depth, registered depth, infrared, confidence, point cloud, and IMU, plus calibration, imaging, and one-shot multi-stream capture. Five slots share the API and stay independent. Every command has a convenience overload and a request-struct overload."
   traits={[
-    { label: '8 Commands · Dual Overloads', kind: 'command' },
+    { label: '9 Commands · Dual Overloads', kind: 'command' },
     { label: 'No Operations', kind: 'neutral' },
-    { label: '12 Channels', kind: 'channel' },
+    { label: '15 Channels', kind: 'channel' },
     { label: 'Has get_slot_status()', kind: 'property' },
   ]}
 />
@@ -41,11 +41,12 @@ flowchart LR
 ```
 
 - **Session, streams, and capture are three layers.** `open` / `close` / `get_state` own the session. Streams are the live color, depth, infrared, and IMU outputs. `capture` returns one `FrameSet`. Image channels deliver frames through `on_frame`.
+- **JPEG is a separate grab path.** `capture_compressed` grabs one JPEG from an open session. `color_compressed`, `depth_compressed`, and `registered_depth_compressed` deliver `CompressedImage` through `on_frame`. A depth JPEG is false color over 0.2–5 m; ranging still reads the raw depth channel.
 - **Spatial registration and time pairing are different axes.** `registration_mode` decides whether depth aligned to color is produced. `enable_stream_sync` decides `FrameSet.sync_status`. `depth` is always the raw depth optical frame. Aligned depth appears only on `registered_depth` and `FrameSet.registered_depth`.
 - **Transport.** `FrameTransportHint::AUTO` prefers shared memory when this host can map it, and otherwise asks for inline bytes. If reading the shared-memory pixels fails and the hint is not already `INLINE_REQUIRED`, the client switches to inline and retries once. `SHM_ONLY` asks for shared memory only, and still takes that same inline retry after a failed read. `INLINE_REQUIRED` puts pixels in the response. An empty `client_boot_id` is filled with the local boot id before the call. `ImageFrame::data` is already the pixel bytes.
 - **Error model.** Synchronous transport or timeout failures throw. These commands do not return an `outcome` wrapper. A missing stream is an empty `std::unique_ptr` on `FrameSet`, or an empty `data` vector. Check before dereferencing.
 - **Units.** `stamp_ns` and the other `*_ns` fields are nanoseconds; `0` means latest. Exposure is microseconds. `temperature_c` is degrees Celsius. Depth is meters. `depth_scale` is meters per LSB. IMU linear acceleration is m/s² and angular velocity is rad/s.
-- **Timeouts** are `std::chrono::milliseconds`. `capture` has two clocks: `timeout_ms` inside the request (default 8000) and the call `timeout` (default 10000 ms).
+- **Timeouts** are `std::chrono::milliseconds`. `capture` stores `timeout_ms` (default 8000) on the request. The call timeout is `rpc_timeout`, and when it is omitted the call uses `timeout_ms`.
 
 `SessionState` is what the session commands return. [`Status`](#status) comes from `get_slot_status()` plus `parse_status`, and it is a different object.
 
@@ -114,7 +115,9 @@ int main() {
 
 | Entry | Kind | Default timeout | Resource | Summary |
 |------|------|----------|--------|------|
-| [`capture`](#capture) | <ApiBadge kind="command" /> | `10000 ms` | — | One `FrameSet`. Request wait defaults to 8000 ms; call timeout defaults to 10000 ms |
+| [`capture`](#capture) | <ApiBadge kind="command" /> | `8000 ms` | — | One `FrameSet`. `timeout_ms` defaults to 8000; an omitted `rpc_timeout` uses that as the call timeout |
+| [`capture_compressed`](#capture_compressed) | <ApiBadge kind="command" /> | `8000 ms` | — | One JPEG from an open session; returns `CompressedImage` |
+| [`perf_frame_shm`](#perf_frame_shm) | <ApiBadge kind="neutral" /> | `1000 ms` | — | `frame_shm` probe; returns `PingReport` |
 
 ### Channels and Events
 
@@ -122,6 +125,7 @@ int main() {
 |------|------|------|
 | [`frameset`](#frameset) | <ApiBadge kind="channel" /> | Multi-stream snapshot; payload is `FrameSet` |
 | [`color`](#color) / [`depth`](#depth) / [`registered_depth`](#registered_depth) | <ApiBadge kind="channel" /> | Color, raw depth, aligned depth |
+| [`color_compressed`](#color_compressed) / [`depth_compressed`](#depth_compressed) / [`registered_depth_compressed`](#registered_depth_compressed) | <ApiBadge kind="channel" /> | JPEG of color, depth, and aligned depth; payload is `CompressedImage` |
 | [`infrared`](#infrared) / [`infrared_left`](#infrared_left) / [`infrared_right`](#infrared_right) / [`confidence`](#confidence) | <ApiBadge kind="channel" /> | Infrared and confidence |
 | [`points`](#points) / [`imu`](#imu) | <ApiBadge kind="channel" /> | Point cloud and IMU |
 | [`rtsp`](#rtsp) / [`webrtc`](#webrtc) | <ApiBadge kind="channel" /> | Preview endpoints; `info()` returns `MediaEndpoint` |
@@ -296,42 +300,105 @@ auto applied = cam.set_imaging(
 
 #### capture
 
-<ApiMetaBar kind="command" timeout="10000 ms" overloads="Dual overloads" />
+<ApiMetaBar kind="command" timeout="8000 ms" overloads="Dual overloads" />
 
-Grab one multi-stream set. This call does not take `camera_device`. `streams` has no default; the list you pass is stored on the request. An empty brace argument is ambiguous between the two overloads. Use a named `std::vector<StreamKind>` or a named `CaptureOptions`.
+Grab one multi-stream set. This call does not take `camera_device`. `streams` defaults to an empty vector. `capture({})` can still match both overloads; use a named `std::vector<StreamKind>` or a named `CaptureOptions`.
 
 ```cpp
 [[nodiscard]] ::fabot::camera::FrameSet capture(
-    const std::vector<::fabot::camera::StreamKind>& streams,
+    const std::vector<::fabot::camera::StreamKind>& streams = {},
     bool wait_for_fresh = true,
     std::uint32_t max_age_ms = 500,
     std::uint32_t timeout_ms = 8000,
     ::fabot::camera::FrameTransportHint transport_hint =
         ::fabot::camera::FrameTransportHint::AUTO,
     const std::string& client_boot_id = "",
-    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
+    std::optional<std::chrono::milliseconds> rpc_timeout = std::nullopt) const;
 
 [[nodiscard]] ::fabot::camera::FrameSet capture(
     const ::fabot::camera::CaptureOptions& request,
-    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
+    std::optional<std::chrono::milliseconds> rpc_timeout = std::nullopt) const;
 ```
 
 | Parameter | Type | Required / default | Summary |
 |------|------|-------------|------|
-| `streams` | `const std::vector<StreamKind>&` | <ApiBadge kind="required" /> | Streams to grab |
+| `streams` | `const std::vector<StreamKind>&` | `{}` | Streams to grab; an empty vector leaves the choice unset |
 | `wait_for_fresh` | `bool` | `true` | Wait for a new frame |
 | `max_age_ms` | `std::uint32_t` | `500` | Oldest acceptable cached frame, milliseconds |
 | `timeout_ms` | `std::uint32_t` | `8000` | Capture wait stored on the request, milliseconds |
 | `transport_hint` | `FrameTransportHint` | `AUTO` | Shared memory or inline |
 | `client_boot_id` | `const std::string&` | `""` | Empty is filled with the local boot id before send |
 | `request` | `const CaptureOptions&` | <ApiBadge kind="required" /> | Request overload |
-| `timeout` | `std::chrono::milliseconds` | `10000 ms` | Call timeout, separate from `timeout_ms` |
+| `rpc_timeout` | `std::optional<std::chrono::milliseconds>` | `nullopt` | Call timeout. Omitted means the request's `timeout_ms` |
 
 **Returns**: [`FrameSet`](#type-frameset). A missing stream is an empty `unique_ptr`.
 
+#### capture_compressed
+
+<ApiMetaBar kind="command" timeout="8000 ms" overloads="Dual overloads" />
+
+Grab one JPEG from an open session and return [`CompressedImage`](#compressedimage). `stream` accepts only `COLOR`, `DEPTH`, and `REGISTERED_DEPTH`, and defaults to `COLOR`. This call does not take `camera_device`.
+
+`max_edge` of `0` keeps the original size. Any other value scales down uniformly and does not scale up. `jpeg_quality` is 1 through 100, default `85`. Freshness and the wait limit follow the capture options: `wait_for_fresh` defaults to `false`, so an image from the last `max_age_ms` (500 ms) is acceptable. `timeout_ms` is stored on the request. An omitted `rpc_timeout` uses that value as the call timeout.
+
+`reuse_ms` reuses a JPEG produced with the same parameters. The age is the time since the source frame arrived on the host. `0` reuses only that same frame. Reuse across frames is capped at 100 ms, still limited by `max_age_ms`, and disabled when `wait_for_fresh` is true.
+
+```cpp
+[[nodiscard]] ::fabot::camera::CompressedImage capture_compressed(
+    ::fabot::camera::StreamKind stream = ::fabot::camera::StreamKind::COLOR,
+    std::uint32_t max_edge = 0,
+    std::uint8_t jpeg_quality = 85,
+    bool wait_for_fresh = false,
+    std::uint32_t max_age_ms = 500,
+    std::uint32_t timeout_ms = 8000,
+    std::uint32_t reuse_ms = 0,
+    std::optional<std::chrono::milliseconds> rpc_timeout = std::nullopt) const;
+
+[[nodiscard]] ::fabot::camera::CompressedImage capture_compressed(
+    const ::fabot::camera::CompressedCaptureOptions& request,
+    std::optional<std::chrono::milliseconds> rpc_timeout = std::nullopt) const;
+```
+
+| Parameter | Type | Required / default | Summary |
+|------|------|-------------|------|
+| `stream` | `StreamKind` | `COLOR` | Only `COLOR`, `DEPTH`, or `REGISTERED_DEPTH` |
+| `max_edge` | `std::uint32_t` | `0` | `0` keeps the original size; any other value scales down and does not scale up |
+| `jpeg_quality` | `std::uint8_t` | `85` | 1 through 100 |
+| `wait_for_fresh` | `bool` | `false` | Wait for a new frame. `true` disables `reuse_ms` |
+| `max_age_ms` | `std::uint32_t` | `500` | Oldest acceptable image, milliseconds; also limits `reuse_ms` |
+| `timeout_ms` | `std::uint32_t` | `8000` | Wait limit stored on the request, milliseconds |
+| `reuse_ms` | `std::uint32_t` | `0` | Reuse window for a same-parameter JPEG, milliseconds. `0` reuses only the same frame; cross-frame reuse stays within 100 ms |
+| `request` | `const CompressedCaptureOptions&` | <ApiBadge kind="required" /> | Request overload |
+| `rpc_timeout` | `std::optional<std::chrono::milliseconds>` | `nullopt` | Call timeout. Omitted means the request's `timeout_ms` |
+
+**Returns**: [`CompressedImage`](#compressedimage)
+
+#### perf_frame_shm
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Reads one shared-memory frame of the requested size through the `frame_shm` ping probe. It is not a session command and does not take `camera_device`. A response without a shared-memory handle throws `std::invalid_argument`. The read time is stored on the sample as `shm_read_us` and the byte count as `byte_count`. `PingReport` percentiles are still computed from `rtt_us`.
+
+```cpp
+[[nodiscard]] fabot::client::PingReport perf_frame_shm(
+    std::uint32_t width = 640,
+    std::uint32_t height = 480,
+    ::fabot::camera::PixelFormat format = ::fabot::camera::PixelFormat::RGB8,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+| Parameter | Type | Required / default | Summary |
+|------|------|-------------|------|
+| `width` | `std::uint32_t` | `640` | Probe frame width, pixels |
+| `height` | `std::uint32_t` | `480` | Probe frame height, pixels |
+| `format` | `PixelFormat` | `RGB8` | Pixel format |
+| `timeout` | `std::chrono::milliseconds` | `1000 ms` | Probe timeout |
+
+**Returns**: `fabot::client::PingReport`
+
 ## Channels
 
-Opening a channel takes a lease. Image, point-cloud, IMU, and `frameset` channels expose `id()`, `descriptor()`, `on_frame(cb)`, `renew()`, and `close()`. The callback argument is `std::variant<Frame, OperationError>`. `rtsp` / `webrtc` have no `on_frame`; read the endpoint with `info()`. The default is `qos = fabot::client::QosProfile::Latest`.
+Opening a channel takes a lease. Image, point-cloud, IMU, `frameset`, and compressed JPEG channels expose `id()`, `descriptor()`, `on_frame(cb)`, `renew()`, and `close()`. The callback argument is `std::variant<Frame, OperationError>`. `rtsp` / `webrtc` have no `on_frame`; read the endpoint with `info()`. The default is `qos = fabot::client::QosProfile::Latest`.
 
 The frame envelope is defined once: `channel_id` (`std::string`), `sequence` (`std::uint64_t`), `timestamp_us` (`std::uint64_t`), and `payload` (the type in the table, stored by value).
 
@@ -345,6 +412,9 @@ The frame envelope is defined once: `channel_id` (`std::string`), `sequence` (`s
 | [`infrared_left`](#infrared_left) | `InfraredLeftChannel` | [`ImageFrame`](#imageframe) | Left infrared |
 | [`infrared_right`](#infrared_right) | `InfraredRightChannel` | [`ImageFrame`](#imageframe) | Right infrared |
 | [`confidence`](#confidence) | `ConfidenceChannel` | [`ImageFrame`](#imageframe) | Confidence |
+| [`color_compressed`](#color_compressed) | `ColorCompressedChannel` | [`CompressedImage`](#compressedimage) | Color JPEG |
+| [`depth_compressed`](#depth_compressed) | `DepthCompressedChannel` | [`CompressedImage`](#compressedimage) | Depth JPEG, false-color preview |
+| [`registered_depth_compressed`](#registered_depth_compressed) | `RegisteredDepthCompressedChannel` | [`CompressedImage`](#compressedimage) | Aligned-depth JPEG, false-color preview |
 | [`points`](#points) | `PointsChannel` | [`PointCloud`](#pointcloud) | Point cloud |
 | [`imu`](#imu) | `ImuChannel` | [`ImuSample`](#imusample) | IMU |
 | [`rtsp`](#rtsp) | `RtspChannel` | [`MediaEndpoint`](#mediaendpoint) | `info()`, no frame callback |
@@ -381,7 +451,7 @@ sub.reset();
 ch.close();
 ```
 
-The other image channels use the same shape with their own `*ChannelEvent` / `*ChannelFrame` types. The payload stays [`ImageFrame`](#imageframe). `points` carries [`PointCloud`](#pointcloud), `imu` carries [`ImuSample`](#imusample), and `frameset` carries [`FrameSet`](#type-frameset).
+The other raw image channels use the same shape with their own `*ChannelEvent` / `*ChannelFrame` types. The payload stays [`ImageFrame`](#imageframe). Compressed channels carry [`CompressedImage`](#compressedimage). `points` carries [`PointCloud`](#pointcloud), `imu` carries [`ImuSample`](#imusample), and `frameset` carries [`FrameSet`](#type-frameset).
 
 #### depth
 
@@ -438,6 +508,39 @@ Depth aligned to color. This stream can be empty when registration is off.
 
 ```cpp
 [[nodiscard]] ConfidenceChannel confidence(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+#### color_compressed
+
+<ApiMetaBar kind="channel" />
+
+Keeps delivering color JPEG. `ColorCompressedChannelFrame::payload` is [`CompressedImage`](#compressedimage). The callback shape matches [`color`](#color), with `ColorCompressedChannelEvent` / `ColorCompressedChannelFrame`.
+
+```cpp
+[[nodiscard]] ColorCompressedChannel color_compressed(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+#### depth_compressed
+
+<ApiMetaBar kind="channel" />
+
+Keeps delivering depth JPEG. Depth here is false color over 0.2–5 m. Ranging still reads raw [`depth`](#depth).
+
+```cpp
+[[nodiscard]] DepthCompressedChannel depth_compressed(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+#### registered_depth_compressed
+
+<ApiMetaBar kind="channel" />
+
+Keeps delivering JPEG of depth aligned to color. This is also a false-color preview. Ranging still reads the raw depth channel.
+
+```cpp
+[[nodiscard]] RegisteredDepthCompressedChannel registered_depth_compressed(
     fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
 ```
 
@@ -753,6 +856,41 @@ Request body for `set_imaging`.
 | `transport_hint` | [`FrameTransportHint`](#frametransporthint) | `AUTO` | Transport |
 | `client_boot_id` | `std::string` | `""` | Client boot id |
 
+#### CompressedImage
+
+A standalone JPEG. Sequence, timestamp, and optical frame follow the source frame. `width` / `height` are the encoded size. `format` defaults to `JPEG`. A depth image is false color over 0.2–5 m; ranging still reads the raw depth channel.
+
+| Field | Type | Default | Summary |
+|------|------|------|------|
+| `slot` | `std::string` | `""` | Slot id |
+| `stream` | [`StreamKind`](#streamkind) | `UNKNOWN` | Stream |
+| `registered_to` | [`StreamKind`](#streamkind) | `UNKNOWN` | Registration target |
+| `sequence` | `std::uint64_t` | `0` | Sequence, copied from the source frame |
+| `frame_id` | `std::string` | `""` | Optical frame, copied from the source frame |
+| `stamp_ns` | `std::uint64_t` | `0` | Nanoseconds, copied from the source frame |
+| `clock_domain` | `std::string` | `""` | Clock domain |
+| `clock_quality` | [`ClockQuality`](#clockquality) | `UNKNOWN` | Timestamp quality |
+| `calibration_generation` | `std::uint64_t` | `0` | Calibration generation |
+| `source_width` | `std::uint32_t` | `0` | Source-frame width, pixels |
+| `source_height` | `std::uint32_t` | `0` | Source-frame height, pixels |
+| `width` / `height` | `std::uint32_t` | `0` | Encoded width and height, pixels |
+| `format` | [`PixelFormat`](#pixelformat) | `JPEG` | Pixel format |
+| `data` | `std::vector<std::uint8_t>` | empty | JPEG file bytes |
+
+#### CompressedCaptureOptions
+
+Request body for `capture_compressed`. The convenience overload fills these fields. `timeout_ms` is not the call timeout.
+
+| Field | Type | Default | Summary |
+|------|------|------|------|
+| `stream` | [`StreamKind`](#streamkind) | `COLOR` | Only `COLOR`, `DEPTH`, or `REGISTERED_DEPTH` |
+| `max_edge` | `std::uint32_t` | `0` | `0` keeps the original size; any other value scales down and does not scale up |
+| `jpeg_quality` | `std::uint8_t` | `85` | 1 through 100 |
+| `wait_for_fresh` | `bool` | `false` | Wait for a new frame. `true` disables `reuse_ms` |
+| `max_age_ms` | `std::uint32_t` | `500` | Oldest acceptable image, milliseconds |
+| `timeout_ms` | `std::uint32_t` | `8000` | Wait limit, milliseconds; not the call timeout |
+| `reuse_ms` | `std::uint32_t` | `0` | Reuse window for a same-parameter JPEG, milliseconds. `0` reuses only the same frame; cross-frame reuse stays within 100 ms and is still limited by `max_age_ms` |
+
 #### PointCloud
 
 `positions` is `std::vector<float>`. `colors` is `std::vector<std::uint8_t>`. The type does not define a coordinate stride or color-channel order beyond `decimation`.
@@ -945,7 +1083,7 @@ Session detail comes from [`get_state()`](#get_state). The lightweight bag comes
 
 | Resource | Policy | Holders | Unlocked |
 |------|------|----------|----------|
-| `camera_device` | `queue` | `open`, `close`, `set_imaging` | `get_info`, `get_state`, `capture`, `get_calibration`, `get_imaging`, every channel |
+| `camera_device` | `queue` | `open`, `close`, `set_imaging` | `get_info`, `get_state`, `capture`, `capture_compressed`, `perf_frame_shm`, `get_calibration`, `get_imaging`, every channel |
 
 Each of the five slots has its own queue. Holders on one slot run in submission order.
 

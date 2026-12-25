@@ -2,7 +2,7 @@
 title: Version Compatibility
 status: draft
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-25
 ---
 
 # Version Compatibility
@@ -22,9 +22,9 @@ Interfaces, error codes, and behavior follow the installed `fabot-sdk` type hint
 
 ## Version this documentation covers
 
-This site (`main`) documents **1.2.0-dev.16**. Compare it against `fabot.__version__` / `robot.sdk_version`; when they differ, the installed package wins.
+This site (`main`) documents **1.2.0-dev.19**. Compare it against `fabot.__version__` / `robot.sdk_version`; when they differ, the installed package wins.
 
-The "latest" entry in the top-bar version dropdown comes from the site's `package.json` at build time, which is why it reads `v1.2.0-dev.16(latest)`. `1.2.0-dev.16` is a pre-release; builds carrying a `-dev` / `-alpha` / `-beta` / `-rc` suffix are meant for integration and validation work rather than production as-is.
+The "latest" entry in the top-bar version dropdown comes from the site's `package.json` at build time, which is why it reads `v1.2.0-dev.19(latest)`. `1.2.0-dev.19` is a pre-release; builds carrying a `-dev` / `-alpha` / `-beta` / `-rc` suffix are meant for integration and validation work rather than production as-is.
 
 ## Reading a version number
 
@@ -50,14 +50,14 @@ print(fabot.__version__)      # Local SDK version
 
 with Robot.connect("127.0.0.1", 7557) as robot:
     print(robot.sdk_version)  # Same as above: local SDK version
-    print(robot.version())    # Remote robot platform version
+    print(robot.info().system_version)  # Remote robot system version
 ```
 
 - `fabot.__version__` and `robot.sdk_version` report the SDK version installed on **your machine**;
-- `robot.version()` queries the **robot-side** platform version and requires an established connection — see [Connection & the Robot Entry Point](../python/usage/basics/connection.md).
+- `robot.info().system_version` queries the **robot-side** system version and requires an established connection — see [Connection & the Robot Entry Point](../python/usage/basics/connection.md).
 
 :::note 0.0.0 is a sentinel version
-`0.0.0` marks a test build that did not go through the formal release process; do not use it in production. `Robot.mock().version()` also returns `"0.0.0"` by default (see [Mock Testing](../python/examples/mock.md)).
+`0.0.0` marks a test build that did not go through the formal release process; do not use it in production. `Robot.mock()` reports `info().system_version` as `"0.0.0"` by default (see [Mock Testing](../python/examples/mock.md)).
 :::
 
 ## Pairing Rules
@@ -82,7 +82,7 @@ The localized log / error / fault texts in `Catalogs` are a snapshot embedded at
 ## Upgrade Steps
 
 1. After upgrading the robot system, move the SDK to the same version: reinstall from the wheel shipped with the new release (see [Installing the Python SDK](../python/getting-started/install.md)). The robot-side upgrade procedure is in [Installing & Upgrading the Robot System](./install.md).
-2. Verify both sides match with `fabot.__version__` and `robot.version()`.
+2. Verify both sides match with `fabot.__version__` and `robot.info().system_version`.
 3. Run your key flows (connect, `wait_ready`, core capability calls) in a test environment before switching production over.
 
 ## Next Steps

@@ -3,7 +3,7 @@ title: Chassis
 status: draft
 description: "Chassis capability reference: map-frame pose, velocity and odometry, parking / lock / pause, velocity servo, and three navigation Operations. Slot robot.chassis; navigation takes the chassis resource (queue, 180-second default limit). MANUAL allows velocity servo and body-relative motion; AUTONOMOUS allows map navigation."
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-16
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -91,7 +91,7 @@ with Robot.connect() as robot:
 | [`get_twist`](#get_twist) | <ApiBadge kind="command" /> | `3000 ms` | Read the current planar velocity `Twist2d` |
 | [`get_odometer`](#get_odometer) | <ApiBadge kind="command" /> | `3000 ms` | Read the accumulated odometer `Odometer` |
 | [`get_stage`](#get_stage) | <ApiBadge kind="command" /> | `3000 ms` | Read the read-only motion stage `ChassisStage` |
-| [`get_station`](#get_station) | <ApiBadge kind="command" /> | `5000 ms` | Read the map station list (alias `get_stations`) |
+| [`get_station`](#get_station) | <ApiBadge kind="command" /> | `5000 ms` | Read the map station list |
 
 ### Mode, Parking, Lock & Pause
 
@@ -206,9 +206,9 @@ get_stage(*, timeout_ms: int = 3000) -> ChassisStage
 
 #### get_station
 
-<ApiMetaBar kind="command" timeout="5000 ms" alias="get_stations" />
+<ApiMetaBar kind="command" timeout="5000 ms" />
 
-Read the map station list. `get_stations` is the same implementation. The proxy unwraps `Stations` to `list[StationInfo]`.
+Read the map station list. The proxy unwraps `Stations` to `list[StationInfo]`.
 
 ```python
 get_station(*, timeout_ms: int = 5000) -> list[StationInfo]
@@ -426,15 +426,15 @@ move_pose_relative(target: Pose2d, *, position_tolerance: float = 0.0, orientati
 
 <ApiMetaBar kind="operation" timeout="180 s" resource="chassis · queue" cancellable />
 
-Navigate to a map station. `station_id` is an integer from [`get_station()`](#get_station).
+Navigate to a map station. `station_id` is a string, the `id` from [`get_station()`](#get_station).
 
 ```python
-move_station(station_id: int, *, mode: NavigationMode = NavigationMode.AUTONOMOUS, wait_timeout: float = 0.0) -> MoveStationOperation
+move_station(station_id: str, *, mode: NavigationMode = NavigationMode.AUTONOMOUS, wait_timeout: float = 0.0) -> MoveStationOperation
 ```
 
 | Specific parameter | Type | Required / default | Summary |
 |--------------------|------|--------------------|---------|
-| `station_id` | `int` | <ApiBadge kind="required" /> | Station id |
+| `station_id` | `str` | <ApiBadge kind="required" /> | Station id |
 | `mode` | `NavigationMode` | `AUTONOMOUS` | Planner |
 
 **Returns**: `MoveStationOperation`
@@ -538,7 +538,7 @@ Read-only. `get_stage()` returns this enum directly. On a channel frame it is [`
 
 | Field | Type | Default | Summary |
 |-------|------|---------|---------|
-| `id` | `int` | `0` | Station id passed to `move_station` |
+| `id` | `str \| None` | `None` | Station id passed to `move_station` |
 | `name` | `str \| None` | `None` | Station name; absent when unset |
 | `pose` | `Pose2d \| None` | `None` | Station pose; absent when the backend does not provide one |
 

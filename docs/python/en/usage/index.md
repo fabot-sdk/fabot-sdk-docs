@@ -2,14 +2,14 @@
 title: Usage Overview
 status: draft
 owner: fabot-core
-updated: 2026-11-20
+updated: 2026-12-24
 ---
 
 # Usage Overview
 
 This section covers the mechanics that apply across every capability module, organized into five themed chapters: [Basics](#basics) (connection, conventions, commands and operations, concurrency), [Data & Status](#data-status) (events and channels, status and faults, frames), [Errors & Diagnostics](#errors-diagnostics) (error handling, catalogs, self-check, observability), [Configuration, Skills & Services](#configuration-skills-services), and [Testing, Migration & Background](#testing-migration-background).
 
-`Robot` provides all of these uniformly for the 16 capability modules (arm, arms, body, camera, chassis, gripper, hand, head, io, lift, light, motion, power, screen, teleop, voice). Per-module API details are in the [Python API Reference](../index.md).
+`Robot` provides all of these uniformly for the 15 capability modules (arm, arms, body, camera, chassis, gripper, hand, head, io, lift, light, motion, power, screen, voice). Per-module API details are in the [Python API Reference](../index.md).
 
 ## Chapter guide
 
@@ -29,7 +29,7 @@ Get connected and the conventions straight, then understand the calling and thre
 Continuously read data from the robot and inspect its current state:
 
 5. [Events & Data Channels](./data/events-channels.md) — events (`EventHeader`, `SubscriptionToken`) and channels (frame iteration, QoS, renewal, closing).
-6. [Status, Faults & Lifecycle](./data/status-faults.md) — `robot.state()` run mode and health, status bags, lifecycle and health, fault bags.
+6. [Status, Faults & Lifecycle](./data/status-faults.md) — `robot.status()` run mode and health, status bags, lifecycle and health, fault bags.
 7. [Frames & Transforms](./data/frames.md) — `robot.frames` queries, pose and point-cloud transforms, pixel deprojection.
 
 ### Errors & Diagnostics
@@ -44,8 +44,8 @@ Classify, locate and observe failures:
 ### Configuration, Skills & Services
 
 12. [Configuration](./configuration/configuration.md) — robot bindings and capability / skill config domains, CAS conflicts.
-13. [Skills & Extensions](./configuration/skills.md) — multi-camera sync and voice semantics through `robot.skills`.
-14. [Platform Services](./configuration/services.md) — lifecycle, config and state for `robot.services` / `robot.environments`.
+13. [Skills & Extensions](./configuration/skills.md) — six skills on `robot.skills`: multi-camera sync, [frame alignment](../reference/skills/frame_align.md), voice semantics, [joystick teleoperation](../reference/skills/joystick_teleop.md), [VR teleoperation](../reference/skills/vr_teleop.md) and [dataset recording](../reference/skills/dataset_record.md).
+14. [Platform Services](./configuration/services.md) — `ros2`, `obs_collector`, [host](../reference/services/host.md), [tf](../reference/services/tf.md), [urdf](../reference/services/urdf.md), `ocs2`, [`xrt`](../reference/services/xrt.md), and the `environments.ros2` runtime.
 
 ### Testing, Migration & Background
 
@@ -59,7 +59,7 @@ Classify, locate and observe failures:
 - **Issue an action**: call the capability method and note whether it is a Command or an Operation, see [Commands & Operations](./basics/commands-operations.md).
 - **Watch state changes**: subscribe through `robot.events` / `robot.<slot>.events` and read `EventHeader`, see [Events & Data Channels](./data/events-channels.md).
 - **Pull camera and other streams**: open a channel and iterate frames, then close it, see [Events & Data Channels](./data/events-channels.md).
-- **Inspect robot state**: `robot.state()` / `robot.status()` / per-module `status()`, see [Status, Faults & Lifecycle](./data/status-faults.md).
+- **Inspect robot state**: `robot.status()` / per-module `status()`, see [Status, Faults & Lifecycle](./data/status-faults.md).
 - **Log, measure, capture the scene**: `robot.logs` / `robot.metrics` / `robot.freeze()`, see [Logs, Metrics & Observability](./diagnostics/observability.md).
 - **Convert poses or point clouds between frames**: `robot.frames`, see [Frames & Transforms](./data/frames.md).
 - **Catch and classify failures**: catch the `FabotError` hierarchy, check `retryable` and follow `trace_id`, see [Error Handling](./diagnostics/errors.md).

@@ -1,9 +1,9 @@
 ---
 title: Arm
 status: draft
-description: "Single-arm capability reference: coordinate frames and control model, 36 Commands, 7 motion Operations, 4 live Channels, 5 frame properties, ArrivalThresholds definitions, FSM preconditions, and arm resource queuing."
+description: "Single-arm capability reference: coordinate frames and control model, 42 Commands, 8 motion Operations, 5 live Channels, 5 frame properties, ArrivalThresholds definitions, FSM preconditions, and arm resource queuing."
 owner: fabot-core
-updated: 2026-12-11
+updated: 2026-12-24
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -17,11 +17,11 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   version="1.1.0"
   resource="arm (queue)"
   importPath="from fabot.capabilities.arm import ArrivalThresholds, ArrivalThresholdsApplied"
-  summary="Full single-arm control: joint/pose/wrench sensing, enable & brake, motion limits & arrival thresholds, 6-axis compliance control, real-time servoing, 7 trajectory Operations, and 4 high-rate Channels. Left and right arms share the exact API on independent slots."
+  summary="Full single-arm control: joint/pose/wrench sensing, enable & brake, admittance drag and Cartesian stiffness, motion limits & arrival thresholds, 6-axis compliance control, real-time servoing, 8 trajectory Operations, and 5 high-rate Channels. Left and right arms share the exact API on independent slots."
   traits={[
-    { label: '36 Commands', kind: 'command' },
-    { label: '7 Operations', kind: 'operation' },
-    { label: '4 Channels', kind: 'channel' },
+    { label: '42 Commands', kind: 'command' },
+    { label: '8 Operations', kind: 'operation' },
+    { label: '5 Channels', kind: 'channel' },
     { label: '5 Frame Properties', kind: 'property' },
   ]}
 />
@@ -34,14 +34,14 @@ Arm calls fall into three execution layers. Left (`robot.left_arm`) and right (`
 flowchart LR
     Read["State & Parameter Access\nCommand · lock-free"] --> Ctrl["Single-Arm Controller"]
     Servo["Real-time Servo\nservo_pose / servo_twist\nCommand · lock-free"] --> Ctrl
-    Motion["Trajectory Motion\nmove_joint / move_pose*\nOperation"] --> Queue["Resource lock arm (queue)"]
+    Motion["Trajectory Motion\nmove_joint / move_pose* / move_compliance_path\nOperation"] --> Queue["Resource lock arm (queue)"]
     Queue --> Ctrl
-    Ctrl --> Streams["Channels\njoint / pose / wrench / filtered_wrench"]
+    Ctrl --> Streams["Channels\njoint / pose / wrench / filtered_wrench / compliance_status"]
 ```
 
 - **Coordinate frames**:
   - `Pose3d.frame_id` selects the reference frame; an empty string `""` defaults to the slot base (`arm_base`, exposed via `proxy.base_frame`).
-  - `end_frame` selects the controlled end-effector frame; `""` defaults to the active tool TCP, or the flange when no tool is attached (`proxy.tcp_frame` / `proxy.eef_frame`).
+  - `end_frame` selects the controlled end-effector frame; `""` defaults to the active tool TCP, or the flange when no tool is attached. `tcp_frame` and `eef_frame` both return the flange name. Omitting `end_frame` on `servo_pose`, or passing `""`, sends the original request; a non-empty value uses the extended request.
 - **SI units & orientation tolerance**:
   - Positions in **meters (m)**, joint angles in **radians (rad)**, linear velocity in **m/s**, angular velocity in **rad/s**, accelerations in **m/s²** / **rad/s²**, forces in **N**, torques in **N·m**, motion durations in **seconds (s)** (except `timeout_ms` in milliseconds).
   - `pose_orientation_tolerance` is measured as `1 - |dot(q, q_target)|`, **not radians**. Arrival requires two consecutive samples within tolerance.
@@ -49,6 +49,10 @@ flowchart LR
   - `move_joint` / `move_joint_path` require `MOVEJ`; the adapter switches through `HOLD` automatically (no prior `motion.set_mode` required).
   - `move_pose` / `move_pose_relative` / `move_pose_path` accept `OCS2` or `COMPLIANCE`; from any other state the adapter switches through `HOLD` into `OCS2` (it never auto-enters `COMPLIANCE`).
   - `set_brake` **never switches the FSM**: the controller must already be in `HOLD`, otherwise it fails with `fsm_state_unexpected`.
+- **Compliance and Cartesian stiffness**:
+  - Left and right arms share the compliance mask, force setpoint, stroke limits, zeroing, and surface-tracking settings. A call on `left_arm` also changes the right arm. `ft_active`, `force_measured`, path events, `align_bias`, and `control_frame` belong to the current arm.
+  - `get_cartesian_impedance` / `set_cartesian_impedance` read or write six Cartesian stiffness values. A write requires `HOLD`. The first three axes are in `(0, 3000]`; the last three are in `(0, 300]`.
+  - Older controllers return `NotSupported` for the new Cartesian stiffness, compliance status, surface tracking, and local-path APIs. `get_compliance_status` returns `NotReady` when no fresh sample is available.
 - **Timing modes (`TimingMode`)**:
   - `TimingMode.DEFAULT`: use slot velocity/acceleration limits and default duration (`get_default_duration()`).
   - `TimingMode.DURATION`: execute in `duration` seconds (must be `> 0`).
@@ -97,7 +101,7 @@ with Robot.connect() as robot:
 
 | Entry | Kind | Default timeout | Summary |
 |-------|------|-----------------|---------|
-| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | Read joint positions (rad), velocities, efforts, and timestamp (alias `get_joints`) |
+| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | Read joint positions (rad), velocities, efforts, and timestamp |
 | [`get_pose`](#get_pose) | <ApiBadge kind="command" /> | `1000 ms` | Read end-effector pose `Pose3d` |
 | [`get_wrench`](#get_wrench) | <ApiBadge kind="command" /> | `1000 ms` | Read raw 6-axis end-effector wrench (unfiltered) |
 | [`get_filtered_wrench`](#get_filtered_wrench) | <ApiBadge kind="command" /> | `1000 ms` | Read filtered 6-axis end-effector wrench |
@@ -107,6 +111,8 @@ with Robot.connect() as robot:
 
 | Entry | Kind | Default timeout | Summary |
 |-------|------|-----------------|---------|
+| [`get_impedance`](#get_impedance) / [`set_impedance`](#set_impedance) | <ApiBadge kind="command" /> | `2000 / 5000 ms` | Read or switch admittance drag on this arm |
+| [`get_cartesian_impedance`](#get_cartesian_impedance) / [`set_cartesian_impedance`](#set_cartesian_impedance) | <ApiBadge kind="command" /> | `2000 / 7000 ms` | Read or write six Cartesian stiffness values on this arm |
 | [`get_enable`](#get_enable) / [`set_enable`](#set_enable) | <ApiBadge kind="command" /> | `1000 / 3000 ms` | Query or toggle joint enable state |
 | [`get_brake`](#get_brake) / [`set_brake`](#set_brake) | <ApiBadge kind="command" /> | `10000 ms` | Query or open/close brake (`set_brake` requires `HOLD`) |
 | [Motion Limits & Default Duration (16 accessors)](#motion-limits--default-duration) | <ApiBadge kind="command" /> | `1000 ms` | Joint/linear/angular velocity, acceleration, joint jerk, and default duration |
@@ -120,6 +126,8 @@ with Robot.connect() as robot:
 | [`get_compliance_wrench`](#get_compliance_wrench) / [`set_compliance_wrench`](#set_compliance_wrench) | <ApiBadge kind="command" /> | `1000 ms` | Read or set target compliance force/torque |
 | [`get_compliance_linear_limit`](#get_compliance_linear_limit) / [`set_compliance_linear_limit`](#set_compliance_linear_limit) | <ApiBadge kind="command" /> | `1000 ms` | Read or set linear compliance displacement limit (m) |
 | [`get_compliance_angular_limit`](#get_compliance_angular_limit) / [`set_compliance_angular_limit`](#set_compliance_angular_limit) | <ApiBadge kind="command" /> | `1000 ms` | Read or set angular compliance displacement limit (rad) |
+| [`get_compliance_status`](#get_compliance_status) | <ApiBadge kind="command" /> | `1000 ms` | Read compliance status for this arm |
+| [`set_surface_tracking`](#set_surface_tracking) | <ApiBadge kind="command" /> | `1000 ms` | Enable surface tracking and set the maximum bias angle |
 | [`servo_pose`](#servo_pose) | <ApiBadge kind="command" /> | `3000 ms` | Send one pose servo target |
 | [`servo_twist`](#servo_twist) | <ApiBadge kind="command" /> | `1000 ms` | Send one velocity servo target |
 
@@ -134,7 +142,8 @@ with Robot.connect() as robot:
 | [`move_pose_path`](#move_pose_path) | <ApiBadge kind="operation" /> | `arm` | End-effector waypoint trajectory |
 | [`move_pose_arc_by_points`](#move_pose_arc_by_points) | <ApiBadge kind="operation" /> | `arm` | Three-point arc (current → `via` → `end`) |
 | [`move_pose_arc_by_center`](#move_pose_arc_by_center) | <ApiBadge kind="operation" /> | `arm` | Center-defined arc motion |
-| [`joint`](#joint) / [`pose`](#pose) / [`wrench`](#wrench) / [`filtered_wrench`](#filtered_wrench) | <ApiBadge kind="channel" /> | — | Live joint, pose, raw wrench, and filtered wrench streams |
+| [`move_compliance_path`](#move_compliance_path) | <ApiBadge kind="operation" /> | `arm` | Controller-local path in the compliance regime |
+| [`joint`](#joint) / [`pose`](#pose) / [`wrench`](#wrench) / [`filtered_wrench`](#filtered_wrench) / [`compliance_status`](#compliance_status) | <ApiBadge kind="channel" /> | — | Live joint, pose, raw wrench, filtered wrench, and compliance-status streams |
 | [`fault_changed`](#events) / [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | Slot fault set and lifecycle change events |
 
 ## Proxy Properties
@@ -143,11 +152,11 @@ with Robot.connect() as robot:
 
 | Property | Type | Description |
 |----------|------|-------------|
-| `side` | `str` | Arm side identifier (e.g. `"left"` / `"right"`) |
-| `base_frame` | `str` | Base reference frame name for this arm |
-| `eef_frame` | `str` | End-effector flange frame name |
-| `tcp_frame` | `str` | Active tool center point (TCP) frame name |
-| `ft_frame` | `str` | Six-axis force-torque sensor frame name |
+| `side` | `str` | `"left"` / `"right"` |
+| `base_frame` | `str` | Base frame; `arm_base` on both arms |
+| `eef_frame` | `str` | Flange: `left_eef` or `right_eef` |
+| `tcp_frame` | `str` | Same as `eef_frame`: `left_eef` or `right_eef` |
+| `ft_frame` | `str` | Force frame: `left_ft` or `right_ft` |
 
 ## Methods & Operations
 
@@ -157,7 +166,7 @@ with Robot.connect() as robot:
 
 #### get_joint
 
-<ApiMetaBar kind="command" timeout="1000 ms" alias="get_joints" />
+<ApiMetaBar kind="command" timeout="1000 ms" />
 
 Read current joint positions (rad), velocities (rad/s), efforts (N·m), and timestamp.
 
@@ -225,6 +234,42 @@ set_wrench_zero(zero: bool = True, *, timeout_ms: int = 1000) -> bool
 | `timeout_ms` | `int` | `1000` | Per-call timeout in milliseconds |
 
 **Returns**: `bool` (`WrenchZero` unwrapped by proxy)
+
+### Admittance Drag
+
+#### get_impedance
+
+<ApiMetaBar kind="command" timeout="2000 ms" />
+
+Read this arm's admittance-drag mode. The proxy unwraps `Impedance` into `ImpedanceMode`. The call checks this arm only.
+
+```python
+get_impedance(*, timeout_ms: int = 2000) -> ImpedanceMode
+```
+
+**Returns**: [`ImpedanceMode`](#impedancemode)
+
+#### set_impedance
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+Switch admittance drag on this arm and return the applied mode. `DISABLED` restores stiff position control.
+
+```python
+set_impedance(mode: ImpedanceMode, *, timeout_ms: int = 5000) -> ImpedanceMode
+```
+
+| Parameter | Type | Required / default | Description |
+|-----------|------|--------------------|-------------|
+| `mode` | [`ImpedanceMode`](#impedancemode) | <ApiBadge kind="required" /> | `DISABLED` / `LOW` / `HIGH` |
+| `timeout_ms` | `int` | `5000` | RPC timeout in milliseconds |
+
+```python
+from fabot.capabilities.arms import ImpedanceMode
+
+robot.left_arm.set_impedance(ImpedanceMode.LOW)
+robot.left_arm.set_impedance(ImpedanceMode.DISABLED)
+```
 
 ### Enable & Brake
 
@@ -455,6 +500,61 @@ Set the compliance angular displacement limit (rad) and return the applied value
 set_compliance_angular_limit(value: float, *, timeout_ms: int = 1000) -> float
 ```
 
+#### get_cartesian_impedance
+
+<ApiMetaBar kind="command" timeout="2000 ms" />
+
+Read the six Cartesian stiffness values (`[kx, ky, kz, krx, kry, krz]`). Returns `NotSupported` when the controller does not provide the API.
+
+```python
+get_cartesian_impedance(*, timeout_ms: int = 2000) -> list[float]
+```
+
+#### set_cartesian_impedance
+
+<ApiMetaBar kind="command" timeout="7000 ms" />
+
+Write the six Cartesian stiffness values and return the applied list. The controller must be in `HOLD`. The first three axes are in `(0, 3000]`; the last three are in `(0, 300]`.
+
+```python
+set_cartesian_impedance(*, stiffness: list[float], timeout_ms: int = 7000) -> list[float]
+```
+
+| Name | Type | Required / Default | Description |
+|------|------|--------------------|-------------|
+| `stiffness` | `list[float]` | <ApiBadge kind="required" /> | Six Cartesian stiffness values |
+| `timeout_ms` | `int` | `7000` | Per-call timeout in milliseconds |
+
+#### get_compliance_status
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Read compliance status for this arm. Older controllers return `NotSupported`. The API is present but no fresh sample is available returns `NotReady`.
+
+```python
+get_compliance_status(*, timeout_ms: int = 1000) -> ComplianceStatus
+```
+
+**Returns**: [`ComplianceStatus`](#compliancestatus)
+
+#### set_surface_tracking
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Enable or disable surface tracking and set the maximum bias angle in radians. Left and right arms share this setting. When enabling, Rx/Ry/Rz must stay in position control.
+
+```python
+set_surface_tracking(*, enable: bool, max_bias_angle: float, timeout_ms: int = 1000) -> SurfaceTracking
+```
+
+| Name | Type | Required / Default | Description |
+|------|------|--------------------|-------------|
+| `enable` | `bool` | <ApiBadge kind="required" /> | Whether surface tracking is on |
+| `max_bias_angle` | `float` | <ApiBadge kind="required" /> | Maximum bias angle (rad); finite and non-negative |
+| `timeout_ms` | `int` | `1000` | Per-call timeout in milliseconds |
+
+**Returns**: [`SurfaceTracking`](#surfacetracking)
+
 ### Real-time Servo
 
 Short-cycle streaming commands that bypass the `arm` resource queue for high-rate closed-loop tracking.
@@ -482,6 +582,7 @@ servo_pose(
     qw: float = 1.0,
     frame_id: str = "",
     stamp_ns: int = 0,
+    end_frame: str = "",
     timeout_ms: int = 3000,
 ) -> Pose3d
 ```
@@ -493,6 +594,7 @@ servo_pose(
 | `qx` / `qy` / `qz` / `qw` | `float` | `0.0` / `0.0` / `0.0` / `1.0` | Quaternion components |
 | `frame_id` | `str` | `""` | Reference frame; empty defaults to slot base |
 | `stamp_ns` | `int` | `0` | Target timestamp (ns); `0` means latest |
+| `end_frame` | `str` | `""` | Controlled end frame; empty sends the original request and defaults to the TCP or flange |
 | `timeout_ms` | `int` | `3000` | Per-call timeout in milliseconds |
 
 **Returns**: [`Pose3d`](./types.md)
@@ -526,10 +628,10 @@ servo_twist(
 
 ### Motion Operations
 
-All 7 `move_*` methods are long-running **Operations** sharing the `arm` resource (`queue` policy). Each returns an Operation handle exposing `id`, `get()`, `wait()`, `cancel()`, `events()`, iteration, and `with` context management (`feedback: Progress`, `result: Outcome`). See [Commands & Operations](../usage/basics/commands-operations.md).
+All 8 `move_*` methods are long-running **Operations** sharing the `arm` resource (`queue` policy). Each returns an Operation handle exposing `id`, `get()`, `wait()`, `cancel()`, `events()`, iteration, and `with` context management. The first seven use `feedback: Progress` and `result: Outcome`. [`move_compliance_path`](#move_compliance_path) uses `CompliancePathProgress` and `CompliancePathOutcome`. See [Commands & Operations](../usage/basics/commands-operations.md).
 
-:::note Shared motion timing parameters (all 7 `move_*` Operations)
-These keyword parameters behave identically across every motion Operation below:
+:::note Shared motion timing parameters (the first 7 `move_*` Operations)
+These keyword parameters behave identically across the first seven motion Operations. `move_compliance_path` has its own speed and duration fields:
 
 | Name | Type | Default | Description |
 |------|------|---------|-------------|
@@ -737,6 +839,41 @@ move_pose_arc_by_center(
 
 **Returns**: `MovePoseArcByCenterOperation`
 
+#### move_compliance_path
+
+<ApiMetaBar kind="operation" resource="arm · queue" cancellable />
+
+Play a controller-local path in the compliance regime. Waypoints are `Pose3d` values of the controlled end; arc midpoints are `Point3d`. The adapter confirms `HOLD`, then `COMPLIANCE`. Older controllers return `NotSupported`. Cancel and wait for a terminal state before sending another motion on this arm.
+
+```python
+move_compliance_path(
+    waypoints: list[Pose3d],
+    *,
+    kinds: list[CompliancePathKind] | None = None,
+    via: list[Point3d] | None = None,
+    blend_radius: float = 0.0,
+    speed: float = 0.0,
+    accel: float = 0.0,
+    lat_accel: float = 0.0,
+    duration: float = 0.0,
+    closed: bool = False,
+    loops: int = 0,
+) -> MoveCompliancePathOperation
+```
+
+| Name | Type | Required / Default | Description |
+|------|------|--------------------|-------------|
+| `waypoints` | `list[Pose3d]` | <ApiBadge kind="required" /> | Open path 2–128 points, closed path 3–128; empty `frame_id` is the control base |
+| `kinds` | `list[CompliancePathKind] \| None` | `None` | `LINE` / `ARC` per waypoint; empty means lines. An open path ignores the first entry |
+| `via` | `list[Point3d] \| None` | `None` | One circle midpoint for each valid `ARC`, in order |
+| `blend_radius` | `float` | `0.0` | Corner blend radius (m); `0` stops to zero speed at corners |
+| `speed` / `accel` / `lat_accel` | `float` | `0.0` | Speed (m/s), tangential and centripetal acceleration (m/s²); `0` keeps the controller setting |
+| `duration` | `float` | `0.0` | Total duration of all loops (s), excluding the lead-in; `0` keeps the controller setting |
+| `closed` | `bool` | `False` | Whether the path is closed |
+| `loops` | `int` | `0` | Round trips or laps; `0` keeps the controller setting |
+
+**Returns**: `MoveCompliancePathOperation`. `wait()` returns [`CompliancePathOutcome`](#compliancepathoutcome).
+
 ## Channels
 
 Opening a channel acquires a lease and returns a typed handle (`frames()`, `next()`, `renew()`, `close()`, context manager). Default `qos_profile="latest"`; see [Events & Data Channels](../usage/data/events-channels.md).
@@ -747,6 +884,7 @@ Opening a channel acquires a lease and returns a typed handle (`frames()`, `next
 | [`pose`](#pose) | `PoseChannel` | [`Pose3d`](./types.md) | Live end-effector pose stream |
 | [`wrench`](#wrench) | `WrenchChannel` | [`Wrench3d`](./types.md) | Raw 6-axis force-torque stream |
 | [`filtered_wrench`](#filtered_wrench) | `FilteredWrenchChannel` | [`Wrench3d`](./types.md) | Filtered 6-axis force-torque stream |
+| [`compliance_status`](#compliance_status) | `ComplianceStatusChannel` | [`ComplianceStatus`](#compliancestatus) | Compliance-status stream; publishes only fresh frames |
 
 #### joint
 
@@ -780,6 +918,14 @@ wrench(qos_profile: str = "latest") -> WrenchChannel
 filtered_wrench(qos_profile: str = "latest") -> FilteredWrenchChannel
 ```
 
+#### compliance_status
+
+<ApiMetaBar kind="channel" />
+
+```python
+compliance_status(qos_profile: str = "latest") -> ComplianceStatusChannel
+```
+
 ```python
 with robot.left_arm.joint(qos_profile="latest") as ch:
     for frame in ch.frames(poll_timeout_ms=100, timeout_ms=2000):
@@ -802,6 +948,18 @@ Callbacks execute on the SDK I/O thread. Keep them short and **never call blocki
 
 ## Types & Enums
 
+### ImpedanceMode
+
+Shared with the dual-arm API. Import it from `fabot.capabilities.arms`. A single-arm call checks this arm only.
+
+| Value | Number | Description |
+|-------|--------|-------------|
+| `DISABLED` | `0` | Drag off; stiff position control |
+| `LOW` | `1` | Joint-impedance drag |
+| `HIGH` | `2` | Joint-impedance drag. On the current controller, `LOW` and `HIGH` both read back as `HIGH` and do not change stiffness |
+
+The request wrapper `Impedance` has one field, `mode` (default `DISABLED`). The read and write methods return `ImpedanceMode`.
+
 ### ArrivalThresholds
 
 Per-slot arrival tolerance configuration.
@@ -822,9 +980,68 @@ Return envelope of `set_arrival_thresholds()`.
 | `outcome` | `Outcome \| None` | Call outcome |
 | `applied` | [`ArrivalThresholds`](#arrivalthresholds) `\| None` | Applied arrival threshold values |
 
+### CompliancePathKind
+
+Import from `fabot.capabilities.arm`.
+
+| Value | Number | Description |
+|-------|--------|-------------|
+| `LINE` | `0` | Straight segment |
+| `ARC` | `1` | Arc segment; requires one `via` midpoint |
+
+### ComplianceStatus
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `zero_cal_done` | `bool` | `False` | Whether wrench zeroing has finished |
+| `ft_active` | `bool` | `False` | Whether this arm's force sensor is online |
+| `task_selection` | `list[float]` | `[]` | Six-axis force/position selection; `1` force, `0` position; shared by both arms |
+| `force_setpoint` | `Wrench3d \| None` | `None` | Target force and torque; shared by both arms |
+| `force_measured` | `Wrench3d \| None` | `None` | Measured wrench on this arm, including the feedback sign |
+| `path_state` / `path_message` | `str` | `""` | Path state and public reason for this arm |
+| `path_sequence` | `int` | `0` | Path event sequence on this arm; not an operation id |
+| `align_enabled` | `bool` | `False` | Whether surface tracking is on |
+| `align_bias` | `Vector3d \| None` | `None` | Axis-angle bias on this arm (rad) |
+| `control_frame` | `str` | `""` | Surface-tracking frame; selects the bias rotation axes |
+| `stamp_ns` | `int` | `0` | Timestamp (ns) |
+
+### SurfaceTracking
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `enable` | `bool \| None` | `None` | Whether surface tracking is on |
+| `max_bias_angle` | `float \| None` | `None` | Maximum bias angle (rad) |
+
+### CompliancePathMove
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `waypoints` | `list[Pose3d]` | `[]` | Path waypoints |
+| `kinds` | `list[CompliancePathKind]` | `[]` | Segment kinds |
+| `via` | `list[Point3d]` | `[]` | Arc midpoints |
+| `blend_radius` / `speed` / `accel` / `lat_accel` / `duration` | `float` | `0.0` | Blend, speed, acceleration, and total duration |
+| `closed` | `bool` | `False` | Whether the path is closed |
+| `loops` | `int` | `0` | Round trips or laps |
+
+### CompliancePathProgress
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `state` | `str` | `""` | Current path state, such as `queued` / `playing` |
+| `elapsed` / `total` | `float` | `0.0` | Elapsed and total duration (s) |
+| `progress` | `float` | `0.0` | Progress from `0` to `1` |
+
+### CompliancePathOutcome
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `state` | `str` | `""` | Terminal state, such as `done` / `rejected` / `aborted` / `cancelled` |
+| `elapsed` | `float` | `0.0` | Elapsed duration (s) |
+| `message` | `str` | `""` | Public reason |
+
 <ApiDetails summary="Shared types referenced by this module (see Common Types & Enums)">
 
-- Kinematics & force: `JointState`, `JointPositions`, `Pose3d`, `Twist3d`, `Wrench3d`, `Vector3d`, `PoseArcByPoints`, `PoseArcByCenter`
+- Kinematics & force: `JointState`, `JointPositions`, `Pose3d`, `Point3d`, `Twist3d`, `Wrench3d`, `Vector3d`, `PoseArcByPoints`, `PoseArcByCenter`
 - Timing & operations: `TimingMode` (`DEFAULT` / `DURATION` / `VELOCITY`), `Progress`, `Outcome`
 
 Full field definitions live in [Common Types & Enums](./types.md).
@@ -841,14 +1058,15 @@ This module has **no `status()` bag**. Use `get_joint()` / `get_pose()` or the l
 
 | Resource | Policy | Acquiring members | Lock-free |
 |----------|--------|-------------------|-----------|
-| `arm` | `queue` | All 7 `move_*` Operations | Queries, limits/compliance, enable/brake, servo Commands |
+| `arm` | `queue` | All 8 `move_*` Operations | Queries, limits/compliance, enable/brake, servo Commands |
 
 `left_arm` and `right_arm` hold separate `arm` locks so both arms can move simultaneously. Multiple motions on the same arm queue FIFO and can be canceled individually via `cancel()`.
 
 ### Common Errors & Faults
 
 - **FSM mismatch (`fsm_state_unexpected`)**: Calling `set_brake()` when the controller is not in `HOLD`.
-- **Invalid arguments**: `duration <= 0` in `DURATION` mode, `velocity <= 0` in `VELOCITY` mode, or fewer than 2 waypoints in `move_*_path`.
+- **Invalid arguments**: `duration <= 0` in `DURATION` mode, `velocity <= 0` in `VELOCITY` mode, or fewer than 2 waypoints in `move_*_path`. Cartesian stiffness that is not six values, or is out of range, returns `OutOfRange`.
+- **Unsupported or not ready**: older controllers return `NotSupported` for Cartesian stiffness, compliance status, surface tracking, and `move_compliance_path`. Compliance status with no fresh sample returns `NotReady`.
 - **Fault inspection**: Query `robot.left_arm.faults()` (`Faults` with `revision` + `records: list[FaultState]`) and format messages with `Catalogs.format_fault(record)` — see [Catalogs](./catalogs.md) and [Error Codes](./error-codes.md).
 
 <ApiDetails summary="Shared Proxy Members (common to all capability slots)">

@@ -1,9 +1,9 @@
 ---
 title: 运动 Motion
 status: draft
-description: "全身运动能力参考：运动体制 MotionMode、全身关节与位姿、回零与预设、全身控制状态与质心裕度。槽位 robot.motion；运动 Operation 占用 motion_controller（queue，默认时限 60 秒）。set_mode(COMPLIANCE) 会被拒绝。"
+description: "全身运动能力参考：运动体制 MotionMode、全身关节与位姿、回零与预设、全身控制状态与质心裕度。槽位 robot.motion；运动 Operation 占用 motion_controller（queue，默认时限 60 秒）。"
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-24
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -19,7 +19,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   importPath="from fabot.capabilities.motion import MotionMode, HomePose"
   summary="全身运动控制：运动体制、全身关节与位姿目标、回零与具名预设、位姿伺服，以及关节限值、缺省时长、全身控制状态和质心稳定裕度。五个运动 Operation 排队占用 motion_controller。"
   traits={[
-    { label: '14 Commands', kind: 'command' },
+    { label: '18 Commands', kind: 'command' },
     { label: '5 Operations', kind: 'operation' },
     { label: '3 Channels', kind: 'channel' },
   ]}
@@ -27,7 +27,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
 
 ## 核心概念与工作模型
 
-`MotionMode` 是全身控制体制，不是 `robot.state()` 的运行状态。读状态和改限值是同步 Command，不占锁。五个 `move_*` 是长时 Operation，共用资源 `motion_controller`，策略 `queue`，默认时限 **60 秒**（60000 ms）。
+`MotionMode` 是全身控制体制，不是 `robot.status()` 整机快照里的运行状态（`mode` / `health`）。读状态和改限值是同步 Command，不占锁。五个 `move_*` 是长时 Operation，共用资源 `motion_controller`，策略 `queue`，默认时限 **60 秒**（60000 ms）。
 
 ```mermaid
 flowchart LR
@@ -38,11 +38,11 @@ flowchart LR
     Ctrl --> Streams["数据通道\njoint / wbc_state / center_of_mass"]
 ```
 
-- **体制**：`HOLD` 保持当前构型，`OCS2` 为全身控制，`MOVEJ` 为关节伺服。枚举里还有 `COMPLIANCE`，但当前控制栈没有可进入的顺应状态，`set_mode(MotionMode.COMPLIANCE)` 会被拒绝。`set_mode` 返回实际生效体制，可能与请求不同；该调用默认超时 7000 ms。
+- **体制**：`HOLD` 保持当前构型，`OCS2` 为全身控制，`MOVEJ` 为关节伺服，`COMPLIANCE` 为力位混合。`get_mode` 在控制器处于顺应状态时返回 `COMPLIANCE`。`set_mode` 接受这四个取值，返回实际生效体制，可能与请求不同；该调用默认超时 7000 ms。
 - **时序**：`TimingMode.DEFAULT` 沿用槽位限值与 [`get_default_duration()`](#关节限值与默认时长)。`DURATION` 要求 `duration > 0`。`VELOCITY` 要求 `velocity > 0`，关节运动单位 rad/s，位姿运动为线速度 m/s；`acceleration` / `jerk` 可选。
 - **单位**：关节角为弧度，位姿位置为米，时长与 `wait_timeout` 为秒。Command 的 `timeout_ms` 是毫秒，和 60 秒的 Operation 时限不是同一个数。`wait_timeout` 是轨迹结束后的额外到位等待，`0` 沿用缺省。
 - **目标缺省**：`WholeBodyJointTarget` 的某个部位为 `None` 时，该部位保持当前关节角。`move_joint_path` 至少两个路点，当前关节接到第一个路点。`move_pose` 的 `end_frame` 空串表示当前工具 TCP，无工具时为法兰；参考系取目标位姿自己的 `frame_id`。
-- **观测**：`WbcState.head_mode` 在没有头部模式观测时保持 `DISABLE`。质心 `position` 在 `base_footprint` 下，单位米。
+- **观测**：`WbcState.head_mode` 在没有头部模式观测时保持 `DISABLE`。`home_joint_reference_enabled` 与 `head_midpoint_gaze_active` 反映当前全身控制开关。质心 `position` 在 `base_footprint` 下，单位米。`servo_pose` 的 `end_frame` 空串发送原请求；非空值作用于左右臂。
 
 ## 快速上手
 
@@ -73,10 +73,14 @@ with Robot.connect() as robot:
 
 | 入口 | 类型 | 默认超时 | 说明 |
 |------|------|----------|------|
-| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | 全身关节采样（别名 `get_joints`） |
+| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | 全身关节采样 |
 | [`get_wbc_state`](#get_wbc_state) | <ApiBadge kind="command" /> | `1000 ms` | 各部位模式、双臂使能与底盘锁止 |
 | [`get_center_of_mass`](#get_center_of_mass) | <ApiBadge kind="command" /> | `1000 ms` | 质心投影与支撑裕度 |
 | [`get_mode`](#get_mode) / [`set_mode`](#set_mode) | <ApiBadge kind="command" /> | `1000 / 7000 ms` | 查询或切换 `MotionMode` |
+| [`get_control_owner`](#get_control_owner) | <ApiBadge kind="command" /> | `1000 ms` | 读取当前控制权归属 |
+| [`get_active_stack`](#get_active_stack) | <ApiBadge kind="command" /> | `1000 ms` | 读取当前运动栈信息 |
+| [`get_wbc_capabilities`](#get_wbc_capabilities) | <ApiBadge kind="command" /> | `1000 ms` | 读取全身控制能力快照 |
+| [`set_home_joint_reference`](#set_home_joint_reference) | <ApiBadge kind="command" /> | `2000 ms` | 开关 Home 关节参考 |
 
 ### 关节限值与默认时长
 
@@ -105,9 +109,9 @@ with Robot.connect() as robot:
 
 #### get_joint
 
-<ApiMetaBar kind="command" timeout="1000 ms" alias="get_joints" />
+<ApiMetaBar kind="command" timeout="1000 ms" />
 
-读取躯干、左臂、右臂、头部的关节采样。`get_joints` 与本方法是同一个实现。
+读取躯干、左臂、右臂、头部的关节采样。
 
 ```python
 get_joint(*, timeout_ms: int = 1000) -> WholeBodyJointState
@@ -155,7 +159,7 @@ get_mode(*, timeout_ms: int = 1000) -> MotionMode
 
 <ApiMetaBar kind="command" timeout="7000 ms" />
 
-切换运动体制，返回实际生效值。切换要等控制器确认，所以默认超时比其他 Command 长。`COMPLIANCE` 会被拒绝。
+切换运动体制，返回实际生效值。切换要等控制器确认，所以默认超时比其他 Command 长。可请求 `HOLD` / `OCS2` / `MOVEJ` / `COMPLIANCE`。
 
 ```python
 set_mode(mode: MotionMode, *, timeout_ms: int = 7000) -> MotionMode
@@ -163,10 +167,61 @@ set_mode(mode: MotionMode, *, timeout_ms: int = 7000) -> MotionMode
 
 | 参数 | 类型 | 必填 / 默认 | 说明 |
 |------|------|-------------|------|
-| `mode` | `MotionMode` | <ApiBadge kind="required" /> | `HOLD` / `OCS2` / `MOVEJ`；`COMPLIANCE` 会被拒绝 |
+| `mode` | `MotionMode` | <ApiBadge kind="required" /> | `HOLD` / `OCS2` / `MOVEJ` / `COMPLIANCE` |
 | `timeout_ms` | `int` | `7000` | 单次调用超时（毫秒） |
 
 **返回**：[`MotionMode`](#motionmode)
+
+#### get_control_owner
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+读取当前控制权归属与停机确认状态。
+
+```python
+get_control_owner(*, timeout_ms: int = 1000) -> ControlOwner
+```
+
+**返回**：[`ControlOwner`](#controlowner)
+
+#### get_active_stack
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+读取当前已绑定的运动栈。未绑定时返回 `NotReady`。
+
+```python
+get_active_stack(*, timeout_ms: int = 1000) -> StackInfo
+```
+
+**返回**：[`StackInfo`](#stackinfo)
+
+#### get_wbc_capabilities
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+读取全身控制能力快照。当前控制器没有该快照时返回 `NotSupported`；快照尚未就绪时返回 `NotReady`。
+
+```python
+get_wbc_capabilities(*, timeout_ms: int = 1000) -> WbcCapabilities
+```
+
+**返回**：[`WbcCapabilities`](#wbccapabilities)
+
+#### set_home_joint_reference
+
+<ApiMetaBar kind="command" timeout="2000 ms" />
+
+开关 Home 关节参考。控制器不支持时返回 `NotSupported`。要求空闲的 `OCS2` 与有效关节反馈。
+
+```python
+set_home_joint_reference(value: bool, *, timeout_ms: int = 2000) -> bool
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `value` | `bool` | <ApiBadge kind="required" /> | 是否启用 Home 关节参考 |
+| `timeout_ms` | `int` | `2000` | 单次调用超时（毫秒） |
 
 ### 关节限值与默认时长
 
@@ -198,12 +253,13 @@ duration = robot.motion.get_default_duration()
 一次全身位姿伺服。左臂、右臂、躯干三个目标都要给，返回实际生效值。不创建 Operation 句柄，也不占用 `motion_controller`。
 
 ```python
-servo_pose(*, left_arm: Pose3d, right_arm: Pose3d, body: Pose3d, timeout_ms: int = 1000) -> WholeBodyPoseTarget
+servo_pose(*, left_arm: Pose3d, right_arm: Pose3d, body: Pose3d, end_frame: str = "", timeout_ms: int = 1000) -> WholeBodyPoseTarget
 ```
 
 | 参数 | 类型 | 必填 / 默认 | 说明 |
 |------|------|-------------|------|
 | `left_arm` / `right_arm` / `body` | `Pose3d` | <ApiBadge kind="required" /> | 三个部位的目标位姿 |
+| `end_frame` | `str` | `""` | 左右臂共用的受控末端；空串发送原请求，缺省按侧选取 TCP |
 | `timeout_ms` | `int` | `1000` | 单次调用超时（毫秒） |
 
 **返回**：[`WholeBodyPoseTarget`](#wholebodyposetarget)
@@ -266,13 +322,14 @@ move_preset(target: str, *, tolerance: float = 0.0, duration: float = 0.0, wait_
 全身关节空间运动。部位为 `None` 时保持该部位当前关节角。
 
 ```python
-move_joint(target: WholeBodyJointTarget, *, tolerance: float = 0.0, duration: float = 0.0, wait_timeout: float = 0.0, mode: TimingMode = TimingMode.DEFAULT, velocity: float = 0.0, acceleration: float = 0.0, jerk: float = 0.0) -> MoveJointOperation
+move_joint(target: WholeBodyJointTarget, *, tolerance: float = 0.0, duration: float = 0.0, wait_timeout: float = 0.0, mode: TimingMode = TimingMode.DEFAULT, velocity: float = 0.0, acceleration: float = 0.0, jerk: float = 0.0, body_tolerance: float = 0.0, left_arm_tolerance: float = 0.0, right_arm_tolerance: float = 0.0, head_tolerance: float = 0.0) -> MoveJointOperation
 ```
 
 | 特有参数 | 类型 | 必填 / 默认 | 说明 |
 |----------|------|-------------|------|
 | `target` | `WholeBodyJointTarget` | <ApiBadge kind="required" /> | 四部位关节目标，见 [WholeBodyJointTarget](#wholebodyjointtarget) |
 | `tolerance` | `float` | `0.0` | 关节到位容差（弧度）；`0` 沿用缺省 |
+| `body_tolerance` / `left_arm_tolerance` / `right_arm_tolerance` / `head_tolerance` | `float` | `0.0` | 各链关节 L2（弧度）。`0` 沿用 `tolerance`。任一项大于 0 时按各链 L2 判定；本次运动没有的链不能大于 0 |
 
 **返回**：`MoveJointOperation`
 
@@ -283,13 +340,14 @@ move_joint(target: WholeBodyJointTarget, *, tolerance: float = 0.0, duration: fl
 沿关节路点序列运动。至少两个路点，从当前关节衔接到第一个路点。
 
 ```python
-move_joint_path(waypoints: list[WholeBodyJointTarget], *, tolerance: float = 0.0, duration: float = 0.0, wait_timeout: float = 0.0, mode: TimingMode = TimingMode.DEFAULT, velocity: float = 0.0, acceleration: float = 0.0, jerk: float = 0.0) -> MoveJointPathOperation
+move_joint_path(waypoints: list[WholeBodyJointTarget], *, tolerance: float = 0.0, duration: float = 0.0, wait_timeout: float = 0.0, mode: TimingMode = TimingMode.DEFAULT, velocity: float = 0.0, acceleration: float = 0.0, jerk: float = 0.0, body_tolerance: float = 0.0, left_arm_tolerance: float = 0.0, right_arm_tolerance: float = 0.0, head_tolerance: float = 0.0) -> MoveJointPathOperation
 ```
 
 | 特有参数 | 类型 | 必填 / 默认 | 说明 |
 |----------|------|-------------|------|
 | `waypoints` | `list[WholeBodyJointTarget]` | <ApiBadge kind="required" /> | 至少 2 个路点 |
 | `tolerance` | `float` | `0.0` | 终点到位容差（弧度）；`0` 沿用缺省 |
+| `body_tolerance` / `left_arm_tolerance` / `right_arm_tolerance` / `head_tolerance` | `float` | `0.0` | 同 [`move_joint`](#move_joint) |
 
 **返回**：`MoveJointPathOperation`
 
@@ -300,7 +358,7 @@ move_joint_path(waypoints: list[WholeBodyJointTarget], *, tolerance: float = 0.0
 全身末端位姿运动。参考系取各目标位姿的 `frame_id`，空串为槽位缺省基准。
 
 ```python
-move_pose(target: WholeBodyPoseTarget, *, end_frame: str = "", position_tolerance: float = 0.0, orientation_tolerance: float = 0.0, duration: float = 0.0, wait_timeout: float = 0.0, mode: TimingMode = TimingMode.DEFAULT, velocity: float = 0.0, acceleration: float = 0.0, jerk: float = 0.0) -> MovePoseOperation
+move_pose(target: WholeBodyPoseTarget, *, end_frame: str = "", position_tolerance: float = 0.0, orientation_tolerance: float = 0.0, duration: float = 0.0, wait_timeout: float = 0.0, mode: TimingMode = TimingMode.DEFAULT, velocity: float = 0.0, acceleration: float = 0.0, jerk: float = 0.0, left_arm_position_tolerance: float = 0.0, left_arm_orientation_tolerance: float = 0.0, right_arm_position_tolerance: float = 0.0, right_arm_orientation_tolerance: float = 0.0, body_position_tolerance: float = 0.0, body_orientation_tolerance: float = 0.0) -> MovePoseOperation
 ```
 
 | 特有参数 | 类型 | 必填 / 默认 | 说明 |
@@ -309,6 +367,7 @@ move_pose(target: WholeBodyPoseTarget, *, end_frame: str = "", position_toleranc
 | `end_frame` | `str` | `""` | 受控末端；空串为当前 TCP，无工具时为法兰 |
 | `position_tolerance` | `float` | `0.0` | 位置到位容差（米）；`0` 沿用缺省 |
 | `orientation_tolerance` | `float` | `0.0` | 姿态到位容差；`0` 沿用缺省 |
+| `left_arm_position_tolerance` / `left_arm_orientation_tolerance` / `right_arm_position_tolerance` / `right_arm_orientation_tolerance` / `body_position_tolerance` / `body_orientation_tolerance` | `float` | `0.0` | 按部位的到位容差。`0` 沿用共用值。姿态单位弧度。未给躯干目标时，躯干两项不能大于 0 |
 
 **返回**：`MovePoseOperation`
 
@@ -373,14 +432,14 @@ with robot.motion.joint(qos_profile="latest") as ch:
 
 ### MotionMode
 
-与 `robot.state()` 的运行状态不是同一概念。
+与 `robot.status()` 整机快照里的运行状态（`mode` / `health`）不是同一概念。
 
 | 取值 | 值 | 说明 |
 |------|----|------|
 | `HOLD` | `0` | 保持当前构型 |
 | `OCS2` | `1` | 全身控制 |
 | `MOVEJ` | `2` | 关节伺服 |
-| `COMPLIANCE` | `3` | 顺应控制；当前控制栈未实现，`set_mode` 会被拒绝 |
+| `COMPLIANCE` | `3` | 力位混合 |
 
 ### HomePose
 
@@ -459,6 +518,44 @@ with robot.motion.joint(qos_profile="latest") as ch:
 | `left_arm_enabled` / `right_arm_enabled` | `bool` | `True` | 该臂是否使能 |
 | `chassis_locked` | `bool` | `False` | 底盘是否锁止 |
 | `stamp_ns` | `int` | `0` | 时间戳（纳秒）；`0` 表示最新 |
+| `home_joint_reference_enabled` | `bool` | `False` | Home 关节参考是否开启 |
+| `head_midpoint_gaze_active` | `bool` | `False` | 头部中点注视是否激活 |
+
+### ControlOwner
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `source` | `str` | `""` | 当前控制来源；空闲时为空 |
+| `phase` | `str` | `""` | 控制权阶段 |
+| `generation` | `int` | `0` | 控制权世代号 |
+| `parts_mask` / `pending_parts` | `int` | `0` | 已占用与待确认的部位掩码 |
+| `accepted_seq` / `sent_seq` | `int` | `0` | 已受理与已下发序号 |
+| `stop_confirmed` | `bool` | `False` | 停机是否已确认 |
+| `reason` | `str` | `""` | 当前原因 |
+
+### StackInfo
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `version` | `str` | `""` | 已解析的运动栈版本 |
+| `entry` | `str` | `""` | 启动入口 |
+| `controller_namespace` | `str` | `""` | 控制器命名空间 |
+| `spawn` | `str` | `""` | 拉起方式 |
+| `hardware` | `str` | `""` | 硬件标识 |
+
+### WbcCapabilities
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `has_body_relative_constraint` | `bool` | `False` | 是否支持躯干相对约束 |
+| `has_waist_lock` | `bool` | `False` | 是否支持腰部锁定 |
+| `has_head_coupling` | `bool` | `False` | 是否支持头部耦合 |
+| `has_custom_joint_lock` | `bool` | `False` | 是否支持自定义关节锁定 |
+| `has_bimanual_coupling` | `bool` | `False` | 是否支持双臂耦合 |
+| `body_tracking_ee_enabled` | `bool` | `False` | 躯干是否跟踪末端 |
+| `head_tracking_ee_enabled` | `bool` | `False` | 头部是否跟踪末端 |
+| `has_home_joint_reference` | `bool` | `False` | 是否支持 Home 关节参考 |
+| `head_midpoint_gaze_enabled` | `bool` | `False` | 是否支持头部中点注视 |
 
 ### CenterOfMass
 
@@ -494,7 +591,7 @@ with robot.motion.joint(qos_profile="latest") as ch:
 
 ### 常见错误与故障处理
 
-- **顺应体制被拒绝**：`set_mode(MotionMode.COMPLIANCE)` 会失败。改用 `HOLD`、`OCS2` 或 `MOVEJ`，并以返回值为准。
+- **体制切换**：`set_mode` 以返回值为准。请求 `COMPLIANCE` 会切入顺应状态。
 - **时序参数无效**：`mode=DURATION` 时 `duration <= 0`，或 `mode=VELOCITY` 时 `velocity <= 0`，调用会失败。
 - **路点不足**：`move_joint_path` 少于 2 个路点会失败。
 - **故障袋**：`robot.motion.faults()` 返回 `Faults`（`revision` + `records`）。可读文本用 `Catalogs.format_fault(record)`，见 [文本目录 Catalogs](./catalogs.md) 与 [诊断码参考](./error-codes.md)。

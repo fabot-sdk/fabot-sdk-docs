@@ -2,24 +2,23 @@
 title: 状态、故障与生命周期
 status: draft
 owner: fabot-core
-updated: 2026-11-25
+updated: 2026-12-24
 ---
 
 # 状态、故障与生命周期
 
-SDK 把机器人运行时信息分三层暴露：**整机聚合状态**（`robot.state()` / `status()` / `faults()`）、**能力状态袋**（`robot.<slot>.status()`）、**生命周期与健康度**（每个槽位的 `lifecycle()` / `health()`）。三者都是 **GET-only** 的主动查询，没有订阅接口；变化通过事件推送，见 [事件与数据通道](./events-channels.md)。
+SDK 把机器人运行时信息分三层暴露：**整机快照**（`robot.status()` / `faults()`，`status()` 同时带运行态和部分槽位状态袋）、**能力状态袋**（`robot.<slot>.status()`）、**生命周期与健康度**（每个槽位的 `lifecycle()` / `health()`）。三者都是 **GET-only** 的主动查询，没有订阅接口；变化通过事件推送，见 [事件与数据通道](./events-channels.md)。
 
 ## 整机聚合状态
 
-| 方法 | 返回 | 说明 |
+| 成员 | 返回 | 说明 |
 |------|------|------|
-| `state()` | `RobotState` | 运行模式、健康度、根因与分域健康 |
-| `status()` | `RobotStatus` | 各能力状态袋聚合 + `generation` / `revision` |
+| `status()` | `RobotStatus` | 运行态（继承 `RobotState`）加上 `slots` 与 `entries` |
 | `faults()` | `RobotFaults` | 按槽位聚合的当前故障袋 |
-| `version()` | `str` | 机器人平台版本 |
+| `info(*, timeout_ms=0)` | `RobotInfo` | 机器人系统版本在 `system_version`；其余字段见 [Robot 入口](../../reference/robot.md) |
 | `sdk_version` | `str` | SDK 自身版本（属性，非方法） |
 
-### RobotState
+### 运行态（在 `status()` 上）
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
@@ -42,27 +41,30 @@ SDK 把机器人运行时信息分三层暴露：**整机聚合状态**（`robot
 整机状态变化通过 `robot.events.robot_state_changed` 推送。
 
 ```python
-st = robot.state()
+st = robot.status()
 print(st.mode.name, st.health.name)
 for cause in st.root_causes:
     print(hex(cause.code), cause.source)
 for domain in st.domains:
     print(domain.domain, domain.health.name)
+print(robot.info().system_version, robot.sdk_version)
 ```
 
-### RobotStatus
+### 槽位状态袋（`status().slots`）
+
+类型化袋子在 `st.slots` 上，不在 `RobotStatus` 的顶层。`slots.generation` / `slots.revision` 是状态袋文档自己的代际与修订号，和运行态的 `st.revision` 不是同一个数。
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
 | `generation` | `int` | 状态代际 |
-| `revision` | `int` | 状态修订号 |
-| `power_1` / `power_2` | `Status` | 电源状态袋，见 [电源 Power](../../reference/power.md) |
-| `head_camera` / `chest_camera` / `waist_camera` / `left_wrist_camera` / `right_wrist_camera` | `Status` | 相机状态袋，见 [相机 Camera](../../reference/camera.md) |
-| `screen` | `Status` | 面屏状态袋，见 [面屏 Screen](../../reference/screen.md) |
-| `voice` | `Status` | 语音状态袋，见 [语音 Voice](../../reference/voice.md) |
-| `lift` | `Status` | 升降柱状态袋，见 [升降柱 Lift](../../reference/lift.md) |
+| `revision` | `int` | 状态袋文档修订号 |
+| `power_1` / `power_2` | `Status \| None` | 电源状态袋，见 [电源 Power](../../reference/power.md) |
+| `head_camera` / `chest_camera` / `waist_camera` / `left_wrist_camera` / `right_wrist_camera` | `Status \| None` | 相机状态袋，见 [相机 Camera](../../reference/camera.md) |
+| `screen` | `Status \| None` | 面屏状态袋，见 [面屏 Screen](../../reference/screen.md) |
+| `voice` | `Status \| None` | 语音状态袋，见 [语音 Voice](../../reference/voice.md) |
+| `lift` | `Status \| None` | 升降柱状态袋，见 [升降柱 Lift](../../reference/lift.md) |
 
-只有提供 `status()` 的能力参与聚合，其余槽位不参与（对应字段保持默认值）。
+只有提供 `status()` 的能力会被拆进这些字段，没有数据时为 `None`。`status().entries` 仍保留快照里的原始行（`slot_id` / `capability_id` / `status`），不限于上表这些槽位。
 
 ## 能力状态袋（Status）
 
@@ -76,7 +78,7 @@ for domain in st.domains:
 | `robot.voice` | `activity`：`Activity.Idle` / `Listening` / `Speaking`（StrEnum） | [语音 Voice](../../reference/voice.md) |
 | `robot.lift` | `height` / `velocity` / `enabled` / `homed` / `moving` | [升降柱 Lift](../../reference/lift.md) |
 
-其余模块没有 `status()`，也不参与 `robot.status()` 聚合；它们的状态通过各自的查询方法获取（如灯带用 `light.get_status()`）。
+其余模块没有 `status()`，类型化袋子里没有它们的字段；`status().entries` 仍可能带上这些槽位的原始行。它们的状态通过各自的查询方法获取（如灯带用 `light.get_status()`）。
 
 状态袋是 GET-only：没有 `subscribe_status`，跟踪变化请订阅该能力的事件流（相机有 `camera_session_changed`）。
 
@@ -143,7 +145,7 @@ FaultsChangedEvent(
                 )
             ],
         ),
-        # 其余 23 个槽位的 records 为空列表，此处省略
+        # 其余 22 个槽位的 records 为空列表，此处省略
     ),
 )
 ```

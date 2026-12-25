@@ -1,47 +1,55 @@
 ---
 title: Platform Services Overview
 status: draft
-description: "Overview of the platform services reference section: entries robot.services / robot.environments. Services are resident processes on the robot exposed through a limited set of platform operations (start/stop, state and config read/write); the services with public client interfaces are ros2 and obs_collector, and environments holds run-environment configs, not processes."
+description: "Overview of platform services. Entries are robot.services, robot.environments, and robot.strategies.recovery_strategy. Process handles read ServiceState with status()."
 owner: fabot-core
-updated: 2026-11-17
+updated: 2026-12-24
 ---
 
 # Platform Services Overview
 
 ## Module Overview
 
-- Entries: `robot.services` / `robot.environments`
-- Services are long-running processes on the robot. The SDK exposes only a **small set of platform operations**: start / stop, state queries and config access. Business APIs are not open to clients.
-- Two client-visible services have their API published here: `ros2` and `obs_collector`. `environments` is runtime **configuration** (not a process); currently only `ros2`.
+- Entries: `robot.services` (attribute), `robot.environments` (attribute), `robot.strategies.recovery_strategy` (attribute)
+- `host`, `ros2`, `obs_collector`, `ocs2`, and `xrt` are startable processes. `tf` and `urdf` are robot-side services without process control. `environments` is runtime configuration; currently only `ros2`. The standalone Orbbec camera service handle is no longer on the SDK.
+- `ocs2` only starts, stops, and stores config. `xrt` only starts, stops, stores config, and publishes the receiver-exit event. It has no business commands. `host`, `ros2`, `obs_collector`, `tf`, and `urdf` also publish business methods.
 
 | Property | service id | Handle | Config type | Config domains | Chapter |
 |----------|-----------|--------|-------------|----------------|---------|
+| `robot.services.host` | `fabot_hostd` | `HostdServiceHandle` | `HostdConfig` | (none) | [host.md](./host.md) |
 | `robot.services.ros2` | `fabot_ros2` | `Ros2ServiceHandle` | `Ros2Config` | `node` | [ros2.md](./ros2.md) |
 | `robot.services.obs_collector` | `fabot_obs_collector` | `ObsCollectorServiceHandle` | `ObsCollectorConfig` | `obs` | [obs_collector.md](./obs_collector.md) |
+| `robot.services.ocs2` | `fabot_ocs2` | `Ocs2ServiceHandle` | `Ocs2Config` | `launch` | [ocs2.md](./ocs2.md) |
+| `robot.services.xrt` | `fabot_xrt` | `XrtServiceHandle` | `XrtConfig` | `capture` | [xrt.md](./xrt.md) |
+| `robot.services.host.orbbec_launch_files` | — | Host service method | `list[HostOrbbecLaunchFile]` | — | [orbbec_sdk_ros2.md](./orbbec_sdk_ros2.md) |
+| `robot.services.tf` | — | `TfServiceHandle` | — | — | [tf.md](./tf.md) |
+| `robot.services.urdf` | — | `UrdfServiceHandle` | — | — | [urdf.md](./urdf.md) |
 | `robot.environments.ros2` | `fabot_env_ros2` | `Ros2EnvironmentHandle` | `Ros2EnvironmentConfig` | `communication` | [ros2_environment.md](./ros2_environment.md) |
 
-The `SERVICE_ID` / `CONFIG` class attributes on each handle give the service id and config type. `ros2` also carries a capability-proxy-style slot surface (`handle` / `events` / `health()` / `faults()` / `ping()` and so on); `obs_collector` exposes platform operations only.
+Process handles expose `SERVICE_ID` / `CONFIG`. `host`, `ros2`, `obs_collector`, `xrt`, `tf`, and `urdf` inherit the matching proxy, so they also have `events` / `health()` / `faults()`. `ocs2` does not.
 
-For service semantics and operational caveats see [Platform Services](../../usage/configuration/services.md).
+`ocs2` launches motion from `launch` on the next start. The default `hardware` is `mock_components`. `xrt` is the on-demand headset receiver used for onboard capture by the VR skill. See [xrt](./xrt.md). Camera launch files come from `robot.services.host.orbbec_launch_files()`. See [Orbbec Camera Launch Files](./orbbec_sdk_ros2.md).
+
+For service semantics see [Platform Services](../../usage/configuration/services.md).
 
 ## API Overview
 
-Platform operations shared by the service handles:
+The platform operations below belong to `host`, `ros2`, `obs_collector`, `ocs2`, and `xrt`. `tf` and `urdf` do not have them.
 
 | Name | Kind | Description |
 |------|------|-------------|
-| `start` / `stop` / `restart` | Command | Request the target process state; control timeout is `CONTROL_TIMEOUT_MS` (25000 ms). |
-| `state` | Command | Read the process state snapshot `ServiceState`. |
-| `is_running` | Command | Running check (same as `state().is_running`). |
+| `start` / `stop` / `restart` | Command | Request the target process state. These three methods take no timeout argument. |
+| `status` | Command | Read the process snapshot `ServiceState`. |
+| `is_running` | Command | Running check (same as `status().is_running`). |
 | `get_config` | Command | Read the service config (typed dataclass). |
 | `set_config` | Command | CAS-commit the config; raises `ConfigurationConflict`. |
 | `edit_config` | Context manager | Read-modify-write, committing only changed domains on exit. |
 
-Config is split into domains: `ros2` has only `node` and `obs_collector` only `obs`. Service-specific methods are in the respective chapter.
+`HostdConfig` has no config domain. The other domains are in the table above. Service-specific methods are in the matching chapter.
 
 ## Methods
 
-Signatures below are authoritative for names and defaults. Fields use snake_case; the generated types also accept the camelCase alias.
+Signatures below are authoritative for names and defaults. Config fields are snake_case. Attributes on command return objects are camelCase, for example `timestampUs`.
 
 ### start / stop / restart
 
@@ -53,18 +61,16 @@ robot.services.<name>.stop() -> None
 robot.services.<name>.restart() -> None
 ```
 
-Control calls are synchronous: they submit the desired state and raise `FabotError` when the request fails. Process transitions are asynchronous, so confirm with `state()` / `is_running()` after the call, or subscribe to `robot.events.service_state_changed`.
-
-`CONTROL_TIMEOUT_MS` on the handle (currently `25000`) is the control-call timeout: the manager drains dependents on restart, which outlasts the default resolve timeout.
+Control calls are synchronous: they submit the desired state and raise `FabotError` when the request fails. Process transitions are asynchronous, so confirm with `status()` / `is_running()` after the call, or subscribe to `robot.events.service_state_changed`. `start()` / `stop()` / `restart()` take no timeout argument.
 
 :::warning
 `stop()` / `restart()` affect everything that depends on the service. While `ros2` restarts, all ROS 2 graph and action access through it is unavailable; while `obs_collector` restarts, observability data stops being persisted.
 :::
 
-### state / is_running
+### status / is_running
 
 ```python
-robot.services.<name>.state() -> ServiceState
+robot.services.<name>.status() -> ServiceState
 robot.services.<name>.is_running() -> bool
 ```
 
@@ -81,7 +87,7 @@ robot.services.<name>.is_running() -> bool
 
 Two convenience properties: `is_running` (`state` is `Starting` or `Ready`) and `is_ready` (`state` is `Ready`).
 
-When the platform has no row for the service, `state()` returns a snapshot with `service_id` filled and everything else at defaults rather than raising.
+When the platform has no row for the service, `status()` returns a snapshot with `service_id` filled and everything else at defaults rather than raising.
 
 ### get_config / set_config / edit_config
 
@@ -123,7 +129,7 @@ All config classes provide `to_yaml()` / `from_yaml(text)` / `field_options()` /
 
 ## Channels
 
-Of the two services only `ros2` has a data channel (`messages()`), documented in the "Channels" section of [ros2.md](./ros2.md).
+`ros2` has `messages()`, and `tf` has `dynamic_stream()`. The other services have no data channel.
 
 ## Events
 
@@ -137,7 +143,7 @@ def on_service_state(event):
 token = robot.events.service_state_changed.subscribe(on_service_state)
 ```
 
-`robot.services.ros2` additionally has a slot-level entry `robot.services.ros2.events` (`fault_changed` / `lifecycle_changed` plus wildcard `subscribe()`). `obs_collector` has no `events`.
+`host`, `ros2`, `obs_collector`, `xrt`, `tf`, and `urdf` expose `fault_changed` / `lifecycle_changed` on `events`. `xrt` also publishes the receiver-exit event `arm_teleop_launch_exited`. `ocs2` has no `events`.
 
 Callbacks run on the SDK I/O thread: keep them short and never call blocking APIs such as `start()`.
 
@@ -147,7 +153,7 @@ Service control and query failures raise `FabotError` subclasses: `Timeout`, `No
 
 ## Status
 
-Process status comes from `state()` (`ServiceState`, fields above). `robot.services.ros2` also has `health()` (`SlotHealth`) and `lifecycle()` (`CapabilityLifecycleSnapshot`).
+Process handles use `status()` (`ServiceState`, fields above). Handles that inherit a proxy also have `health()` and `lifecycle()`. `tf` and `urdf` have no `status()`.
 
 Config fields and defaults per service are in the respective chapter.
 
@@ -159,6 +165,37 @@ A service's `start` / `stop` / `restart` are platform control commands and occup
 |---------|----------|--------|-------------|
 | `ros2` | `goal` | `queue` | `send_goal` |
 | `obs_collector` | — | — | No Operations |
+
+## Strategies
+
+`robot.strategies` and `recovery_strategy` are both attributes, not methods:
+
+```python
+recovery = robot.strategies.recovery_strategy
+cfg = recovery.get_config()
+```
+
+`RecoveryStrategy` is `FabotRecoveryStrategyProxy`. The config type is `RecoveryStrategyConfig`, `STRATEGY_ID` is `fabot_recovery_strategy`, and the only domain is `recovery`. The main entry is `get_config()` / `set_config(config)` / `edit_config()`.
+
+Fields under `recovery`:
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `waist_power.mode` | `auto` / `can` / `skip` | `auto` | How waist motor power is probed |
+| `waist_power.interface` | `str` | `""` | CAN interface. Empty means auto-detect |
+| `waist_power.probe_kind` | `read_sdo` / `passive` | `read_sdo` | Probe method |
+| `waist_power.node_ids` | `list[float]` | `[1.0, 2.0]` | CANopen node ids included in the probe |
+| `waist_power.timeout_ms` | `int` | `10000` | How long to wait for power ready, milliseconds |
+| `waist_power.settle_ms` | `int` | `200` | Settle time after power is ready, milliseconds |
+| `ocs2.service_id` | `str` | `fabot_ocs2` | Motion service id to restore |
+| `ocs2.restore_on_release` | `bool` | `True` | After e-stop release and waist power ready, restart a crashed motion service |
+| `ocs2.ready_timeout_ms` | `int` | `15000` | How long to wait for that service to become ready |
+| `hardware_estop.enabled` | `bool` | `True` | Sync chassis hardware e-stop into the platform latch |
+| `hardware_estop.chassis_slot` | `str` | `chassis` | Chassis slot that publishes the hardware e-stop |
+| `hardware_estop.source_id` | `str` | `fabot_recovery_strategy.hardware_estop` | Source recorded on the latch. Clear withdraws only this source |
+| `hold_slots` | `list[str]` | `body`, `left_arm`, `right_arm`, `arms`, `head`, `motion` | Slots kept inhibited until recovery is ready |
+
+Read enum tokens from `RecoveryStrategyConfig.field_options()`.
 
 ## Related
 

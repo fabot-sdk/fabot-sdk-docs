@@ -1,0 +1,348 @@
+---
+title: VR Teleop VrTeleop
+status: draft
+description: "VR teleop skill reference: entry robot.skills.vr_teleop. open_session requires protocol_major. The default grant is preview. Real-robot follow is off by default. Onboard PICO preview needs robot.services.xrt."
+owner: fabot-core
+updated: 2026-12-24
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# VR Teleop VrTeleop
+
+<ApiHeader
+  id="fabot_vr_teleop"
+  slots={['robot.skills.vr_teleop']}
+  domain="motion"
+  version="1.2.0"
+  resource="session_transition"
+  importPath="from fabot.skills.vr_teleop import VrTeleop, ControlGrant, VrTeleopConfig"
+  summary="Open a VR preview session, then request takeover with on-site authorization. open_session requires protocol_major. Omitting special capture flags still uses the skill session."
+  traits={[
+    { label: '8 Commands', kind: 'command' },
+    { label: '3 Operations', kind: 'operation' },
+    { label: '1 Channel', kind: 'channel' },
+    { label: 'status()', kind: 'property' },
+  ]}
+/>
+
+## Concepts
+
+VR teleop is a skill at `robot.skills.vr_teleop`. Read `protocolMajor` from [`get_capabilities`](#get_capabilities) and pass it to [`open_session`](#open_session). `requested_grant` defaults to `PREVIEW_ONLY`.
+
+```mermaid
+flowchart LR
+    Caps["get_capabilities"] --> Open["open_session"]
+    Open --> Preview["Preview"]
+    Preview --> Cal["calibrate"]
+    Cal --> Acquire["acquire_control"]
+    Acquire --> Follow["request_follow"]
+    Follow --> Release["release_control"]
+    Preview --> Close["close_session"]
+```
+
+- **Preview does not send motion commands.** A preview session can be opened with the defaults. Real-robot follow is off by default; `acquire_control` and `request_follow` need on-site authorization.
+- **`open_session` / `calibrate` / `acquire_control` are Operations** on `session_transition`. The other entries are Commands, plus one `telemetry` channel.
+- **Onboard PICO preview** needs the platform service `robot.services.xrt`. See [XRT](../services/xrt.md). When special capture flags are omitted, the SDK still uses this skill session; an external program can feed input through that session.
+- **`onboard_session` / `onboard_lease`** default to `False`. Turn them on explicitly for an onboard session or lease.
+
+## Quick start
+
+This snippet only reads capabilities, the session, and capture status. It does not request takeover.
+
+```python
+from fabot import Robot
+
+with Robot.connect() as robot:
+    vr = robot.skills.vr_teleop
+    if not vr.is_available:
+        raise RuntimeError("vr_teleop unavailable")
+    caps = vr.get_capabilities()
+    print(caps.protocolMajor, caps.availableGrant, caps.onboardCapture)
+    print(vr.get_session().phase, vr.get_capture_status().phase)
+```
+
+Opening a preview session requires the protocol major version:
+
+```python
+caps = robot.skills.vr_teleop.get_capabilities()
+op = robot.skills.vr_teleop.open_session(protocol_major=caps.protocolMajor)
+opened = op.wait(timeout=15.0)
+print(opened.sessionId if opened else None)
+```
+
+The default `requested_grant` is preview. Close the session with `close_session(session_id=...)`.
+
+## API index
+
+| Entry | Kind | Default timeout | Lock | Description |
+|------|------|----------|--------|------|
+| [`get_capabilities`](#get_capabilities) | <ApiBadge kind="command" /> | `1000 ms` | — | Protocol, grant, and capture state |
+| [`get_session`](#get_session) | <ApiBadge kind="command" /> | `1000 ms` | — | Current session snapshot |
+| [`keep_alive`](#keep_alive) | <ApiBadge kind="command" /> | `200 ms` | — | Session heartbeat |
+| [`get_capture_status`](#get_capture_status) | <ApiBadge kind="command" /> | `1000 ms` | — | Capture summary |
+| [`get_capture_diagnostics`](#get_capture_diagnostics) | <ApiBadge kind="command" /> | `1000 ms` | — | Capture diagnostics |
+| [`release_control`](#release_control) | <ApiBadge kind="command" /> | `2500 ms` | — | Release takeover |
+| [`close_session`](#close_session) | <ApiBadge kind="command" /> | `2500 ms` | — | Close the session |
+| [`request_follow`](#request_follow) | <ApiBadge kind="command" /> | `1000 ms` | — | Request follow |
+| [`open_session`](#open_session) | <ApiBadge kind="operation" /> | — | `session_transition` | Open a session; `protocol_major` is required |
+| [`calibrate`](#calibrate) | <ApiBadge kind="operation" /> | — | `session_transition` | Calibrate |
+| [`acquire_control`](#acquire_control) | <ApiBadge kind="operation" /> | — | `session_transition` | Request takeover |
+| [`telemetry`](#telemetry) | <ApiBadge kind="channel" /> | — | — | Telemetry frames |
+| [`arm_teleop_failed`](#events) / [`arm_teleop_stopped`](#events) | <ApiBadge kind="event" /> | — | — | Session failed or stopped |
+
+## Methods
+
+> Parameters after `*` are keyword-only.
+
+### get_capabilities
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+```python
+get_capabilities(*, timeout_ms: int = 1000) -> Capabilities
+```
+
+**Returns** [`Capabilities`](#capabilities). `protocolMajor` defaults to `2`.
+
+### get_session
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+```python
+get_session(*, timeout_ms: int = 1000) -> SessionSnapshot
+```
+
+**Returns** [`SessionSnapshot`](#sessionsnapshot)
+
+### keep_alive
+
+<ApiMetaBar kind="command" timeout="200 ms" />
+
+```python
+keep_alive(*, session_id: str, sequence: int, client_monotonic_ns: int = 0, last_robot_time_ns: int = 0, timeout_ms: int = 200) -> HeartbeatReceipt
+```
+
+**Returns** [`HeartbeatReceipt`](#heartbeatreceipt)
+
+### get_capture_status
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+```python
+get_capture_status(*, timeout_ms: int = 1000) -> CaptureStatus
+```
+
+**Returns** [`CaptureStatus`](#capturestatus)
+
+### get_capture_diagnostics
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+```python
+get_capture_diagnostics(*, timeout_ms: int = 1000) -> CaptureDiagnostics
+```
+
+**Returns** [`CaptureDiagnostics`](#capturediagnostics)
+
+### release_control
+
+<ApiMetaBar kind="command" timeout="2500 ms" />
+
+```python
+release_control(*, session_id: str, attempt_id: str = "", generation: int = 0, wait_confirmed: bool = True, wait_timeout_ms: int = 1500, follow_revision: int = 0, timeout_ms: int = 2500) -> ControlReleaseStatus
+```
+
+**Returns** [`ControlReleaseStatus`](#controlreleasestatus)
+
+### close_session
+
+<ApiMetaBar kind="command" timeout="2500 ms" />
+
+```python
+close_session(*, session_id: str, attempt_id: str = "", generation: int = 0, wait_confirmed: bool = True, wait_timeout_ms: int = 1500, follow_revision: int = 0, timeout_ms: int = 2500) -> SessionCloseStatus
+```
+
+**Returns** [`SessionCloseStatus`](#sessionclosestatus)
+
+### request_follow
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Real-robot follow is off by default. This step needs on-site authorization.
+
+```python
+request_follow(*, session_id: str, profile_revision: int, follow_revision: int, generation: int, alignment: Quaterniond, translation_scale: float = 1.0, rotation_scale: float = 1.0, timeout_ms: int = 1000) -> SessionSnapshot
+```
+
+**Returns** [`SessionSnapshot`](#sessionsnapshot)
+
+### open_session
+
+<ApiMetaBar kind="operation" resource="session_transition" cancellable />
+
+`protocol_major` has no default and must be passed. Other parameters may be omitted.
+
+```python
+open_session(*, protocol_major: int, requested_grant: ControlGrant = ControlGrant.PREVIEW_ONLY, convention: CoordinateConvention = CoordinateConvention.RIGHT_HANDED_OPENXR, clock_sync_mode: ClockSyncMode = ClockSyncMode.PREVIEW_ARRIVAL, clock_offset_ns: int = 0, clock_max_error_ns: int = 0, diagnostic_preview: bool = False, sample_timeout_ms: int = 80, heartbeat_timeout_ms: int = 200, ready_timeout_ms: int = 10000, pair_timeout_ms: int = 120000, clock_tolerance_us: int = 5000, diagnostic_clock: ClockSyncMode = ClockSyncMode.PREVIEW_ARRIVAL, local_recording_sink: int = 0, optical_hands: bool = False, click_grippers: bool = False, onboard_lease: bool = False, onboard_session: bool = False) -> OpenSessionOperation
+```
+
+| Parameter | Type | Required / default | Description |
+|------|------|-------------|------|
+| `protocol_major` | `int` | required | Protocol major; read `get_capabilities().protocolMajor` first |
+| `requested_grant` | [`ControlGrant`](#controlgrant) | `PREVIEW_ONLY` | Requested grant; preview by default |
+| `convention` | [`CoordinateConvention`](#coordinateconvention) | `RIGHT_HANDED_OPENXR` | Coordinate convention |
+| `clock_sync_mode` | [`ClockSyncMode`](#clocksyncmode) | `PREVIEW_ARRIVAL` | Clock sync mode |
+| `onboard_lease` | `bool` | `False` | Request an onboard lease |
+| `onboard_session` | `bool` | `False` | Open an onboard session |
+
+**Returns** [`OpenSessionOperation`](#opensessionoperation). A successful result is [`OpenedSession`](#openedsession).
+
+### calibrate
+
+<ApiMetaBar kind="operation" resource="session_transition" cancellable />
+
+```python
+calibrate(*, session_id: str, alignment: Quaterniond, mode: MappingMode = MappingMode.RELATIVE_POSE, translation_scale: float = 1.0, rotation_scale: float = 1.0, target_frame: str = "", end_frame: str = "", origin_id: int = 0) -> CalibrateOperation
+```
+
+**Returns** [`CalibrateOperation`](#calibrateoperation). A successful result is [`CalibrationState`](#calibrationstate).
+
+### acquire_control
+
+<ApiMetaBar kind="operation" resource="session_transition" cancellable />
+
+Real-robot follow is off by default. This step needs on-site authorization.
+
+```python
+acquire_control(*, session_id: str, attempt_id: str, profile_revision: int, parts: list[ControlPart], calibration_id: int, max_linear_speed_mps: float = 0.0, max_angular_speed_radps: float = 0.0, auto_update: bool = False) -> AcquireControlOperation
+```
+
+**Returns** [`AcquireControlOperation`](#acquirecontroloperation). A successful result is [`ControlLease`](#controllease).
+
+## Channels
+
+The channel id is `vr_teleop.telemetry`. `qos_profile` defaults to `"latest"`.
+
+### telemetry
+
+<ApiMetaBar kind="channel" />
+
+```python
+telemetry(qos_profile: str = "latest") -> TelemetryChannel
+```
+
+```python
+with robot.skills.vr_teleop.telemetry() as channel:
+    frame = channel.next(timeout=2.0)
+    print(frame.phase, frame.inputValid, frame.frameAgeMs)
+```
+
+## Events
+
+Subscribe through `robot.skills.vr_teleop.events`.
+
+:::warning Callback thread
+Event callbacks run on the SDK I/O thread. Keep them short and do not call blocking APIs.
+:::
+
+| Entry | Event type | Payload | Description |
+|------|----------|---------|------|
+| `events.arm_teleop_failed` | `ArmTeleopFailedEvent` | `event.arm_teleop_failed`: `SessionChanged` | Session failed |
+| `events.arm_teleop_stopped` | `ArmTeleopStoppedEvent` | `event.arm_teleop_stopped`: `SessionChanged` | Session stopped |
+| `events.fault_changed` | `FaultChangedEvent` | `event.faults`: `Faults` | Fault set changed |
+| `events.lifecycle_changed` | `LifecycleChangedEvent` | `event.lifecycle`: `CapabilityLifecycleSnapshot` | Lifecycle changed |
+
+## Types and enums
+
+### Capabilities
+
+| Attribute | Default | Description |
+|------|------|------|
+| `protocolMajor` | `2` | Protocol major |
+| `protocolMinor` | `0` | Protocol minor |
+| `profileRevision` | `0` | Config revision |
+| `supportedBackends` / `supportedTransports` / `supportedParts` / `supportedMappings` / `supportedPaths` | `None` | Supported backends, transports, parts, mappings, and paths |
+| `onboardCapture` | `2` | [`CaptureLinkState`](#capturelinkstate); default is service stopped |
+| `availableGrant` | `0` | [`ControlGrant`](#controlgrant) |
+| `grantBlockReason` | `0` | [`StatusReason`](#statusreason) |
+| `budgets` | `None` | [`TimingBudgets`](#timingbudgets) |
+| `maxTranslationScale` | `1.0` | Maximum translation scale |
+| `maxControllerRangeM` | `4.0` | Maximum controller range in metres |
+| `gripThreshold` | `0.65` | Grip threshold |
+| `nodeAdmission` | `0` | [`NodeAdmission`](#nodeadmission) |
+| `supervisedAutoUpdate` | `False` | Whether supervised auto-follow is allowed |
+
+### OpenedSession
+
+`sessionId`, `protocolMajor` (default `2`), `protocolMinor`, `snapshot`, `executionPath` (default `PREVIEW`).
+
+### SessionSnapshot
+
+Main fields: `sessionRef`, `phase`, `gateState`, `grant`, `attemptId`, `generation`, `connected`, `inputValid`, `onboardLease`, `onboardSession`, `followRevision`, `followPending`, `executionPath`.
+
+### ControlGrant
+
+`PREVIEW_ONLY = 0`, `SIMULATION = 1`, `SUPERVISED_REAL = 2`, `REAL = 3`.
+
+### ControlPart
+
+`LEFT_ARM = 0`, `RIGHT_ARM = 1`, `LEFT_GRIPPER = 2`, `RIGHT_GRIPPER = 3`, `HEAD = 4`, `BODY = 5`, `LEFT_HAND = 6`, `RIGHT_HAND = 7`, `CHASSIS = 8`.
+
+### MappingMode
+
+`RELATIVE_POSE = 0`, `CLUTCH_RELATIVE_POSE = 1`, `ABSOLUTE_POSE = 2`.
+
+### CoordinateConvention
+
+`RIGHT_HANDED_ROBOT = 0`, `RIGHT_HANDED_OPENXR = 1`, `LEFT_HANDED_UNITY = 2`.
+
+### ClockSyncMode
+
+`PREVIEW_ARRIVAL = 0`, `MANUAL_OFFSET = 1`, `AUTO_USB_PROBE = 2`, `AUTO_WIFI_PROBE = 3`, `AUTO_APP_PROBE = 4`, `SIMULATION_ARRIVAL = 5`.
+
+### CaptureLinkState
+
+`READY = 0`, `NOT_INSTALLED = 1`, `SERVICE_STOPPED = 2`, `BUSY = 3`, `VENDOR_FAULT = 4`, `PROTOCOL_MISMATCH = 5`.
+
+### SessionPhase
+
+`IDLE = 0`, `PAIRING = 1`, `PREVIEW = 2`, `ARMING = 3`, `READY = 4`, `ACTIVE = 5`, `STOPPING = 6`, `PAUSED = 7`, `FAULT = 8`, `ESTOP = 9`.
+
+### Status
+
+The `status()` bag uses snake_case fields such as `phase`, `gate_state`, `grant`, `transport`, `reason`, `clock_state`, `session_ref`, `attempt_id`, `generation`, `connected`, `input_valid`, and `engaged`. `phase` defaults to `idle`; `grant` defaults to `preview_only`.
+
+### VrTeleopConfig
+
+The config domain is `pico`. `SKILL_ID` is `fabot_vr_teleop`.
+
+| Field | Default | Description |
+|------|------|------|
+| `pico.max_scale` | `1.0` | Calibration scale limit |
+| `pico.max_controller_range_m` | `4.0` | Maximum controller distance from the tracking origin, metres |
+| `pico.grip_threshold` | `0.65` | Analog grip at or above this value counts as pressed |
+| `pico.supervised_auto_update` | `False` | Supervised auto-follow; off by default |
+
+## Status, faults, and resources
+
+| Resource | Policy | Held by | Does not lock |
+|------|------|----------|----------|
+| `session_transition` | as declared on the robot | `open_session`, `calibrate`, `acquire_control` | Other Commands and `telemetry` |
+
+<ApiDetails summary="Common proxy members">
+
+- **Health and lifecycle**: `health()`, `lifecycle()`, `faults()`, `self_check(...)`, `ping(...)`, `status()`, `is_available`
+- **Identity**: `SKILL_ID` (`fabot_vr_teleop`), `slot_id`, `handle`, `has_adapter`, `events`
+- **Config**: `get_config() -> VrTeleopConfig`, `set_config(config)`, `edit_config()`
+
+</ApiDetails>
+
+## See also
+
+- [Skills Overview](./index.md)
+- [Teleop](../teleop.md)
+- [Joystick Teleop JoystickTeleop](./joystick_teleop.md)
+- [XRT](../services/xrt.md)
+- [Skills and Extensions](../../usage/configuration/skills.md)
+- [C++ VR teleop](../../../cpp/reference/skills/vr_teleop.md)

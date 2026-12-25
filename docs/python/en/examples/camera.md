@@ -2,7 +2,7 @@
 title: Camera example
 status: draft
 owner: fabot-core
-updated: 2026-11-17
+updated: 2026-12-17
 ---
 
 # Camera example
@@ -34,6 +34,15 @@ with Robot.connect("127.0.0.1", 7557) as robot:
 from fabot.capabilities.camera import StreamKind
 
 depth_only = robot.head_camera.capture(streams=[StreamKind.DEPTH], max_age_ms=200)
+```
+
+## Grab one JPEG
+
+`capture_compressed()` grabs one JPEG from the open session. The default stream is color, and the return value is `CompressedImage`.
+
+```python
+jpeg = robot.head_camera.capture_compressed()
+print(jpeg.width, jpeg.height, jpeg.format)
 ```
 
 ## Read calibration and intrinsics

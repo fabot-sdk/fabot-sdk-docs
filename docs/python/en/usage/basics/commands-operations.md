@@ -2,7 +2,7 @@
 title: Commands & Operations
 status: draft
 owner: fabot-core
-updated: 2026-11-02
+updated: 2026-12-24
 ---
 
 # Commands & Operations
@@ -118,7 +118,7 @@ Ownership and policy are listed in each capability page's Resources section. Und
 - `cancel()` is **best effort**: whether a running task can be interrupted is up to the server; on success the state becomes `Canceled`.
 - The task may have finished first: inspect the returned snapshot's `state`; if it is already `Succeeded` / `Failed`, the task completed before the cancel landed.
 - Tasks run on the robot; the SDK handle is only an observation and control surface, and dropping it does not affect the server-side task.
-- Voice `listen()` / `play_audio()` and teleop `start_joystick_control()` exist as session-style Operations: cancelling one ends the session.
+- Voice `listen()` / `play_audio()` and the joystick skill `robot.skills.joystick_teleop.start(...)` exist as session-style Operations: cancelling one ends the session.
 
 ## Timeouts and budgets
 

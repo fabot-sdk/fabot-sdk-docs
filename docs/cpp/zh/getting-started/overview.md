@@ -3,7 +3,7 @@ title: 概述与架构
 status: draft
 description: C++ SDK 在系统中的位置、能力与槽位、两层 API、错误模型与线程约束。
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-24
 ---
 
 # 概述与架构
@@ -23,11 +23,11 @@ flowchart LR
     Manager -.->|"共享内存坐标树"| App
 ```
 
-能力（Capability）是机器人上的领域功能单元，装在槽位（Slot）上；SDK 为每个槽位提供强类型 proxy。技能（Skill）是在多个能力之上组合出的高层单元，经 `robot.skills()` 访问。平台服务（Service）是机器人侧的常驻进程，SDK 只做生命周期与配置。
+能力（Capability）是机器人上的领域功能单元，装在槽位（Slot）上；SDK 为每个槽位提供强类型 proxy。技能（Skill）有 6 个，经 `robot.skills()` 访问：`camera_sync`、`frame_align`、`voice_aiui`、`joystick_teleop`、`vr_teleop`、`dataset_record`。策略有 1 个，`robot.strategies().recovery_strategy()`。平台服务公开 `ros2`、`obs_collector`、`host`、`tf`、`urdf`、`ocs2`、`xrt`；运行环境是 `robot.environments().ros2()`。
 
 ## 能力、槽位与 Proxy
 
-16 个能力模块，24 个槽位。槽位是**方法**不是属性：
+15 个能力模块，23 个槽位。槽位是**方法**不是属性：
 
 ```cpp
 if (robot.has_adapter("left_arm")) {
@@ -51,10 +51,29 @@ if (robot.has_adapter("left_arm")) {
 | 面屏 | `robot.screen()` |
 | 灯效 | `robot.light()` |
 | 语音 | `robot.voice()` |
-| 遥操作 | `robot.teleop()` |
 | 升降柱 | `robot.lift()` |
 
+手柄与 VR 遥操作改走 `robot.skills().joystick_teleop()` / `robot.skills().vr_teleop()`，见 [joystick_teleop](../reference/skills/joystick_teleop.md) 与 [vr_teleop](../reference/skills/vr_teleop.md)。旧能力槽位说明见 [teleop](../reference/teleop.md)。
+
 完整清单与公共骨架见 [C++ API 参考总览](../index.md)。
+
+## 整机级入口
+
+| 入口 | 说明 |
+|------|------|
+| `robot.status()` | `RobotStatus`：运行态 `mode` / `health`，以及槽位状态袋 |
+| `robot.info()` | `RobotInfo`：`system_version`、能力槽位、铭牌、物料、接线、模型资源摘要 |
+| `fabot::Robot::sdk_version()` | 本机 SDK 版本（静态方法） |
+| `robot.estop().status()` | 急停闩锁 |
+| `robot.urdf().load()` | 按需加载当前 URDF，见 [模型资源 Urdf](../reference/services/urdf.md) |
+| `robot.align()` | 帧对齐会话，见 [帧对齐 FrameAlign](../reference/skills/frame_align.md) |
+| `robot.frames()` | 客户端坐标系，仍在 |
+| `robot.skills()` | `camera_sync`、`frame_align`、`voice_aiui`、[`joystick_teleop`](../reference/skills/joystick_teleop.md)、[`vr_teleop`](../reference/skills/vr_teleop.md)、[`dataset_record`](../reference/skills/dataset_record.md) |
+| `robot.strategies().recovery_strategy()` | 急停恢复相关配置 |
+| `robot.scenarios()` | 场景库与部署预览，见 [Robot 门面](../reference/robot.md#scenarios) |
+| `robot.services()` | `ros2`、`obs_collector`、[host](../reference/services/host.md)、[tf](../reference/services/tf.md)、[urdf](../reference/services/urdf.md)、`ocs2`、[`xrt`](../reference/services/xrt.md)。历史日志是 `obs_collector().query_logs(...)`，观测存储是 `get_store()`，句柄状态是 `status()` |
+| `robot.environments().ros2()` | 运行环境，只读写配置 |
+| `robot.events().reset_pressed()` | 复位按钮长按 |
 
 ## 两层 API
 

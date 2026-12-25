@@ -2,7 +2,7 @@
 title: Head Example
 status: draft
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-24
 ---
 
 # Head Example
@@ -49,6 +49,18 @@ for (double p : joint.positions) {
     std::cout << p << ' ';
 }
 std::cout << '\n';
+```
+
+## Pose and velocity servo
+
+```cpp
+fabot::types::Pose3d pose;
+pose.y = 0.1; pose.qw = 1.0; pose.frame_id = "base_link";
+robot.head().servo_pose(pose, "head_link2");
+robot.head().servo_pose_relative(0.0, 0.0, 0.01);
+
+fabot::types::Vector3d zero;
+robot.head().servo_twist(zero, zero);
 ```
 
 ## See also

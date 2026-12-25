@@ -1,0 +1,109 @@
+---
+title: 模型服务 Urdf
+status: draft
+description: C++ 机器人侧 URDF 服务。读取模型清单和按范围读取资源。整份模型用 robot.urdf().load()。入口 robot.services().urdf()。
+owner: fabot-core
+updated: 2026-12-16
+---
+
+import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
+
+# 模型服务 Urdf
+
+<ApiHeader
+  id="fabot_urdf"
+  slots={['robot.services().urdf()']}
+  domain="service"
+  version="0.1.0"
+  importPath="#include <fabot/services.hpp>"
+  summary="UrdfServiceHandle 继承 FabotUrdfProxy。公开 get_manifest 与 read_resource，没有进程启停。"
+  traits={[
+    { label: '模型清单', kind: 'command' },
+    { label: '按范围读资源', kind: 'command' },
+  ]}
+/>
+
+## 核心概念与工作模型
+
+`robot.services().urdf()` 是机器人侧模型服务。它没有 `start()` / `stop()` / `status()`，也没有服务配置。
+
+整份模型用 `robot.urdf().load()`，返回 `UrdfModel`。`load()` 先取清单再读入 XML，网格要等 `read_asset` 或 `export_to` 才传输。`UrdfModel` 的公开成员是 `xml`、`hash`、`asset_paths`，方法是 `read_asset(uri)` 与 `export_to(directory)`。门面位置见 [Robot](../robot.md)。
+
+## 快速上手
+
+```cpp
+#include <fabot/robot.hpp>
+#include <iostream>
+
+int main() {
+    auto conn = fabot::Robot::connect("127.0.0.1", 7557).get();
+    if (!conn) return 1;
+    auto robot = std::move(conn.value());
+    const auto manifest = robot.services().urdf().get_manifest();
+    std::cout << manifest.snapshot << ' ' << manifest.xml_bytes << '\n';
+    const auto model = robot.urdf().load();
+    std::cout << model.hash << '\n';
+    return 0;
+}
+```
+
+## API 速查索引
+
+| 入口 | 类型 | 默认超时 | 说明 |
+|------|------|----------|------|
+| [`get_manifest`](#get_manifest) | <ApiBadge kind="command" /> | `3000 ms` | 模型清单 |
+| [`read_resource`](#read_resource) | <ApiBadge kind="command" /> | `3000 ms` | 按范围读字节 |
+
+## 方法
+
+### get_manifest
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::urdf_service::ModelManifest get_manifest(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::urdf_service::ModelManifest get_manifest(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+`snapshot` 同时绑定 XML 和全部资源摘要。单独的 `xml_hash` 不能代替它。
+
+### read_resource
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] std::vector<std::uint8_t> read_resource(
+    const std::string& snapshot, const std::string& uri,
+    std::uint32_t offset, std::uint32_t length,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::urdf_service::ResourceChunk read_resource(
+    const ::fabot::urdf_service::ResourceRange& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+便捷重载返回字节。请求重载返回 `ResourceChunk`。`uri` 相对 `robot.urdf`。没有路径或摘要的资源表示缺失。
+
+## 数据类型与枚举
+
+### ModelManifest
+
+`snapshot`、`xml_hash`、`xml_bytes`（`uint32_t`，默认 `0`）、`assets`（`vector<unique_ptr<ModelResource>>`）。
+
+### ModelResource
+
+`uri`、`path`、`sha256`、`size_bytes`（默认 `0`）。`path` 或 `sha256` 为空表示该资源缺失。
+
+## 事件
+
+`events()` 提供 `fault_changed` 与 `lifecycle_changed`。
+
+## 相关
+
+- [Robot](../robot.md)：`robot.urdf().load()`
+- [平台服务概览](./index.md)
+- [Python 模型服务](../../../python/reference/services/urdf.md)

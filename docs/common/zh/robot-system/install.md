@@ -2,7 +2,7 @@
 title: 机器人系统安装与升级
 status: draft
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-25
 ---
 
 # 机器人系统安装与升级
@@ -57,7 +57,7 @@ updated: 2026-12-09
 
 整机包是 `fabot-system-full_<版本>_<架构>.fpkg`。已有活动槽的机器上也可以只应用增量包（`fabot-system-lite` 或更新包）：前者是仓库内模块组成的系统单元，后者只带本次变化的模块。
 
-发行包带签名，安装时校验签名、架构与依赖闭包。未签名的包只能用于本地打包测试，不要装机使用。
+安装时校验架构与依赖闭包。
 
 ### 获取发行物
 
@@ -74,8 +74,8 @@ updated: 2026-12-09
 解压发行 zip，进入解压后的目录，执行安装脚本：
 
 ```console
-$ unzip fabot-system-full_1.2.0-dev.16_amd64.zip
-$ cd fabot-system-full_1.2.0-dev.16_amd64
+$ unzip fabot-system-full_1.2.0-dev.19_amd64.zip
+$ cd fabot-system-full_1.2.0-dev.19_amd64
 $ sudo ./fabot-install.sh
 ```
 
@@ -99,24 +99,25 @@ $ sudo ./fabot-install.sh
 ```console
 $ sudo ./fabot-install.sh --dry-run
 arch=amd64
-version=1.2.0-dev.16
-apply=.../fpkg/fabot-system-full_1.2.0-dev.16_amd64.fpkg
+version=1.2.0-dev.19
+apply=.../fpkg/fabot-system-full_1.2.0-dev.19_amd64.fpkg
 ```
 
 ## 首次启动
 
-安装脚本**不会**启动服务，也不会打开开机自启。装完按下面顺序确认：
+新装会启用并启动 `fabot.service`，业务保持空闲。控制台服务仍是可选的，安装后默认不启用。装完按下面顺序确认：
 
 ```console
-$ fabot status          # 版本、活动槽、服务状态、配置覆盖、端口监听
+$ fabot status          # 版本、活动槽、管理服务、业务阶段、配置覆盖、端口
 $ fabot doctor          # 逐项体检，任一 fail 时退出码为 1 并给出修复命令
-$ fabot start           # 启动 fabot.service
-$ fabot enable          # 需要开机自启时再打开
+$ fabot start           # 启动当前整机业务
 ```
 
-`fabot status` 与 `fabot doctor` 是只读的，系统没起来也能跑。首次启动后应能看到控制面端口进入监听；连不上时查 [故障排除](../python/troubleshooting.md)。
+`fabot status` 与 `fabot doctor` 是只读的。新装后管理服务已在线，业务阶段为空闲；`fabot start` 按当前配置拉起业务。连不上控制面时查 [故障排除](../python/troubleshooting.md)。
 
-本地控制台是独立的单元，默认同样不 enable，用 `fabot console start` 启动，见 [机器人系统运维与本地控制台](./operations.md)。
+`fabot enable` 已由新装打开。只有之后手动关掉开机自启时，才需要再执行它。
+
+本地控制台是独立的单元，默认不 enable，用 `fabot console start` 启动，见 [机器人系统运维与本地控制台](./operations.md)。
 
 ## 升级
 
@@ -132,13 +133,12 @@ flowchart LR
 升级步骤：
 
 ```console
-$ sudo ./fabot-install.sh        # 写入备用槽
-$ fabot restart                  # 重启 fabot.service，触发新槽试运行
+$ sudo ./fabot-install.sh        # 写入备用槽；服务已在运行时会重启以试运行
 $ fabot version                  # 确认版本与活动槽已切换
-$ fabot status                   # 确认服务、端口与配置
+$ fabot status                   # 确认管理服务、业务阶段、端口与配置
 ```
 
-试运行发生在 `fabot.service` 下次启动时，所以升级后要 `fabot restart`（或重启整机）。引导程序在启动后等待控制面就绪：就绪则把新槽标为 `good`，超时或失败则重试，三次都失败就自动回滚到上一个正常槽，并恢复升级前的用户配置快照。
+试运行发生在 `fabot.service` 启动时。安装脚本在升级且该服务已在运行时会重启它。`fabot restart` 只重启当前整机业务，不会切换槽位。若试运行尚未开始，重启整机，或执行 `sudo systemctl restart fabot.service`。引导程序在启动后等待控制面就绪：就绪则把新槽标为 `good`，超时或失败则重试，三次都失败就自动回滚到上一个正常槽，并恢复升级前的用户配置快照。
 
 ### 手工检查与回滚
 
@@ -157,7 +157,7 @@ $ fabot boot rollback     # 回到 last_known_good_slot，并恢复配置快照
 $ sudo fabot pkg apply /path/to/fabot-system-lite_<版本>_<架构>.fpkg
 ```
 
-它同样写备用槽、置 `trying`，下次启动生效。空机器上没有引导层，**单个包装不了**，只能用整机 zip 的安装脚本。
+它同样写备用槽、置 `trying`。服务已在运行时会重启以试运行；也可用 `--no-restart` 推迟到下次启动。空机器上没有引导层，**单个包装不了**，只能用整机 zip 的安装脚本。
 
 配套的只读与清理命令：
 
@@ -175,7 +175,7 @@ $ sudo fabot pkg apply /path/to/fabot-system-lite_<版本>_<架构>.fpkg
 $ sudo fabot motion install /path/to/fa_<机型>_ws_<版本>_<架构>_nogit.zip
 ```
 
-安装会把工作区物化进模块存储、组装备用槽并置 `trying`，同样在下次启动生效。要求机器上已有活动槽，且没有正在生效的运控覆盖；运控覆盖是开发期用法，现场升级前用 `fabot motion reset` 清掉。文件名里的架构必须与本机一致。
+安装会把工作区物化进模块存储、组装备用槽并置 `trying`。试运行发生在 `fabot.service` 下次启动时；需要当场试运行时重启该服务或整机。要求机器上已有活动槽，且没有正在生效的运控覆盖；运控覆盖是开发期用法，现场升级前用 `fabot motion reset` 清掉。文件名里的架构必须与本机一致。
 
 ## 卸载
 

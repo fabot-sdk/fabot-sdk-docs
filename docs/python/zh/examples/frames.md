@@ -2,7 +2,7 @@
 title: 坐标系示例
 status: draft
 owner: fabot-core
-updated: 2026-11-17
+updated: 2026-12-16
 ---
 
 # 坐标系示例
@@ -38,7 +38,7 @@ print(robot.frames.to_mermaid())     # 直接贴进 Markdown / Mermaid 渲染器
 `transform(entity, target_frame)` 按对象自带的 `frame_id` 找源系：
 
 ```python
-pose_in_head = robot.head.get_pose()                  # frame_id 可能是 head_eef
+pose_in_head = robot.head.get_pose()                  # frame_id 可能是 head_link2
 pose_in_base = robot.frames.transform(pose_in_head, Frame.BASE_LINK)
 print(pose_in_base.x, pose_in_base.y, pose_in_base.z, pose_in_base.frame_id)
 ```
@@ -90,7 +90,12 @@ with robot.frames.scoped_frame("right_eef", "right_tcp", tcp):
 print(robot.frames.can_transform("right_eef", "right_tcp"))        # False
 ```
 
-要长期生效用 `set_frame()`；给某一侧登记 TCP 用 `set_tool(side, parent, tool, transform)`。
+要长期生效用 `set_frame(..., persist=True)`；给某一侧登记 TCP 用 `set_tool(side, parent, tool, transform)`。只改机械臂跟踪的末端、不写边时用 `set_default_tool`：
+
+```python
+robot.frames.set_default_tool("right", "right_tcp")   # 空串 "" 表示法兰
+print(robot.frames.tree().right_tcp)
+```
 
 ## 单像素反投影
 

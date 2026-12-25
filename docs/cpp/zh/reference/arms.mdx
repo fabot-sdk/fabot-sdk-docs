@@ -3,7 +3,7 @@ title: 双臂 Arms
 status: draft
 description: C++ 双臂参考：ArmsProxy 的 Command 便捷重载与 request 重载、7 个只收 request 的运动 Operation、DualPose / DualJoints 成对类型，以及资源 arms 的 queue 规则。清单未给这些 Operation 设默认时限。
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-24
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -19,7 +19,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   importPath="#include <fabot/capabilities/arms/arms_proxy.hpp>"
   summary="fabot::arms::ArmsProxy 一次调用覆盖左右臂。Command 提供便捷重载与 request 重载；7 个运动 Operation 只接收 request 对象，共用资源 arms（queue）。清单未设置 default_timeout_ms。"
   traits={[
-    { label: '27 Commands · 双重载', kind: 'command' },
+    { label: '29 Commands · 双重载', kind: 'command' },
     { label: '7 Operations · Request 对象', kind: 'operation' },
     { label: '2 Channels', kind: 'channel' },
   ]}
@@ -39,8 +39,8 @@ flowchart LR
 ```
 
 - **成对数据与空指针**：`DualJointState`、`DualJoints`、`DualPose` 以及两种圆弧目标的 `left` / `right` 都是 `std::unique_ptr`。使用前先判空。`get_joint()` 的左右采样共用同一时间戳。
-- **耦合与导纳**：`ArmsMode::COUPLED` 保持切入耦合那一刻的左右末端相对位姿；`INDEPENDENT` 下两侧各自跟踪。`ImpedanceMode::DISABLED` 回到刚性位置控制，`LOW` / `HIGH` 用于导纳拖拽示教。
-- **坐标系与单位**：`frame_id` 空串缺省槽位基准 `arm_base`；`end_frame` 空串缺省当前 TCP，无工具时为法兰。位置 `m`，关节角 `rad`，线速度 `m/s`，角速度 `rad/s`。Command 超时是 `std::chrono::milliseconds`；`duration` / `wait_timeout` 是秒（`double`）。姿态容差 `pose_orientation_tolerance` 取 `1 - |dot(q, q_target)|`，不是弧度。
+- **耦合与导纳**：`ArmsMode::COUPLED` 保持切入耦合那一刻的左右末端相对位姿；`INDEPENDENT` 下两侧各自跟踪。`ImpedanceMode::DISABLED` 回到刚性位置控制，`LOW` / `HIGH` 用于关节阻抗拖拽。当前控制器上两者读回都是 `HIGH`，且不改刚度。
+- **坐标系与单位**：`base_frame()` 返回 `arm_base`；`frame_id` 空串缺省该基准；`end_frame` 空串缺省当前 TCP，无工具时为法兰。位置 `m`，关节角 `rad`，线速度 `m/s`，角速度 `rad/s`。Command 超时是 `std::chrono::milliseconds`；`duration` / `wait_timeout` 是秒（`double`）。姿态容差 `pose_orientation_tolerance` 取 `1 - |dot(q, q_target)|`，不是弧度。
 - **接口形态**：Command 同时有便捷重载（返回 `ArmsMode`、`double`、`DualPose` 等）和 request 重载（返回 `Mode`、`Float64`、`Impedance` 等包装）。Operation 只接收 `const Request&`，句柄提供 `id()`、`get()`、`cancel()` 与 `on_event(...)`。通道用 `on_frame` 推送 `std::variant<Frame, OperationError>`。
 - **资源**：7 个 `move_*` 占用 `arms`，策略 `queue`。`default_timeout_ms` 为空，调用不带截止时限。查询、模式、抱闸、限值与 `servo_pose` 不占锁。
 
@@ -111,6 +111,7 @@ int main() {
 | [速度与加速度上限（12 个命令）](#运动限值与默认时长) | <ApiBadge kind="command" /> | `2000 ms` | 便捷重载返回 `double`，request 重载返回 `Float64` |
 | [jerk 与缺省时长（4 个命令）](#运动限值与默认时长) | <ApiBadge kind="command" /> | `1000 ms` | 关节 jerk 与 `TimingMode::DEFAULT` 的缺省时长 |
 | [`get_arrival_thresholds`](#get_arrival_thresholds) / [`set_arrival_thresholds`](#set_arrival_thresholds) | <ApiBadge kind="command" /> | `1000 ms` | 读写 [`ArrivalThresholds`](#arrivalthresholds)；写入只改内存 |
+| [`get_cartesian_impedance`](#get_cartesian_impedance) / [`set_cartesian_impedance`](#set_cartesian_impedance) | <ApiBadge kind="command" /> | `2000 / 7000 ms` | 便捷重载返回 `std::vector<double>`，request 重载返回 `CartesianImpedance` |
 
 ### 实时伺服
 
@@ -228,7 +229,7 @@ int main() {
 
 <ApiMetaBar kind="command" timeout="5000 ms" overloads="双重载" />
 
-`DISABLED` 恢复刚性位置控制。`LOW` / `HIGH` 用于导纳拖拽示教。
+`DISABLED` 恢复刚性位置控制。`LOW` / `HIGH` 用于关节阻抗拖拽。当前控制器上两者读回都是 `HIGH`，且不改刚度。
 
 ```cpp
 [[nodiscard]] ::fabot::arms::ImpedanceMode set_impedance(
@@ -318,13 +319,13 @@ const double default_s = robot.arms().get_default_duration();
 
 <ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
 
-整体替换到位阈值并返回生效值。只改内存，不持久化。姿态容差默认 `0.05`，按 `1 - |dot(q, q_target)|` 计。
+整体替换到位阈值并返回生效值。只改内存，不持久化。姿态容差默认 `0.635`，按 `1 - |dot(q, q_target)|` 计。
 
 ```cpp
 [[nodiscard]] ::fabot::arms::ArrivalThresholds set_arrival_thresholds(
     double joint_tolerance = 0.02,
     double pose_position_tolerance = 0.02,
-    double pose_orientation_tolerance = 0.05,
+    double pose_orientation_tolerance = 0.635,
     double wait_timeout = 5.0,
     std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
 
@@ -334,6 +335,35 @@ const double default_s = robot.arms().get_default_duration();
 ```
 
 **返回**：[`ArrivalThresholds`](#arrivalthresholds)
+
+#### get_cartesian_impedance
+
+<ApiMetaBar kind="command" timeout="2000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] std::vector<double> get_cartesian_impedance(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{2000}) const;
+
+[[nodiscard]] ::fabot::arms::CartesianImpedance get_cartesian_impedance(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{2000}) const;
+```
+
+#### set_cartesian_impedance
+
+<ApiMetaBar kind="command" timeout="7000 ms" overloads="双重载" />
+
+写入要求处于 `HOLD`。前 3 轴取值 `(0, 3000]`，后 3 轴 `(0, 300]`。
+
+```cpp
+[[nodiscard]] std::vector<double> set_cartesian_impedance(
+    const std::vector<double>& stiffness,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{7000}) const;
+
+[[nodiscard]] ::fabot::arms::CartesianImpedance set_cartesian_impedance(
+    const ::fabot::arms::CartesianImpedance& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{7000}) const;
+```
 
 ### 实时伺服
 
@@ -354,7 +384,14 @@ const double default_s = robot.arms().get_default_duration();
 [[nodiscard]] ::fabot::arms::DualPose servo_pose(
     const ::fabot::arms::DualPose& request,
     std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::arms::DualPose servo_pose(
+    const ::fabot::arms::DualPose& request,
+    const std::string& end_frame,
+    std::chrono::milliseconds timeout) const;
 ```
+
+空串 `end_frame` 发送原请求。`servo_pose(request, {})` 仍把 `{}` 当作超时。
 
 ### 长时运动操作
 
@@ -520,8 +557,8 @@ ch.close();
 | 取值 | 值 | 说明 |
 |------|----|------|
 | `DISABLED` | `0` | 关闭导纳，回到刚性位置控制 |
-| `LOW` | `1` | 低刚度导纳 |
-| `HIGH` | `2` | 高刚度导纳 |
+| `LOW` | `1` | 关节阻抗拖拽 |
+| `HIGH` | `2` | 关节阻抗拖拽。当前控制器上与 `LOW` 读回都是 `HIGH`，且不改刚度 |
 
 ### Mode
 
@@ -529,7 +566,11 @@ request 重载的模式包装。字段 `mode`，默认 `ArmsMode::INDEPENDENT`�
 
 ### Impedance
 
-request 重载的导纳包装。字段 `mode`，默认 `ImpedanceMode::DISABLED`。
+request 重载的导纳包装。字段 `mode`，默认 `ImpedanceMode::DISABLED`。单臂调用只核对本臂；双臂调用要求两侧反馈一致。
+
+### CartesianImpedance
+
+字段 `stiffness`（`std::vector<double>`），长度须为 6。
 
 ### BrakeOpen
 
@@ -568,7 +609,7 @@ request 重载的导纳包装。字段 `mode`，默认 `ImpedanceMode::DISABLED`
 |------|------|------|------|
 | `joint_tolerance` | `double` | `0.02` | 关节容差（弧度） |
 | `pose_position_tolerance` | `double` | `0.02` | 位置容差（米） |
-| `pose_orientation_tolerance` | `double` | `0.05` | 姿态容差，`1 - \|dot(q, q_target)\|` |
+| `pose_orientation_tolerance` | `double` | `0.635` | 姿态容差，`1 - \|dot(q, q_target)\|` |
 | `wait_timeout` | `double` | `5.0` | 追加到位等待（秒） |
 
 ### JointMove
@@ -577,6 +618,7 @@ request 重载的导纳包装。字段 `mode`，默认 `ImpedanceMode::DISABLED`
 |------|------|------|------|
 | `target` | `std::unique_ptr<DualJoints>` | 空 | 左右关节目标 |
 | `tolerance` | `double` | `0.0` | 关节容差（弧度）；`0` 沿用缺省 |
+| `left_tolerance` / `right_tolerance` | `double` | `0.0` | 单侧关节 L2（弧度）。`0` 沿用 `tolerance`；任一侧大于 0 时按单臂 L2 判定 |
 | `mode` / `duration` / `wait_timeout` / `velocity` / `acceleration` / `jerk` | 见上 | `DEFAULT` / `0.0` | 通用时序字段 |
 
 ### JointPath
@@ -585,6 +627,7 @@ request 重载的导纳包装。字段 `mode`，默认 `ImpedanceMode::DISABLED`
 |------|------|------|------|
 | `waypoints` | `std::vector<std::unique_ptr<DualJoints>>` | 空 | 至少 2 个路点 |
 | `tolerance` | `double` | `0.0` | 终点关节容差 |
+| `left_tolerance` / `right_tolerance` | `double` | `0.0` | 同 [`JointMove`](#jointmove) |
 | `mode` / `duration` / `wait_timeout` / `velocity` / `acceleration` / `jerk` | 见上 | `DEFAULT` / `0.0` | 通用时序字段 |
 
 ### PoseMove
@@ -594,6 +637,7 @@ request 重载的导纳包装。字段 `mode`，默认 `ImpedanceMode::DISABLED`
 | `target` | `std::unique_ptr<DualPose>` | 空 | 左右绝对位姿 |
 | `end_frame` | `std::string` | `""` | 受控末端 |
 | `position_tolerance` / `orientation_tolerance` | `double` | `0.0` | 位置（米）与姿态容差；`0` 沿用缺省 |
+| `left_position_tolerance` / `left_orientation_tolerance` / `right_position_tolerance` / `right_orientation_tolerance` | `double` | `0.0` | 单侧到位容差。`0` 沿用共用值。分侧姿态是转角，单位弧度 |
 | `mode` / `duration` / `wait_timeout` / `velocity` / `acceleration` / `jerk` | 见上 | `DEFAULT` / `0.0` | 通用时序字段 |
 
 ### PoseRelative
@@ -605,7 +649,7 @@ request 重载的导纳包装。字段 `mode`，默认 `ImpedanceMode::DISABLED`
 | 字段 | 类型 | 默认 | 说明 |
 |------|------|------|------|
 | `waypoints` | `std::vector<std::unique_ptr<DualPose>>` | 空 | 至少 2 个路点，各自可带 `frame_id` |
-| `end_frame` / `position_tolerance` / `orientation_tolerance` | `std::string` / `double` | `""` / `0.0` | 同 [`PoseMove`](#posemove) |
+| `end_frame` / `position_tolerance` / `orientation_tolerance` | `std::string` / `double` | `""` / `0.0` | 同 [`PoseMove`](#posemove)，含分侧容差 |
 | `mode` / `duration` / `wait_timeout` / `velocity` / `acceleration` / `jerk` | 见上 | `DEFAULT` / `0.0` | 通用时序字段 |
 
 ### PoseArcByPointsMove
@@ -613,7 +657,7 @@ request 重载的导纳包装。字段 `mode`，默认 `ImpedanceMode::DISABLED`
 | 字段 | 类型 | 默认 | 说明 |
 |------|------|------|------|
 | `target` | `std::unique_ptr<DualPoseArcByPoints>` | 空 | 左右三点圆弧 |
-| `end_frame` / `position_tolerance` / `orientation_tolerance` | `std::string` / `double` | `""` / `0.0` | 同 [`PoseMove`](#posemove) |
+| `end_frame` / `position_tolerance` / `orientation_tolerance` | `std::string` / `double` | `""` / `0.0` | 同 [`PoseMove`](#posemove)，含分侧容差 |
 | `mode` / `duration` / `wait_timeout` / `velocity` / `acceleration` / `jerk` | 见上 | `DEFAULT` / `0.0` | 通用时序字段 |
 
 ### PoseArcByCenterMove
@@ -621,7 +665,7 @@ request 重载的导纳包装。字段 `mode`，默认 `ImpedanceMode::DISABLED`
 | 字段 | 类型 | 默认 | 说明 |
 |------|------|------|------|
 | `target` | `std::unique_ptr<DualPoseArcByCenter>` | 空 | 左右圆心圆弧 |
-| `end_frame` / `position_tolerance` / `orientation_tolerance` | `std::string` / `double` | `""` / `0.0` | 同 [`PoseMove`](#posemove) |
+| `end_frame` / `position_tolerance` / `orientation_tolerance` | `std::string` / `double` | `""` / `0.0` | 同 [`PoseMove`](#posemove)，含分侧容差 |
 | `mode` / `duration` / `wait_timeout` / `velocity` / `acceleration` / `jerk` | 见上 | `DEFAULT` / `0.0` | 通用时序字段 |
 
 ## 状态、故障与资源并发

@@ -1,0 +1,280 @@
+---
+title: VR 遥操 VrTeleop
+status: draft
+description: C++ VR 遥操技能参考：robot.skills().vr_teleop()。open_session 必须在 OpenSessionOptions 里填写 protocol_major。默认只开预览。机载 PICO 预览需要平台服务 xrt。
+owner: fabot-core
+updated: 2026-12-24
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# VR 遥操 VrTeleop
+
+<ApiHeader
+  id="fabot_vr_teleop"
+  slots={['robot.skills().vr_teleop()']}
+  domain="motion"
+  version="1.2.0"
+  resource="session_transition"
+  importPath="#include <fabot/skills.hpp>"
+  summary="fabot::skills_impl::VrTeleop 继承 FabotVrTeleopProxy。open_session / calibrate / acquire_control 只接受 request 结构体。默认授权是预览。"
+  traits={[
+    { label: '8 Commands · 双重载', kind: 'command' },
+    { label: '3 Operations', kind: 'operation' },
+    { label: '1 Channel', kind: 'channel' },
+    { label: '支持 status()', kind: 'property' },
+  ]}
+/>
+
+## 核心概念与工作模型
+
+`robot.skills().vr_teleop()` 返回 `fabot::skills_impl::VrTeleop&`。`kSkillId` 为 `fabot_vr_teleop`。先读 `get_capabilities().protocol_major`，再写入 `OpenSessionOptions.protocol_major`。`requested_grant` 默认 `PREVIEW_ONLY`。
+
+```mermaid
+flowchart LR
+    Caps["get_capabilities"] --> Open["open_session"]
+    Open --> Preview["预览"]
+    Preview --> Cal["calibrate"]
+    Cal --> Acquire["acquire_control"]
+    Acquire --> Follow["request_follow"]
+    Preview --> Close["close_session"]
+```
+
+- **预览不发运动指令。** 真机跟随默认关闭，`acquire_control` 与 `request_follow` 需要现场授权。
+- **机载 PICO 预览**需要平台服务 `xrt`，见 [XRT](../services/xrt.md)。省略特殊采集开关时，SDK 仍走本技能会话。
+- **`onboard_session` / `onboard_lease`** 默认 `false`。
+
+## 快速上手
+
+```cpp
+auto& vr = robot.skills().vr_teleop();
+if (!vr.is_available()) {
+    return;
+}
+const auto caps = vr.get_capabilities();
+std::cout << caps.protocol_major << ' ' << static_cast<int>(caps.available_grant) << '\n';
+const auto session = vr.get_session();
+std::cout << static_cast<int>(session.phase) << '\n';
+```
+
+打开预览会话：
+
+```cpp
+::fabot::vr_teleop::OpenSessionOptions request;
+request.protocol_major = robot.skills().vr_teleop().get_capabilities().protocol_major;
+auto op = robot.skills().vr_teleop().open_session(request);
+const auto opened = op.wait(std::chrono::seconds{15});
+```
+
+## API 速查索引
+
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`get_capabilities`](#get_capabilities) | <ApiBadge kind="command" /> | `1000 ms` | — | 协议版本与授权 |
+| [`get_session`](#get_session) | <ApiBadge kind="command" /> | `1000 ms` | — | 会话快照 |
+| [`keep_alive`](#keep_alive) | <ApiBadge kind="command" /> | `200 ms` | — | 心跳 |
+| [`get_capture_status`](#get_capture_status) | <ApiBadge kind="command" /> | `1000 ms` | — | 采集概况 |
+| [`get_capture_diagnostics`](#get_capture_diagnostics) | <ApiBadge kind="command" /> | `1000 ms` | — | 采集诊断 |
+| [`release_control`](#release_control) | <ApiBadge kind="command" /> | `2500 ms` | — | 释放接管 |
+| [`close_session`](#close_session) | <ApiBadge kind="command" /> | `2500 ms` | — | 关闭会话 |
+| [`request_follow`](#request_follow) | <ApiBadge kind="command" /> | `1000 ms` | — | 请求跟随 |
+| [`open_session`](#open_session) | <ApiBadge kind="operation" /> | — | `session_transition` | 打开会话，必须填 `protocol_major` |
+| [`calibrate`](#calibrate) | <ApiBadge kind="operation" /> | — | `session_transition` | 标定 |
+| [`acquire_control`](#acquire_control) | <ApiBadge kind="operation" /> | — | `session_transition` | 申请接管 |
+| [`telemetry`](#telemetry) | <ApiBadge kind="channel" /> | — | — | 遥测帧 |
+
+## 方法
+
+类型在 `fabot::vr_teleop`。Command 有便捷重载和 request 重载。Operation 只有 request 重载。
+
+### get_capabilities
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::vr_teleop::Capabilities get_capabilities(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+**返回** [`Capabilities`](#capabilities)。`protocol_major` 缺省为 `2`。
+
+### get_session
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::vr_teleop::SessionSnapshot get_session(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+### keep_alive
+
+<ApiMetaBar kind="command" timeout="200 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::vr_teleop::HeartbeatReceipt keep_alive(
+    const std::string& session_id, std::uint64_t sequence,
+    std::uint64_t client_monotonic_ns = 0, std::uint64_t last_robot_time_ns = 0,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{200}) const;
+```
+
+### get_capture_status
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::vr_teleop::CaptureStatus get_capture_status(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+### get_capture_diagnostics
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::vr_teleop::CaptureDiagnostics get_capture_diagnostics(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+### release_control
+
+<ApiMetaBar kind="command" timeout="2500 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::vr_teleop::ControlReleaseStatus release_control(
+    const std::string& session_id, const std::string& attempt_id = "",
+    std::uint64_t generation = 0, bool wait_confirmed = true,
+    std::uint32_t wait_timeout_ms = 1500, std::uint64_t follow_revision = 0,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{2500}) const;
+```
+
+### close_session
+
+<ApiMetaBar kind="command" timeout="2500 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::vr_teleop::SessionCloseStatus close_session(
+    const std::string& session_id, const std::string& attempt_id = "",
+    std::uint64_t generation = 0, bool wait_confirmed = true,
+    std::uint32_t wait_timeout_ms = 1500, std::uint64_t follow_revision = 0,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{2500}) const;
+```
+
+### request_follow
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+
+真机跟随默认关闭。这一步需要现场授权。
+
+```cpp
+[[nodiscard]] ::fabot::vr_teleop::SessionSnapshot request_follow(
+    const std::string& session_id, std::uint64_t profile_revision,
+    std::uint64_t follow_revision, std::uint64_t generation,
+    const ::fabot::types::Quaterniond& alignment,
+    double translation_scale = 1.0, double rotation_scale = 1.0,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+### open_session
+
+<ApiMetaBar kind="operation" resource="session_transition" cancellable />
+
+只有 request 重载。`protocol_major` 缺省是 `0`，必须改成 `get_capabilities()` 给出的主版本。
+
+```cpp
+[[nodiscard]] OpenSessionOperation open_session(
+    const ::fabot::vr_teleop::OpenSessionOptions& request) const;
+```
+
+`OpenSessionOptions` 主要字段：`protocol_major`、`requested_grant`（默认 `PREVIEW_ONLY`）、`convention`、`clock_sync_mode`、`onboard_lease`、`onboard_session`。成功结果是 `OpenedSession`。
+
+### calibrate
+
+<ApiMetaBar kind="operation" resource="session_transition" cancellable />
+
+```cpp
+[[nodiscard]] CalibrateOperation calibrate(
+    const ::fabot::vr_teleop::CalibrationSpec& request) const;
+```
+
+### acquire_control
+
+<ApiMetaBar kind="operation" resource="session_transition" cancellable />
+
+真机跟随默认关闭。这一步需要现场授权。
+
+```cpp
+[[nodiscard]] AcquireControlOperation acquire_control(
+    const ::fabot::vr_teleop::AcquireControlOptions& request) const;
+```
+
+## 数据通道
+
+### telemetry
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] TelemetryChannel telemetry(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+`next()` 默认等待 5 秒，返回 `TelemetryFrame`。
+
+## 事件
+
+业务事件是 `arm_teleop_failed` 与 `arm_teleop_stopped`。另有平台事件。
+
+## 数据类型与枚举
+
+指针成员使用前判空。
+
+### Capabilities
+
+`protocol_major` 默认 `2`，`protocol_minor` 默认 `0`，`onboard_capture` 默认 `SERVICE_STOPPED`，`available_grant` 默认 `PREVIEW_ONLY`，`max_translation_scale` 默认 `1.0`，`max_controller_range_m` 默认 `4.0`，`grip_threshold` 默认 `0.65`，`supervised_auto_update` 默认 `false`。
+
+### OpenSessionOptions
+
+`protocol_major` 默认 `0`。`requested_grant` 默认 `PREVIEW_ONLY`。`onboard_lease` / `onboard_session` 默认 `false`。
+
+### OpenedSession
+
+`session_id`、`protocol_major`（默认 `2`）、`snapshot`、`execution_path`（默认 `PREVIEW`）。
+
+### SessionSnapshot
+
+主要字段：`session_ref`、`phase`、`gate_state`、`grant`、`attempt_id`、`generation`、`connected`、`input_valid`、`onboard_lease`、`onboard_session`、`follow_revision`、`execution_path`。
+
+### ControlGrant
+
+`PREVIEW_ONLY = 0`，`SIMULATION = 1`，`SUPERVISED_REAL = 2`，`REAL = 3`。
+
+### Status
+
+`status()` 在载荷为空时返回 `std::nullopt`。`phase` 默认 `Idle`，`grant` 默认 `PreviewOnly`。
+
+### VrTeleopConfig
+
+配置域是 `pico`：`max_scale` 默认 `1.0`，`max_controller_range_m` 默认 `4.0`，`grip_threshold` 默认 `0.65`，`supervised_auto_update` 默认 `false`。
+
+## 状态、故障与资源并发
+
+| 资源 | 策略 | 占用成员 | 不占资源 |
+|------|------|----------|----------|
+| `session_transition` | 以机器人侧声明为准 | `open_session`、`calibrate`、`acquire_control` | 其余 Command 与 `telemetry` |
+
+<ApiDetails summary="公共 Proxy 成员">
+
+- **健康与生命周期**：`health()`、`lifecycle()`、`faults()`、`self_check(...)`、`ping(...)`、`status()`
+- **标识**：`kSkillId`（`fabot_vr_teleop`）、`handle()`、`slot_id()`、`has_adapter()`、`events()`
+- **配置**：`get_config() -> VrTeleopConfig`、`set_config(const VrTeleopConfig&)`、`edit_config(...)`
+
+</ApiDetails>
+
+## 相关
+
+- [技能概览](./index.md)
+- [遥操作 Teleop](../teleop.md)
+- [手柄遥操 JoystickTeleop](./joystick_teleop.md)
+- [XRT](../services/xrt.md)
+- [Python VR 遥操](../../../python/reference/skills/vr_teleop.md)

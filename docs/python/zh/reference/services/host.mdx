@@ -1,0 +1,298 @@
+---
+title: 主机服务 Host
+status: draft
+description: 主机服务参考。机器人主机侧诊断与运控设置暂存。入口 robot.services.host。
+owner: fabot-core
+updated: 2026-12-24
+---
+
+import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
+
+# 主机服务 Host
+
+<ApiHeader
+  id="fabot_hostd"
+  slots={['robot.services.host']}
+  domain="service"
+  version="0.1.0"
+  importPath="from fabot.services.hostd import HostdConfig"
+  summary="HostdServiceHandle 继承 FabotHostdProxy。公开主机诊断、相机共享内存探测、运控设置暂存，以及进程启停和配置读写。"
+  traits={[
+    { label: '诊断与探测', kind: 'command' },
+    { label: '运控设置暂存', kind: 'command' },
+    { label: '进程控制', kind: 'property' },
+  ]}
+/>
+
+## 核心概念与工作模型
+
+`robot.services.host` 是 `HostdServiceHandle`，服务 id 为 `fabot_hostd`。它是机器人主机侧的诊断和运控设置暂存入口。
+
+- **诊断**读一块主机快照：网口、端口、进程、共享内存与已经发现的问题。
+- **运控设置**分三步：`motion_settings()` 读当前暂存，`motion_stage()` 写入暂存，`motion_apply()` 按暂存 id 提交。`motion_plan()` 只读当前计划，不改暂存。
+- **`HostdConfig` 没有配置域。** 句柄仍有 `get_config()` / `set_config()` / `edit_config()`，读到的是空配置对象。
+- 返回对象的属性名是驼峰（`timestampUs`）。方法参数用下划线。
+
+## 快速上手
+
+```python
+from fabot import Robot
+
+with Robot.connect() as robot:
+    host = robot.services.host
+    snap = host.diagnostics()
+    print(snap.timestampUs, snap.issues)
+    print(host.status().is_ready)
+```
+
+## API 速查索引
+
+| 入口 | 类型 | 默认超时 | 说明 |
+|------|------|----------|------|
+| [`diagnostics`](#diagnostics) | <ApiBadge kind="command" /> | `3000 ms` | 主机诊断快照 |
+| [`camera_shm_probe`](#camera_shm_probe) | <ApiBadge kind="command" /> | `3000 ms` | 探测相机共享内存 |
+| [`motion_plan`](#motion_plan) | <ApiBadge kind="command" /> | `5000 ms` | 读运控计划 |
+| [`motion_settings`](#motion_settings) | <ApiBadge kind="command" /> | `5000 ms` | 读运控设置暂存 |
+| [`motion_stage`](#motion_stage) | <ApiBadge kind="command" /> | `10000 ms` | 写入暂存 |
+| [`motion_apply`](#motion_apply) | <ApiBadge kind="command" /> | `20000 ms` | 提交暂存 |
+| [`start`](#start) / [`stop`](#stop) / [`restart`](#restart) | <ApiBadge kind="command" /> | — | 进程控制 |
+| [`status`](#status) | <ApiBadge kind="command" /> | — | `ServiceState` |
+| [`is_running`](#is_running) | <ApiBadge kind="command" /> | — | 是否在运行 |
+| [`get_config`](#get_config) / [`set_config`](#set_config) / [`edit_config`](#edit_config) | <ApiBadge kind="command" /> | — | 配置读写 |
+
+## 方法
+
+> `*` 之后的参数只能按关键字传入。传输失败与超时抛 `FabotError`。
+
+### diagnostics
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+```python
+diagnostics(*, timeout_ms: int = 3000) -> HostDiagnostics
+```
+
+**返回** [`HostDiagnostics`](#hostdiagnostics)。
+
+### camera_shm_probe
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+```python
+camera_shm_probe(*, slot_id: str, width: int = 640, height: int = 480, pixel_format: int = 1, timeout_ms: int = 3000) -> HostCameraProbeReport
+```
+
+| 参数 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `slot_id` | `str` | （必填） | 相机槽位 |
+| `width` | `int` | `640` | 探测宽度 |
+| `height` | `int` | `480` | 探测高度 |
+| `pixel_format` | `int` | `1` | 像素格式编号 |
+| `timeout_ms` | `int` | `3000` | 命令超时 |
+
+**返回** [`HostCameraProbeReport`](#hostcameraprobereport)：`roundTripUs`、`handlerUs`、`shmReadUs`、`byteCount`，类型均为 `int`。
+
+### motion_plan
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+```python
+motion_plan(*, timeout_ms: int = 5000) -> HostMotionPlan
+```
+
+**返回** [`HostMotionPlan`](#hostmotionplan)。
+
+### motion_settings
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+```python
+motion_settings(*, timeout_ms: int = 5000) -> HostMotionSettings
+```
+
+**返回** [`HostMotionSettings`](#hostmotionsettings)。
+
+### motion_stage
+
+<ApiMetaBar kind="command" timeout="10000 ms" />
+
+```python
+motion_stage(*, manager_instance_id: str, revision: int, fields: list[HostMotionField], stage_id: str = "", profile_json: str = "", timeout_ms: int = 10000) -> HostMotionSettings
+```
+
+| 参数 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `manager_instance_id` | `str` | （必填） | 运控管理器实例 |
+| `revision` | `int` | （必填） | 要基于的修订号 |
+| `fields` | `list[HostMotionField]` | （必填） | 暂存字段 |
+| `stage_id` | `str` | `""` | 暂存 id；空字符串表示新暂存 |
+| `profile_json` | `str` | `""` | 随暂存保存的配置文本 |
+| `timeout_ms` | `int` | `10000` | 命令超时 |
+
+**返回** 写入后的 [`HostMotionSettings`](#hostmotionsettings)。
+
+### motion_apply
+
+<ApiMetaBar kind="command" timeout="20000 ms" />
+
+```python
+motion_apply(*, manager_instance_id: str, revision: int, stage_id: str, timeout_ms: int = 20000) -> HostMotionApplied
+```
+
+`manager_instance_id`、`revision`、`stage_id` 必填。**返回** [`HostMotionApplied`](#hostmotionapplied)：`revision`（`int`）与 `started`（`bool`）。
+
+### 进程控制
+
+`start()` / `stop()` / `restart()` 返回 `None`。进程是否就绪用 `status()` 看，不要把 `start()` 的返回当成已就绪。
+
+#### start
+
+<ApiMetaBar kind="command" />
+
+```python
+start() -> None
+```
+
+#### stop
+
+<ApiMetaBar kind="command" />
+
+```python
+stop() -> None
+```
+
+#### restart
+
+<ApiMetaBar kind="command" />
+
+```python
+restart() -> None
+```
+
+#### status
+
+<ApiMetaBar kind="command" />
+
+```python
+status() -> ServiceState
+```
+
+平台没有该服务的行时，返回 `service_id` 已填、其余为缺省值的快照。字段见 [平台服务概览](./index.md#status--is_running)。
+
+#### is_running
+
+<ApiMetaBar kind="command" />
+
+```python
+is_running() -> bool
+```
+
+等于 `status().is_running`。
+
+### 配置
+
+`HostdConfig` 的 `SERVICE_ID` 为 `fabot_hostd`，`CONFIG_DOMAINS` 为空。
+
+#### get_config
+
+<ApiMetaBar kind="command" />
+
+```python
+get_config() -> HostdConfig
+```
+
+#### set_config
+
+<ApiMetaBar kind="command" />
+
+```python
+set_config(config: HostdConfig, *, only_domains=None) -> HostdConfig
+```
+
+冲突抛 `ConfigurationConflict`。成功后返回重新读取的配置。
+
+#### edit_config
+
+<ApiMetaBar kind="command" />
+
+```python
+edit_config()
+```
+
+上下文管理器。退出时提交变化的域。当前没有配置域可改。
+
+## 数据类型与枚举
+
+### HostDiagnostics
+
+| 属性 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `timestampUs` | `int` | `0` | 采样时间，微秒 |
+| `interfaces` | `list[HostInterface] \| None` | `None` | 网口 |
+| `ports` | `list[HostPort] \| None` | `None` | 监听端口 |
+| `serialPorts` | `list[str] \| None` | `None` | 串口 |
+| `cpuOnline` | `str \| None` | `None` | 在线 CPU |
+| `cpuIsolated` | `str \| None` | `None` | 隔离 CPU |
+| `alignSharedMemoryBytes` | `int` | `0` | 对齐共享内存字节数 |
+| `issues` | `list[str] \| None` | `None` | 已发现的问题 |
+| `processes` | `list[HostProcess] \| None` | `None` | 相关进程 |
+| `audioDevices` | `list[str] \| None` | `None` | 音频设备 |
+| `mediaConfigPath` | `str \| None` | `None` | 媒体配置路径 |
+| `segments` | `list[HostSegment] \| None` | `None` | 共享内存段 |
+| `shmAvailable` | `int` | `0` | 可用共享内存 |
+| `shmCapacity` | `int` | `0` | 共享内存容量 |
+| `hugePagesFree` | `int` | `0` | 空闲大页数 |
+| `hugePageBytes` | `int` | `0` | 大页字节数 |
+| `neighbours` | `list[HostInterface] \| None` | `None` | 邻居接口 |
+| `usbAudio` | `list[str] \| None` | `None` | USB 音频 |
+| `sinks` | `list[str] \| None` | `None` | 音频输出 |
+| `motionLinked` | `bool` | `False` | 运控是否已连接 |
+| `subnets` | `list[str] \| None` | `None` | 子网 |
+
+`HostInterface`：`name`（`str`）、`state`（`str`，接口自身状态）、`canBus`（`bool`，默认 `False`）。
+
+`HostPort`：`id`、`port`（默认 `0`）、`listening`（默认 `False`）、`receiveQueueBytes`、`sendQueueBytes`（默认 `0`）、`transport`。
+
+`HostProcess`：`unitId`、`state`、`pid`（默认 `-1`）。
+
+`HostSegment`：`name`、`bytes`（默认 `0`）。
+
+### HostMotionPlan
+
+| 属性 | 类型 | 说明 |
+|------|------|------|
+| `model` / `overlay` / `spawn` / `entry` | `str \| None` | 机型、覆盖、拉起方式、控制模式 |
+| `description` / `driver` / `version` / `generation` | `str \| None` | 描述与版本 |
+| `package` / `launchFile` / `preset` | `str \| None` | 启动包、launch 文件、预设 |
+| `controllerNamespace` | `str \| None` | 控制器命名空间 |
+| `profileJson` | `str \| None` | 配置文本 |
+| `command` | `str \| None` | 计划中的启动命令 |
+| `warnings` | `list[str] \| None` | 警告 |
+
+### HostMotionSettings
+
+| 属性 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `revision` | `int` | `0` | 修订号 |
+| `fields` | `list[HostMotionField] \| None` | `None` | 字段 |
+| `stage` | `HostMotionStage \| None` | `None` | 当前暂存 |
+| `managerInstanceId` | `str \| None` | `None` | 管理器实例 |
+| `plan` | `HostMotionPlan \| None` | `None` | 对应计划 |
+
+`HostMotionField`：`name`、`value`（`str`），`options`（`list[str] \| None`）。
+
+`HostMotionStage`：`id`、`managerInstanceId`、`revision`（默认 `0`）、`fields`、`plan`。
+
+## 数据通道
+
+没有数据通道。
+
+## 事件
+
+`events` 上有 `fault_changed` 与 `lifecycle_changed`。进程状态迁移另走 `robot.events.service_state_changed`，见 [平台服务概览](./index.md)。
+
+## 相关
+
+- [平台服务概览](./index.md)
+- [服务配置](../../usage/configuration/services.md)
+- [C++ 主机服务](../../../cpp/reference/services/host.md)

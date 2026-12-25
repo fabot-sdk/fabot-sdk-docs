@@ -2,7 +2,7 @@
 title: 相机示例
 status: draft
 owner: fabot-core
-updated: 2026-11-17
+updated: 2026-12-17
 ---
 
 # 相机示例
@@ -34,6 +34,15 @@ with Robot.connect("127.0.0.1", 7557) as robot:
 from fabot.capabilities.camera import StreamKind
 
 depth_only = robot.head_camera.capture(streams=[StreamKind.DEPTH], max_age_ms=200)
+```
+
+## 抓取一路 JPEG
+
+`capture_compressed()` 抓取已打开会话的单路 JPEG，默认彩色，返回 `CompressedImage`。
+
+```python
+jpeg = robot.head_camera.capture_compressed()
+print(jpeg.width, jpeg.height, jpeg.format)
 ```
 
 ## 读取标定与内参

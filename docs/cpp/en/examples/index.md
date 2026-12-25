@@ -2,7 +2,7 @@
 title: Examples Index
 status: draft
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-24
 ---
 
 # Examples Index
@@ -41,7 +41,7 @@ robot.close();
 | Lift | [lift.md](./lift.md) |
 | Camera | [camera.md](./camera.md) |
 | Voice | [voice.md](./voice.md) |
-| Teleop | [teleop.md](./teleop.md) |
+| Teleop | [teleop.md](./teleop.md). The old capability slot is gone; the current entries are [joystick_teleop](../reference/skills/joystick_teleop.md) / [vr_teleop](../reference/skills/vr_teleop.md) |
 | IO | [io.md](./io.md) |
 | Frames | [frames.md](./frames.md) |
 | Mock | [mock.md](./mock.md) |

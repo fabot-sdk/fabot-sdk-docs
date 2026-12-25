@@ -2,7 +2,7 @@
 title: E-stop and fault events example
 status: draft
 owner: fabot-core
-updated: 2026-11-17
+updated: 2026-12-16
 ---
 
 # E-stop and fault events example
@@ -45,13 +45,13 @@ token = robot.events.subscribe(on_event, name="fabot.estop.changed")
 
 ## Engage and release
 
-`robot.estop.engage()` latches the robot-wide e-stop so `robot.state().mode` becomes `RobotMode.Estopped`; `release()` clears it. Both return the latest `EstopState`.
+`robot.estop.engage()` latches the robot-wide e-stop so `robot.status().mode` becomes `RobotMode.Estopped`; `release()` clears it. Both return the latest `EstopState`.
 
 ```python
 state = robot.estop.engage(reason="manual test", source="app")
 print(state.asserted, state.reason)
 
-print(robot.state().mode, robot.state().is_estopped)
+print(robot.status().mode, robot.status().is_estopped)
 
 state = robot.estop.release(reason="test done", source="app")
 print(state.asserted)
@@ -67,7 +67,7 @@ import time
 robot.estop.release(reason="site check done")
 
 for _ in range(50):
-    st = robot.state()
+    st = robot.status()
     if not st.is_estopped:
         break
     time.sleep(0.1)

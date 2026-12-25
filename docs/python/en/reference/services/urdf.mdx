@@ -1,0 +1,105 @@
+---
+title: Model Service Urdf
+status: draft
+description: Robot-side URDF service. Read the model manifest and a byte range of a resource. Load the whole model with robot.urdf.load(). Entry robot.services.urdf.
+owner: fabot-core
+updated: 2026-12-16
+---
+
+import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
+
+# Model Service Urdf
+
+<ApiHeader
+  id="fabot_urdf"
+  slots={['robot.services.urdf']}
+  domain="service"
+  version="0.1.0"
+  importPath="from fabot.services.urdf import UrdfServiceHandle"
+  summary="Robot-side model service. UrdfServiceHandle is FabotUrdfProxy. It exposes get_manifest and read_resource, with no process control."
+  traits={[
+    { label: 'Model manifest', kind: 'command' },
+    { label: 'Ranged resource read', kind: 'command' },
+  ]}
+/>
+
+## Concepts
+
+`robot.services.urdf` is the model service on the robot. It returns a manifest, then reads the XML or a mesh by byte range. It has no `start()` / `stop()` / `status()`, and no service config.
+
+For the whole model, use the client entry `robot.urdf` (`UrdfClient`). `robot.urdf` is a property, so the call is `robot.urdf.load()`. See [Robot](../robot.md).
+
+`load()` calls `get_manifest()` and then reads the XML. Meshes move only when you call `read_asset()` or `export_to()`. On `UrdfModel` the usable surface is `xml`, `hash`, `asset_paths`, `read_asset(uri)`, and `export_to(path)`.
+
+Attributes on returned objects are camelCase (`xmlHash`, `sizeBytes`).
+
+## Quick Start
+
+```python
+from fabot import Robot
+
+with Robot.connect() as robot:
+    manifest = robot.services.urdf.get_manifest()
+    print(manifest.snapshot, manifest.xmlBytes, len(manifest.assets or []))
+    model = robot.urdf.load()
+    print(model.hash)
+```
+
+## API Index
+
+| Entry | Kind | Default timeout | Description |
+|------|------|----------|------|
+| [`get_manifest`](#get_manifest) | <ApiBadge kind="command" /> | `3000 ms` | Model manifest |
+| [`read_resource`](#read_resource) | <ApiBadge kind="command" /> | `3000 ms` | Read a byte range |
+
+## Methods
+
+### get_manifest
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+```python
+get_manifest(*, timeout_ms: int = 3000) -> ModelManifest
+```
+
+**Returns** [`ModelManifest`](#modelmanifest). `snapshot` binds the XML and every asset digest together. The XML digest alone does not.
+
+### read_resource
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+```python
+read_resource(*, snapshot: str, uri: str, offset: int, length: int, timeout_ms: int = 3000) -> list[int]
+```
+
+The four business arguments are required. `uri` is relative to `robot.urdf`. `offset` and `length` are a byte range. **Returns** that range as integers in `0`–`255`. A resource with no path or digest is missing.
+
+## Types
+
+### ModelManifest
+
+| Attribute | Type | Default | Description |
+|------|------|------|------|
+| `snapshot` | `str \| None` | `None` | Snapshot id for this model revision |
+| `xmlHash` | `str \| None` | `None` | XML digest |
+| `xmlBytes` | `int` | `0` | XML size in bytes |
+| `assets` | `list[ModelResource] \| None` | `None` | Asset list |
+
+### ModelResource
+
+| Attribute | Type | Default | Description |
+|------|------|------|------|
+| `uri` | `str \| None` | `None` | Path relative to `robot.urdf` |
+| `path` | `str \| None` | `None` | Path on the robot. Empty when missing |
+| `sha256` | `str \| None` | `None` | Digest. Empty when missing |
+| `sizeBytes` | `int` | `0` | Size in bytes |
+
+## Events
+
+`events` exposes `fault_changed` and `lifecycle_changed`.
+
+## See Also
+
+- [Robot](../robot.md): `robot.urdf.load()`
+- [Platform Services Overview](./index.md)
+- [C++ Model Service](../../../cpp/reference/services/urdf.md)

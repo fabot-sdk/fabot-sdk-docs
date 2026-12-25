@@ -2,12 +2,12 @@
 title: Catalogs
 status: draft
 owner: fabot-core
-updated: 2026-11-02
+updated: 2026-12-17
 ---
 
 # Catalogs
 
-Errors, faults, logs and metrics reported by the robot carry **diagnostic codes** and structured fields, never human-facing text. `Catalogs` (`fabot.catalogs`, importable from `fabot`) maps diagnostic codes, log keys and metric names to localized text for log panels, alerts and your own UI. It is a pure presentation helper and never talks to the robot. Signatures are in [Catalogs](../../reference/catalogs.md).
+A failed call already carries a reason on `diagnostics.description` and advice on `diagnostics.advice`. Faults, logs and metrics still travel mainly as diagnostic codes and structured fields. `Catalogs` (`fabot.catalogs`, importable from `fabot`) maps those codes and keys to short localized sentences for log panels, alerts and your own UI. It is a pure presentation helper and never talks to the robot. Signatures are in [Catalogs](../../reference/catalogs.md). The full report — reason, context, and advice on the last line — comes from `format_diagnostic`; see [Error Handling](./errors.md).
 
 ## Loading and language
 
@@ -35,7 +35,7 @@ try:
     robot.chassis.servo_twist(vx=0.3, vy=0.0)
 except FabotError as err:
     print(hex(err.code), err.category, err.trace_id)
-    print(catalogs.format_error(err))       # catalog text, else err.message
+    print(catalogs.format_error(err))       # short reason; a miss falls back to err.message, without advice
     print(err.localized("zh-CN"))           # same logic
 ```
 

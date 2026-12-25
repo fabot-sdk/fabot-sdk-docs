@@ -3,7 +3,7 @@ title: 诊断码参考
 status: draft
 description: C++ SDK 的诊断码：FabotError.code 的编码结构、ErrorCategory 分类、如何查文案，以及 Python 文本目录在 C++ 侧的替代做法。
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-17
 ---
 
 # 诊断码参考
@@ -24,7 +24,7 @@ C++ SDK 的错误码与 Python 共用同一套 32 位诊断码。C++ 不提供 `
 
 ## 在 C++ 里拿到诊断码
 
-同步层抛 `std::runtime_error` 时**只带 message，不带码**。要拿码，走传输层：
+同步层抛 `fabot::client::SdkError`（`std::runtime_error` 子类），`code` 与失败原因、排查建议都在，见 [错误处理](../usage/diagnostics/errors.md)。传输层同样能读到码：
 
 ```cpp
 auto resolved = robot._client().resolve("arm").get();
@@ -41,14 +41,14 @@ if (!resolved) {
 | 字段 | 类型 | 说明 |
 |------|------|------|
 | `code` | `std::uint32_t` | 32 位诊断码 |
-| `message` | `std::string` | 服务端给的文本；构造时若未给，是 `0x%08X` 形式的码 |
+| `message` | `std::string` | 渲染后的完整报告。失败原因与排查建议见 [错误处理](../usage/diagnostics/errors.md) |
 | `category` | `ErrorCategory` | 客户端本地分类，**不随协议传递** |
 
 `ErrorCategory` 的 10 个取值与含义见 [命令与长时操作](../usage/basics/commands-operations.md) 的错误一节。
 
 ## 查文案
 
-C++ 没有文本目录 API。三种做法：
+短句用 `fabot::Catalogs::load()` 的 `format_error`，整段报告用 `fabot::format_diagnostic`，见 [文本目录 Catalogs](./catalogs.md)。下面三种做法仍可用：
 
 | 做法 | 适用 |
 |------|------|

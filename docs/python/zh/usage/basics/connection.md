@@ -2,7 +2,7 @@
 title: 连接与 Robot 入口
 status: draft
 owner: fabot-core
-updated: 2026-11-17
+updated: 2026-12-24
 ---
 
 # 连接与 Robot 入口
@@ -101,17 +101,17 @@ token.close()    # 退订；robot.close() 会统一关闭全部订阅
 
 ## 能力槽位
 
-能力以**只读属性**按槽位暴露，共 24 个槽位；`robot.slots` 返回槽位 id 到 Proxy 的字典：
+能力以**只读属性**按槽位暴露，共 23 个槽位；`robot.slots` 返回槽位 id 到 Proxy 的字典。手柄与 VR 遥操走技能入口，见下文 `skills`：
 
 | 槽位属性 | 能力模块 | 槽位属性 | 能力模块 |
 |----------|----------|----------|----------|
 | `io` | io | `motion` | motion |
-| `screen` | screen | `teleop` | teleop |
-| `chassis` | chassis | `arms` | arms |
+| `screen` | screen | `arms` | arms |
+| `chassis` | chassis | `head` | head |
 | `left_arm` / `right_arm` | arm | `left_hand` / `right_hand` | hand |
-| `left_gripper` / `right_gripper` | gripper | `head` | head |
-| `body` | body | `light` | light |
-| `power_1` / `power_2` | power | `voice` | voice |
+| `left_gripper` / `right_gripper` | gripper | `light` | light |
+| `body` | body | `voice` | voice |
+| `power_1` / `power_2` | power | `lift` | lift |
 | `head_camera` / `chest_camera` / `waist_camera` | camera | `left_wrist_camera` / `right_wrist_camera` | camera |
 
 - 槽位未绑定 adapter 时，能力方法仍会下发（平台侧返回失败或超时）；`as_adapter()` 与 `get_config()` 会抛 `AdapterUnbound`（属 `NotFound` 类别）。需要严格判断时先用 `has_adapter`（只读属性）：
@@ -139,7 +139,7 @@ token.close()    # 退订；robot.close() 会统一关闭全部订阅
 - `frames`：坐标系查询与变换，见 [坐标系与变换](../data/frames.md)。
 - `configuration`：槽位绑定与配置读写，见 [配置管理](../configuration/configuration.md)。
 - `services`：平台服务管理，见 [平台服务管理](../configuration/services.md)。
-- `skills`：技能入口（`camera_sync` / `voice_aiui`），见 [技能与扩展](../configuration/skills.md)。
+- `skills`：技能入口（`camera_sync` / `frame_align` / `voice_aiui` / `joystick_teleop` / `vr_teleop` / `dataset_record`），见 [技能与扩展](../configuration/skills.md)。
 - `slots`：槽位 id 到 Proxy 的字典。
 
 ## 离线开发与测试

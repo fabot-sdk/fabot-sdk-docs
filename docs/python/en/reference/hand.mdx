@@ -3,7 +3,7 @@ title: Hand
 status: draft
 description: "Dexterous-hand reference: left and right share one API as independent slots. Opening 0 is the closed configuration and 1 is open, in controller joint order. 17 Commands, 3 Operations, 3 Channels; motion Operations take the hand resource (queue). Default arrival wait is 10 s; velocity and force writes time out at 8000 ms."
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-16
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -83,7 +83,7 @@ with Robot.connect() as robot:
 | Entry | Kind | Default timeout | Summary |
 |-------|------|-----------------|---------|
 | [`get_opening`](#get_opening) | <ApiBadge kind="command" /> | `1000 ms` | Read per-joint opening (`0` closed / `1` open) |
-| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | Read joint position, velocity, and effort (alias `get_joints`) |
+| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | Read joint position, velocity, and effort |
 | [`get_tactile`](#get_tactile) | <ApiBadge kind="command" /> | `1000 ms` | Read the five-finger tactile arrays |
 
 ### Limits, Thresholds & Servo
@@ -132,9 +132,9 @@ get_opening(*, timeout_ms: int = 1000) -> list[float]
 
 #### get_joint
 
-<ApiMetaBar kind="command" timeout="1000 ms" alias="get_joints" />
+<ApiMetaBar kind="command" timeout="1000 ms" />
 
-Read the current joint sample: position (radians), velocity, effort, and timestamp. `get_joints` is an alias of this method.
+Read the current joint sample: position (radians), velocity, effort, and timestamp.
 
 ```python
 get_joint(*, timeout_ms: int = 1000) -> JointState

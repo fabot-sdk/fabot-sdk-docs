@@ -2,7 +2,7 @@
 title: 机械臂示例
 status: draft
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-24
 ---
 
 # 机械臂示例
@@ -65,6 +65,30 @@ robot.right_arm().set_compliance_mask(std::vector<double>{1.0, 1.0, 0.0, 0.0, 0.
 robot.right_arm().set_compliance_linear_limit(0.02);
 ```
 
+左右臂共享掩码、目标力、行程软限、清零和贴合配置。旧控制器对下面的新接口返回 `NotSupported`。
+
+```cpp
+const auto status = robot.left_arm().get_compliance_status();
+robot.left_arm().set_surface_tracking(false, 0.0);
+const auto stiffness = robot.left_arm().get_cartesian_impedance();
+
+fabot::types::Pose3d start;
+start.x = 0.30; start.y = 0.10; start.z = 0.40; start.qw = 1.0; start.frame_id = "arm_base";
+fabot::types::Pose3d end = start;
+end.x = 0.32;
+fabot::types::Point3d mid;
+mid.x = 0.31; mid.y = 0.12; mid.z = 0.40;
+
+fabot::arm::CompliancePathMove path;
+path.waypoints.push_back(std::make_unique<fabot::types::Pose3d>(start));
+path.waypoints.push_back(std::make_unique<fabot::types::Pose3d>(end));
+path.kinds = {fabot::arm::CompliancePathKind::LINE, fabot::arm::CompliancePathKind::ARC};
+path.via.push_back(std::make_unique<fabot::types::Point3d>(mid));
+auto op = robot.left_arm().move_compliance_path(path);
+
+auto applied = robot.left_arm().servo_pose(start, "tool_tip");
+```
+
 ## 订阅关节流
 
 ```cpp
@@ -76,6 +100,17 @@ auto sub = channel.on_frame([](fabot::arm::JointChannelEvent event) {
 });
 // sub 析构即退订；离开前显式 close
 channel.close();
+```
+
+## 导纳拖拽
+
+只作用于这一条臂。`DISABLED` 回到位置控制；`LOW` 与 `HIGH` 进入关节阻抗拖拽，当前控制器上读回都是 `HIGH`。
+
+```cpp
+using fabot::arms::ImpedanceMode;
+auto mode = robot.left_arm().get_impedance();
+robot.left_arm().set_impedance(ImpedanceMode::LOW);
+robot.left_arm().set_impedance(ImpedanceMode::DISABLED);
 ```
 
 ## 相关

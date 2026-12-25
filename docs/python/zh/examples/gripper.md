@@ -2,7 +2,7 @@
 title: 夹爪示例
 status: draft
 owner: fabot-core
-updated: 2026-11-19
+updated: 2026-12-24
 ---
 
 # 夹爪示例
@@ -11,7 +11,7 @@ updated: 2026-11-19
 
 ## 设置上限并执行开合
 
-速度与力上限是持久设置，不随运动调用携带：先 `set_velocity_limit` / `set_force_limit`，再 `move_opening`。开合度取值 [0, 1]，0 全闭、1 全开。
+速度与力上限是持久设置，不随运动调用携带：先 `set_velocity_limit` / `set_force_limit`，再 `move_opening`。`target` 必填；开合度取值 [0, 1]，全闭传 `0.0`，全开传 `1.0`。
 
 ```python
 from fabot import Robot

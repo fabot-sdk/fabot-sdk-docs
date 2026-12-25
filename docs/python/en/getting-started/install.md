@@ -2,7 +2,7 @@
 title: Installing the Python SDK
 status: draft
 owner: fabot-core
-updated: 2026-11-20
+updated: 2026-12-16
 ---
 
 # Installing the Python SDK
@@ -70,15 +70,15 @@ from fabot import Robot
 with Robot.connect("127.0.0.1", 7557) as robot:
     robot.wait_ready()
     print("SDK version:", robot.sdk_version)
-    print("Platform version:", robot.version())
-    print("Run mode:", robot.state().mode.name, "health:", robot.state().health.name)
+    print("System version:", robot.info().system_version)
+    print("Run mode:", robot.status().mode.name, "health:", robot.status().health.name)
 ```
 
 When the control plane runs on this same host, you can also connect without an address:
 
 ```python
 with Robot.connect() as robot:      # local use, no IP needed
-    print(robot.version())
+    print(robot.info().system_version)
 ```
 
 Without a robot, verify the installation and your code offline with `Robot.mock()` from [Mock Testing](../examples/mock.md):

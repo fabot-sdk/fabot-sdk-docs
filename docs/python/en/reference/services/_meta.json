@@ -1,1 +1,1 @@
-["index", "ros2", "obs_collector", "ros2_environment"]
+["index", "host", "ros2", "obs_collector", "ocs2", "xrt", "orbbec_sdk_ros2", "tf", "urdf", "ros2_environment"]

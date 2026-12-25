@@ -2,7 +2,7 @@
 title: 状态、故障与生命周期
 status: draft
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-16
 ---
 
 # 状态、故障与生命周期
@@ -14,22 +14,25 @@ updated: 2026-12-09
 ## 整机状态
 
 ```cpp
-const auto state = robot.state();
-// state.mode   : RobotMode   (Unknown / Idle / Running / Estopped)
-// state.health : HealthState (Unknown / Normal / Degraded / Fault / Fatal)
+const auto status = robot.status();
+// status.mode   : RobotMode   (Unknown / Idle / Running / Estopped)
+// status.health : HealthState (Unknown / Normal / Degraded / Fault / Fatal)
+// status.slots  : 电源、5 路相机、面屏、语音、升降柱的可空状态袋
+// status.entries: 原始槽位行
+std::cout << robot.info().system_version << '\n';
 ```
 
-两条轴互不推导：`Estopped` 的机器人可以是 `Fatal`，也可以只是 `Degraded`。
+`status()` 一次带回运行态和部分槽位状态袋。运行态字段继承 `fabot::client::RobotState`，直接在返回值上；类型化袋子在 `status.slots`。两条轴互不推导：`Estopped` 的机器人可以是 `Fatal`，也可以只是 `Degraded`。
 
 `root_causes` 在 `health != Normal` 时有内容：
 
 ```cpp
-for (const auto& reason : state.root_causes) {
+for (const auto& reason : status.root_causes) {
     std::cout << "0x" << std::hex << reason.code << " from " << reason.source << '\n';
 }
 ```
 
-`domains` 是按域聚合的健康，便于定位是哪一块出了问题。
+`domains` 是按域聚合的健康，便于定位是哪一块出了问题。机器人系统版本是 `robot.info().system_version`；SDK 版本是 `fabot::Robot::sdk_version()`。
 
 ## 槽位健康
 

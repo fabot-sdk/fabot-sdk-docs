@@ -2,7 +2,7 @@
 title: Head example
 status: draft
 owner: fabot-core
-updated: 2026-11-19
+updated: 2026-12-24
 ---
 
 # Head example
@@ -58,7 +58,10 @@ robot.head.move_pose(
     wait_timeout=5.0,
 ).wait(timeout=10.0)
 
-robot.head.servo_pose(y=0.1)
+robot.head.servo_pose(y=0.1, end_frame="head_link2")
+robot.head.servo_pose_relative(z=0.01)
+from fabot.types import Vector3d
+robot.head.servo_twist(linear=Vector3d(), angular=Vector3d())
 ```
 
 ## Tune speed and arrival thresholds

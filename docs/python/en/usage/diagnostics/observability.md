@@ -2,7 +2,7 @@
 title: Logs, Metrics & Observability
 status: draft
 owner: fabot-core
-updated: 2026-11-16
+updated: 2026-12-17
 ---
 
 # Logs, Metrics & Observability
@@ -37,22 +37,25 @@ token.close()
 
 ### Querying history
 
+History lives on the observability collector, not on `robot.logs`:
+
 ```python
-robot.logs.history(min_level=..., *, slot=None, unit=None, limit: int = 200) -> list[LogRecord]
+robot.services.obs_collector.query_logs(*, unit: str = "", slot: str = "", min_level: str = "", limit: int = 200, timeout_ms: int = 10000) -> list[LogRecord]
 ```
 
 | Name | Type | Default | Description |
 |------|------|---------|-------------|
-| `min_level` | `LogLevel` | `Info` | Minimum level |
-| `slot` | `str \| None` | `None` | Only this slot |
-| `unit` | `str \| None` | `None` | Only this run unit (for example one service process) |
+| `unit` | `str` | `""` | Filter by run unit; empty means no unit filter |
+| `slot` | `str` | `""` | Only this slot; empty means no slot filter |
+| `min_level` | `str` | `""` | Level string; empty means no level filter |
 | `limit` | `int` | `200` | Maximum number of records |
+| `timeout_ms` | `int` | `10000` | Query timeout in milliseconds |
 
-History is persisted by the robot observability side with daily retention; `history()` is a query and opens no subscription.
+This is a query and opens no subscription. The records are collector objects with camelCase fields (`tsUs` / `level` / `message` / `traceId` / `code`), not the `LogRecord` dataclass delivered to `subscribe`.
 
 ```python
-for record in robot.logs.history(min_level=LogLevel.Error, limit=50):
-    print(record.ts_us, hex(record.code), record.message, record.trace_id)
+for record in robot.services.obs_collector.query_logs(slot="chassis", limit=50):
+    print(record.tsUs, record.level, record.message, record.traceId)
 ```
 
 ### Emitting custom logs
@@ -144,6 +147,26 @@ for record in robot.metrics.records():
     print(record.name, record.metric_type, record.value.scalar)
 ```
 
+### Querying metric history
+
+Metric history lives on the observability collector, not on `robot.metrics`:
+
+```python
+robot.services.obs_collector.query_metrics(*, unit: str = "", name: str = "", limit: int = 200, timeout_ms: int = 10000) -> list[MetricRecord]
+robot.services.obs_collector.query_metrics_page(*, unit: str = "", name: str = "", limit: int = 500, start_us: int = 0, end_us: int = 0, cursor: str = "", timeout_ms: int = 10000) -> MetricPage
+```
+
+`query_metrics` returns the newest samples in chronological order. An empty `unit` or `name` skips that filter, and `limit` defaults to 200. `query_metrics_page` returns samples inside `[start_us, end_us)`. Times are UTC epoch microseconds, a `0` bound is open, and `limit` defaults to 500. Pass `nextCursor` back with the same filters to read older samples.
+
+The annotations say `MetricRecord` and `MetricPage`. At runtime these are table objects with camelCase attributes, not the `MetricRecord` dataclass returned by `records()`. Read `record.tsUs`, `record.type`, and `record.value.scalar`. Do not read `metric_type` or `ts_us`. `type` is an integer: `0` unknown, `1` gauge, `2` counter, `3` histogram. `nextCursor` is `None` or `""` when there is no older match. Fields are in [ObsCollector](../../reference/services/obs_collector.md).
+
+```python
+page = robot.services.obs_collector.query_metrics_page(limit=100)
+for record in page.records or []:
+    value = record.value.scalar if record.value else None
+    print(record.tsUs, record.name, record.type, value)
+```
+
 ### Emitting custom metrics
 
 ```python
@@ -207,28 +230,28 @@ Freezing returns nothing to the caller: the snapshot stays on the robot and is r
 
 ## Observability store
 
-`robot.obs.store()` queries the on-disk state of the robot-side observability collector in one call: quota, per-directory usage and existing freeze files.
+`robot.services.obs_collector.get_store()` queries the on-disk state of the robot-side observability collector in one call: quota, per-directory usage and existing freeze files.
 
 ```python
-store = robot.obs.store()
-print(store.root, store.quota_percent, store.used_bytes, store.quota_bytes)
-for d in store.directories:
+store = robot.services.obs_collector.get_store()
+print(store.root, store.quotaPercent, store.usedBytes, store.quotaBytes)
+for d in store.directories or []:
     print(d.name, d.bytes, d.files)
-for fz in store.freezes:
+for fz in store.freezes or []:
     print(fz.file, fz.bytes, fz.code, fz.source)
 ```
 
 | Type | Fields |
 |------|--------|
-| `ObsStore` | `root` / `quota_percent` / `quota_bytes` / `used_bytes` / `directories` / `freezes` / `freezes_truncated` |
+| `ObsStore` | `root` / `quotaPercent` / `quotaBytes` / `usedBytes` / `directories` / `freezes` / `freezesTruncated` |
 | `ObsDirectory` | `name` / `bytes` / `files` |
-| `ObsFreeze` | `file` / `bytes` / `modified_us` / `code` / `source` |
+| `ObsFreeze` | `file` / `bytes` / `modifiedUs` / `code` / `source` |
 
-- `quota_bytes == 0` means the collector could not stat the partition (a mount problem, for instance); treat `used_bytes` as unreliable in that case.
-- `freezes` is newest first and capped by the collector; `freezes_truncated` is `True` when older snapshots were left out.
+- `quotaBytes == 0` means the collector could not stat the partition (a mount problem, for instance); treat `usedBytes` as unreliable in that case.
+- `freezes` is newest first and capped by the collector; `freezesTruncated` is `True` when older snapshots were left out.
 - Freeze files are named `<utc>_<code>_<source>.jsonl.gz`; `code` and `source` are parsed from the name, falling back to `0` and an empty string.
 
-`robot.freeze()` / `robot.logs.freeze()` only create the snapshot. Use `store()` to list what exists, then follow your deployment's retrieval procedure to read the files. Quota and retention live in `robot.services.obs_collector`, see [Platform Services](../configuration/services.md).
+`robot.freeze()` / `robot.logs.freeze()` only create the snapshot. Use `get_store()` to list what exists, then follow your deployment's retrieval procedure to read the files. Quota and retention stay on `robot.services.obs_collector`, see [Platform Services](../configuration/services.md) and [Observability Collector](../../reference/services/obs_collector.md).
 
 ## Related
 

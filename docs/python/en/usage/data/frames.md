@@ -2,7 +2,7 @@
 title: Frames & Transforms
 status: draft
 owner: fabot-core
-updated: 2026-11-02
+updated: 2026-12-16
 ---
 
 # Frames & Transforms
@@ -29,6 +29,7 @@ robot.frames.lookup_full(target: str, target_stamp: int, source: str, source_sta
 robot.frames.can_transform(target: str, source: str, stamp_ns: int = 0) -> bool
 robot.frames.wait_for_transform(target: str, source: str, timeout: float = 1.0, *, timeout_s: float | None = None) -> Transform3d
 robot.frames.list_frames() -> list[str]
+robot.frames.tree() -> FrameTreeView
 ```
 
 | Name | Type | Default | Description |
@@ -41,8 +42,8 @@ robot.frames.list_frames() -> list[str]
 - `lookup` returns `^target T_source` with `p_target = R · p_source + t`. Parent chains are walked up to the nearest common ancestor and then composed.
 - `lookup_full` uses `fixed` as the intermediate frame and queries each side at its own timestamp.
 - `can_transform` collapses `FrameError` into `bool`.
-- `wait_for_transform` only polls while the frame names are missing; connectivity errors are raised immediately.
-- `list_frames` returns every known frame name (parents and children).
+- `wait_for_transform` retries while the name is missing or the shared region did not settle. Connectivity errors are raised immediately. Across the network the whole deadline is one service query.
+- `list_frames` returns every known frame name (parents and children). `tree()` returns the latest sample of the merged tree (`FrameTreeView`).
 
 The tree comes from a shared-memory snapshot; edges you add with `set_frame()` in-process take precedence over the shared edge of the same child.
 
@@ -60,7 +61,7 @@ Common constants live on `fabot.frames.Frame`:
 | `Frame.ODOM` | `odom` |
 | `Frame.MAP` | `map` |
 | `Frame.LEFT_EEF` / `Frame.RIGHT_EEF` | `left_eef` / `right_eef` |
-| `Frame.HEAD_EEF` | `head_eef` |
+| `Frame.HEAD_EEF` | `head_link2` |
 
 `robot.frames.to_mermaid()` renders the current tree as Mermaid, handy for checking naming and parentage:
 
@@ -146,8 +147,9 @@ grasp_in_base = robot.frames.transform_pose(
 ## Writing frames and scopes
 
 ```python
-robot.frames.set_frame(parent: str, child: str, transform, authority: int = 3, persist: bool = False) -> None
-robot.frames.set_tool(side: str, parent: str, tool: str, transform) -> None
+robot.frames.set_frame(parent: str, child: str, transform, authority: int = 3, persist: bool = False, *, method: str = "frames.set_frame") -> None
+robot.frames.set_tool(side: str, parent: str, tool: str, transform, persist: bool = False) -> None
+robot.frames.set_default_tool(side: str, tool: str, persist: bool = True) -> None
 robot.frames.apply_calibration(parent: str, child: str, transform, persist: bool = False) -> None
 robot.frames.scoped_frame(parent: str, child: str, transform, authority: int = 4)
 ```
@@ -157,14 +159,16 @@ robot.frames.scoped_frame(parent: str, child: str, transform, authority: int = 4
 | `parent` / `child` | `str` | (required) | Parent and child frame names |
 | `transform` | `Transform3d` | (required) | Child relative to parent |
 | `authority` | `int` | `3` | Authority level; a higher existing edge wins |
-| `persist` | `bool` | `False` | Persistence is not implemented; `True` raises `NotImplementedError` |
+| `persist` | `bool` | `False` (`True` on `set_default_tool`) | `True` writes through the connected robot's TF service. No connection raises `InvalidArgument` |
 
 Write rules:
 
 - Identical parent and child, or an edge that would close a cycle, raises `FrameCycleError`.
 - Overwriting a protected kinematic edge raises `FrameAuthorityError`; so does an `authority` lower than the existing edge.
-- `set_tool(side, parent, tool, transform)` sets the edge and registers that side's TCP; `side` is `"left"` or `"right"`.
-- `scoped_frame()` returns a context manager: the edge is active inside the block and the previous edge (or absence) is restored on exit.
+- `set_tool(side, parent, tool, transform, persist=False)` writes the edge at authority 3 and registers that side's TCP. `side` is `"left"` or `"right"`.
+- `set_default_tool(side, tool, persist=True)` writes no edge. `tool=""` is the flange. It always goes to the TF service, so the robot must be connected.
+- `scoped_frame()` returns a context manager: the edge is active inside the block and the previous edge (or absence) is restored on exit. It does not persist.
+- Persistent tree writes can also go through `robot.services.tf`. See [TF service](../../reference/services/tf.md). The client `FrameSystem` is still the subject of this page.
 
 ```python
 from fabot.frames import Transform3d

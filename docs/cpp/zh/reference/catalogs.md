@@ -1,61 +1,42 @@
 ---
-title: 文本目录（C++ 无对应 API）
+title: 文本目录 Catalogs
 status: draft
-description: C++ SDK 没有 Catalogs 文本目录 API。本页说明原因、哪些场景需要文案、以及在 C++ 应用里获得可读文本的三条替代路径。
+description: C++ 文本目录 fabot::Catalogs：load 绑定编译进 SDK 的文本表，format_error / format_fault / format_log / format_metric / format_event 把码和键渲染成短句。整段错误报告用 format_diagnostic。
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-17
 ---
 
-# 文本目录（C++ 无对应 API）
+# 文本目录 Catalogs
 
-Python SDK 提供 `Catalogs`，把诊断码、日志键、指标名映射成本地化文本。**C++ SDK 没有这个 API**，这是两套 SDK 的一处刻意不对称。
+C++ 有 `fabot::Catalogs`。`Catalogs::load()` 绑定编译进 SDK 的文本表。失败原因和建议已经在错误对象的 `diagnostics.description` / `advice` 上；目录用来把诊断码、日志键、指标名和事件名渲染成短句。整段错误报告用 `fabot::format_diagnostic`，见 [错误处理](../usage/diagnostics/errors.md)。
 
-## 为什么没有
-
-文本目录是一份随 SDK 版本嵌入的快照，Python 侧以数据包形式随 wheel 分发。C++ 发行包只带头文件、一个 `libfabot_sdk.so` 与 CMake 配置，不携带这份文本数据。诊断码本身在两套 SDK 之间完全一致，缺的只是「码 → 人话」的映射表。
-
-## 什么时候会缺文本
-
-| 场景 | C++ 侧现状 |
-|------|-----------|
-| 同步调用失败 | 抛 `std::runtime_error`，`what()` 只有 message 与 `0x%08X` 形式的码 |
-| 异步调用失败 | `Result::error()` 有完整 `code` / `message` / `category`，但仍是原始文本 |
-| 槽位故障快照 | 故障袋里有码，没有本地化描述 |
-| 日志 / 指标 | 原样透传，不做文本渲染 |
-
-## 三条替代路径
-
-### 1. 用码查公开码表
-
-诊断码的编码结构与域 / 模块划分与 Python 完全相同。开发期直接对照 [Python 诊断码参考](../../python/reference/error-codes.md)，或对照 [Python 文本目录](../../python/reference/catalogs.md) 看它渲染成什么文本。
-
-### 2. 在机器人主机上查
-
-机器人系统自带渲染能力：`fabot doctor`、`fabot logs` 与本地控制台都会把码显示成可读文本。现场排查时这是最快的一条路，见 [机器人系统运维](../../robot-system/operations.md)。
-
-### 3. 在应用侧自建文案表
-
-需要在产品界面上展示可读错误时，按用到的码维护一张表：
+## 加载
 
 ```cpp
-const char* describe(std::uint32_t code)
-{
-    switch (code) {
-    case 0x010E0001: return "resource busy";
-    case 0x010E0002: return "invalid argument";
-    // …
-    default: return "unknown error";
-    }
-}
+auto catalogs = fabot::Catalogs::load("zh-CN");
+catalogs.set_language("en");
+
+auto& shared = fabot::Catalogs::default_catalogs();
+fabot::set_language("zh-CN");  // 同时改进程默认语言和 default_catalogs()
 ```
 
-两点建议：
+空语言用进程默认（`FABOT_LANG`，未设置则 `en`）。`zh` 会落到 `zh-CN`，再回退到 `en`。
 
-- 以 `code` 为键，不要用 `message` 字符串匹配——文本会随版本变；
-- 只覆盖你实际会展示给用户的码，其余按 `ErrorCategory` 给通用文案，见 [诊断码参考](./error-codes.md)。
+## 查找
+
+| 方法 | 未命中时 |
+|------|----------|
+| `format_error(code, fallback, locale)` | 回退串非空时用回退串，否则 `0x` 加 8 位十六进制 |
+| `format_error(error, locale)` | 回退到 `diagnostics.detail`，不是 `message` |
+| `format_fault(code 或带 code 的记录)` | 记录上有 `message` 时把它当作回退 |
+| `format_log` / `format_metric` / `format_event` | 返回键或名字 |
+
+`fabot::format_error` 等自由函数等价于 `Catalogs::default_catalogs()` 上的同名方法。
+
+`format_error` 只给原因短句，不含 `advice`。打印整段（原因、上下文、最后一行建议）用 `fabot::format_diagnostic(error, locale)`。同步失败抛出的 `SdkError::what()` 已经是这份报告。
 
 ## 相关
 
 - [诊断码参考](./error-codes.md)：码结构与分类
-- [错误处理](../usage/diagnostics/errors.md)：错误模型与重试
-- [Python 文本目录](../../python/reference/catalogs.md)：作为对照的 Python 侧实现
+- [错误处理](../usage/diagnostics/errors.md)：`description`、`advice` 与 `format_diagnostic`
+- [Python 文本目录](../../python/reference/catalogs.md)：同一套表的 Python 入口

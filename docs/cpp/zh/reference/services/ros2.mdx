@@ -3,7 +3,7 @@ title: ROS 2 服务 Ros2
 status: draft
 description: C++ ROS 2 服务参考。图查询双重载、话题、参数与 send_goal。send_goal 占用 goal，策略 queue，时限 30000 ms，可取消。入口 robot.services().ros2()。
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-16
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -28,7 +28,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
 
 ## 核心概念与工作模型
 
-`robot.services().ros2()` 的服务 id 为 `fabot_ros2`。图查询是短命令；`send_goal` 排队占用 `goal`。进程启停的内部超时是 25000 ms。
+`robot.services().ros2()` 的服务 id 为 `fabot_ros2`。图查询是短命令；`send_goal` 排队占用 `goal`。
 
 ```mermaid
 flowchart LR
@@ -42,7 +42,7 @@ flowchart LR
 - **便捷重载返回 `unique_ptr` 向量，使用前判空。** request 重载返回 `NodeList` / `TopicList` / `ServiceList` / `ActionList`，元素同样是 `unique_ptr`。
 - **`call_service` 便捷重载有两个时间参数。** `timeout_ms` 写入请求（必填）；`timeout` 是命令超时，默认 `10000` ms。request 重载返回 `CallReply`，便捷重载返回 payload 字符串。
 - **`send_goal` 没有命令超时参数。** `timeout_ms` 写入 `Goal`（结构体字段默认 `30000`）。操作时限 `30000` ms，资源 `goal`，策略 `queue`，可取消。`SendGoalOperation` 提供 `id()`、`get()`、`cancel()`，用 `is_terminal()` 判断终态，没有 `wait()`。
-- **没有 `listen()`，也没有 `edit_config()`。** 订阅后用 `messages()` 的帧回调读取。`set_config` 整份写回，返回 `void`。
+- **订阅后可以用 `listen()`，也可以自己 `subscribe` 再读 `messages()`。** `listen` 的 `reliability` 默认 `0`、`depth` 默认 `10`。`edit_config` 在回调里改配置再写回。`set_config` 整份写回，返回 `void`。
 - 节点配置只在进程启动时读取，写回后调用 `restart()`。
 
 ## 快速上手
@@ -80,18 +80,20 @@ int main() {
 | [`publish`](#publish) | <ApiBadge kind="command" /> | `3000 ms` | — | 发布 |
 | [`subscribe`](#subscribe) | <ApiBadge kind="command" /> | `3000 ms` | — | 订阅 |
 | [`unsubscribe`](#unsubscribe) | <ApiBadge kind="command" /> | `3000 ms` | — | 退订 |
+| [`listen`](#listen) | <ApiBadge kind="command" /> | — | — | 订阅并读取 payload |
 | [`list_parameters`](#list_parameters) | <ApiBadge kind="command" /> | `3000 ms` | — | 列参数 |
 | [`get_parameter`](#get_parameter) | <ApiBadge kind="command" /> | `3000 ms` | — | 读参数 |
 | [`set_parameter`](#set_parameter) | <ApiBadge kind="command" /> | `10000 ms` | — | 写参数 |
 | [`send_goal`](#send_goal) | <ApiBadge kind="operation" /> | `30000 ms` | `goal` | 动作目标 |
 | [`messages`](#messages) | <ApiBadge kind="channel" /> | — | — | 消息流 |
-| [`start`](#start) | <ApiBadge kind="command" /> | `25000 ms` | — | 启动 |
-| [`stop`](#stop) | <ApiBadge kind="command" /> | `25000 ms` | — | 停止 |
-| [`restart`](#restart) | <ApiBadge kind="command" /> | `25000 ms` | — | 重启 |
-| [`state`](#state) | <ApiBadge kind="command" /> | — | — | `ServiceState` |
+| [`start`](#start) | <ApiBadge kind="command" /> | — | — | 启动 |
+| [`stop`](#stop) | <ApiBadge kind="command" /> | — | — | 停止 |
+| [`restart`](#restart) | <ApiBadge kind="command" /> | — | — | 重启 |
+| [`status`](#status) | <ApiBadge kind="command" /> | — | — | `ServiceState` |
 | [`is_running`](#is_running) | <ApiBadge kind="command" /> | — | — | 是否在运行 |
 | [`get_config`](#get_config) | <ApiBadge kind="command" /> | — | — | 读 `Ros2Config` |
 | [`set_config`](#set_config) | <ApiBadge kind="command" /> | — | — | 整份写回 |
+| [`edit_config`](#edit_config) | <ApiBadge kind="command" /> | — | — | 回调里改配置 |
 | [`fault_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 故障变化 |
 | [`lifecycle_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 生命周期变化 |
 
@@ -271,6 +273,18 @@ int main() {
     std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
 ```
 
+#### listen
+
+<ApiMetaBar kind="command" />
+
+```cpp
+[[nodiscard]] TopicListener listen(
+    const std::string& name, const std::string& message_type,
+    std::uint8_t reliability = 0, std::uint32_t depth = 10) const;
+```
+
+`TopicListener` 持有这一条租约。`active()` 表示尚未关闭。`next()` 默认等 5 秒，返回这一租约的 payload 字符串。`close()` 关闭通道并退订。析构也会 `close()`。
+
 ### 参数
 
 #### list_parameters
@@ -344,11 +358,11 @@ if (snap.is_terminal() && snap.result) {
 
 ### 进程控制
 
-`start` / `stop` / `restart` 没有超时参数，实现里的控制超时是 25000 ms。
+`start` / `stop` / `restart` 没有超时参数。`stop()` 与 `restart()` 会影响依赖该进程的图访问。
 
 #### start
 
-<ApiMetaBar kind="command" timeout="25000 ms" />
+<ApiMetaBar kind="command" />
 
 ```cpp
 void start();
@@ -356,7 +370,7 @@ void start();
 
 #### stop
 
-<ApiMetaBar kind="command" timeout="25000 ms" />
+<ApiMetaBar kind="command" />
 
 ```cpp
 void stop();
@@ -364,18 +378,18 @@ void stop();
 
 #### restart
 
-<ApiMetaBar kind="command" timeout="25000 ms" />
+<ApiMetaBar kind="command" />
 
 ```cpp
 void restart();
 ```
 
-#### state
+#### status
 
 <ApiMetaBar kind="command" />
 
 ```cpp
-[[nodiscard]] fabot::client::ServiceState state() const;
+[[nodiscard]] fabot::client::ServiceState status() const;
 ```
 
 没有该服务的行时，返回的快照只填了 `service_id`（`fabot_ros2`）。字段见 [平台服务概览](./index.md)。
@@ -409,6 +423,16 @@ void set_config(const fabot::services::ros2::Ros2Config& config) const;
 ```
 
 整份写回，返回 `void`。没有 `only_domains`。
+
+#### edit_config
+
+<ApiMetaBar kind="command" />
+
+```cpp
+void edit_config(const std::function<void(fabot::services::ros2::Ros2Config&)>& change) const;
+```
+
+回调里改配置，再整份写回。
 
 ## 数据通道
 
@@ -498,7 +522,7 @@ auto sub = channel.on_frame([](fabot::fabot_ros2::MessagesChannelEvent event) {
 
 <ApiDetails summary="公共 Proxy 成员（健康与生命周期）">
 
-- **健康与生命周期**：`health()`、`get_lifecycle()`、`get_slot_status()`、`get_faults()`、`self_check()`、`ping()`
+- **健康与生命周期**：`health()`、`lifecycle()`、`faults()`、`self_check()`、`ping()`
 - **句柄**：`handle()`、`events()`
 
 </ApiDetails>

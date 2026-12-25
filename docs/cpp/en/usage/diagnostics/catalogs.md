@@ -2,27 +2,33 @@
 title: Text Catalogs
 status: draft
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-17
 ---
 
 # Text Catalogs
 
-C++ has no `Catalogs` API. This page covers what is missing, when text is absent, and three alternatives.
+C++ has `fabot::Catalogs`. `Catalogs::load()` binds the text tables compiled into the SDK. The failure reason and advice are on `diagnostics.description` / `advice`. Short sentences come from `format_error` and the other formatters; the full report is `format_diagnostic`. The API is in [Text Catalogs](../../reference/catalogs.md).
 
 > This page pairs path-for-path with the [Python page](../../../python/usage/diagnostics/catalogs.md); the content here covers the C++ SDK.
 
 ## Bottom line
 
-Python's `Catalogs` maps diagnostic codes, log keys and metric names to localized text. **C++ has no such API**: the archive carries headers, one `libfabot_sdk.so` and the CMake config — not a text-data snapshot.
+```cpp
+auto catalogs = fabot::Catalogs::load("zh-CN");
+const auto reason = catalogs.format_error(error);
+const auto report = fabot::format_diagnostic(error, "zh-CN");
+```
 
-## When text is missing
+An empty language uses the process default (`FABOT_LANG`, otherwise `en`). The free function `fabot::format_error` uses `Catalogs::default_catalogs()`.
 
-| Situation | C++ behaviour |
-|-----------|---------------|
-| A sync call fails | `std::runtime_error::what()` has the message and the `0x%08X` code only |
-| An async call fails | `Result::error()` has the full code and text, but still the raw message |
-| Fault bags | Codes, with no localized description |
-| Logs / metrics | Passed through verbatim |
+## Where the text comes from
+
+| Situation | C++ |
+|-----------|-----|
+| A sync call fails | Throws `fabot::client::SdkError`; `what()` is already the full report |
+| An async call fails | `Result::error().diagnostics` carries `description` / `advice` |
+| A short sentence for a code | `format_error` / `format_fault` |
+| Logs / metrics / events | `format_log` / `format_metric` / `format_event` |
 
 ## Three alternatives
 

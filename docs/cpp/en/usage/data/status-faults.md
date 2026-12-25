@@ -2,7 +2,7 @@
 title: Status, Faults and Lifecycle
 status: draft
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-16
 ---
 
 # Status, Faults and Lifecycle
@@ -14,22 +14,25 @@ Robot state has two independent axes, `mode` and `health`; slots expose status b
 ## Robot state
 
 ```cpp
-const auto state = robot.state();
-// state.mode   : RobotMode   (Unknown / Idle / Running / Estopped)
-// state.health : HealthState (Unknown / Normal / Degraded / Fault / Fatal)
+const auto status = robot.status();
+// status.mode   : RobotMode   (Unknown / Idle / Running / Estopped)
+// status.health : HealthState (Unknown / Normal / Degraded / Fault / Fatal)
+// status.slots  : optional bags for power, five cameras, screen, voice and lift
+// status.entries: raw slot rows
+std::cout << robot.info().system_version << '\n';
 ```
 
-The two axes do not derive from each other: an `Estopped` robot can be `Fatal`, or merely `Degraded`.
+`status()` returns the run state and a partial set of slot bags together. The run-state fields are inherited from `fabot::client::RobotState` and sit on the return value; the typed bags are on `status.slots`. The two axes do not derive from each other: an `Estopped` robot can be `Fatal`, or merely `Degraded`.
 
 `root_causes` is populated whenever `health != Normal`:
 
 ```cpp
-for (const auto& reason : state.root_causes) {
+for (const auto& reason : status.root_causes) {
     std::cout << "0x" << std::hex << reason.code << " from " << reason.source << '\n';
 }
 ```
 
-`domains` aggregates health per domain, which is how you locate the failing area.
+`domains` aggregates health per domain, which is how you locate the failing area. The robot system version is `robot.info().system_version`; the SDK version is `fabot::Robot::sdk_version()`.
 
 ## Slot health
 

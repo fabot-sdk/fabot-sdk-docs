@@ -1,0 +1,290 @@
+---
+title: 手柄遥操 JoystickTeleop
+status: draft
+description: 手柄遥操技能参考：入口 robot.skills.joystick_teleop。start / enable / resume 是 Operation，占用 session_transition。预览不发运动指令，真机跟随默认关闭。
+owner: fabot-core
+updated: 2026-12-24
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# 手柄遥操 JoystickTeleop
+
+<ApiHeader
+  id="fabot_joystick_teleop"
+  slots={['robot.skills.joystick_teleop']}
+  domain="motion"
+  version="1.2.0"
+  resource="session_transition"
+  importPath="from fabot.skills.joystick_teleop import JoystickTeleop, JoystickTeleopConfig"
+  summary="用手柄建立预览会话，再按现场授权决定是否接管。预览只读输入；真机跟随默认关闭。"
+  traits={[
+    { label: '4 Commands', kind: 'command' },
+    { label: '3 Operations', kind: 'operation' },
+    { label: '无 Channel', kind: 'neutral' },
+    { label: '支持 status()', kind: 'property' },
+  ]}
+/>
+
+## 核心概念与工作模型
+
+手柄遥操是技能，入口是 `robot.skills.joystick_teleop`。先读能力与状态，再开会话。`backend` 与 `mode` 必须显式传入，取值以 [`get_capabilities`](#get_capabilities) 返回的 `backend` / `mode` 为准。
+
+```mermaid
+flowchart LR
+    Caps["get_capabilities"] --> Start["start"]
+    Start --> Preview["预览会话"]
+    Preview --> Enable["enable"]
+    Enable --> Follow["跟随"]
+    Follow --> Pause["pause"]
+    Pause --> Resume["resume"]
+    Follow --> Stop["stop"]
+```
+
+- **预览不发运动指令。** `start` 打开会话后先看输入是否有效。真机跟随默认关闭，需要现场授权后再调用 `enable`。
+- **`start` / `enable` / `resume` 是 Operation**，占用资源 `session_transition`。`get_capabilities`、`keep_alive`、`pause`、`stop` 是 Command。
+- **没有数据通道。** 会话进度看 `status()` 与操作快照。
+- **心跳。** 会话打开后由调用方周期性调用 [`keep_alive`](#keep_alive)。
+
+## 快速上手
+
+下面只读能力与状态，不打开会话。
+
+```python
+from fabot import Robot
+
+with Robot.connect() as robot:
+    joy = robot.skills.joystick_teleop
+    if not joy.is_available:
+        raise RuntimeError("joystick_teleop unavailable")
+    caps = joy.get_capabilities()
+    print(caps.backend, caps.mode, caps.canControl, caps.reason)
+    print(joy.status())
+```
+
+## API 速查索引
+
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`get_capabilities`](#get_capabilities) | <ApiBadge kind="command" /> | `1000 ms` | — | 读取后端、模式与是否可控制 |
+| [`keep_alive`](#keep_alive) | <ApiBadge kind="command" /> | `100 ms` | — | 会话心跳 |
+| [`pause`](#pause) | <ApiBadge kind="command" /> | `500 ms` | — | 暂停当前接管 |
+| [`stop`](#stop) | <ApiBadge kind="command" /> | `500 ms` | — | 停止当前接管 |
+| [`start`](#start) | <ApiBadge kind="operation" /> | — | `session_transition` | 打开预览会话 |
+| [`enable`](#enable) | <ApiBadge kind="operation" /> | — | `session_transition` | 申请接管 |
+| [`resume`](#resume) | <ApiBadge kind="operation" /> | — | `session_transition` | 从暂停恢复 |
+| [`arm_teleop_failed`](#事件) / [`arm_teleop_stopped`](#事件) | <ApiBadge kind="event" /> | — | — | 会话失败或停止 |
+| [`fault_changed`](#事件) / [`lifecycle_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 平台事件 |
+
+## 方法
+
+> `*` 之后的参数只能按关键字传入。
+
+### get_capabilities
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+```python
+get_capabilities(*, timeout_ms: int = 1000) -> Capabilities
+```
+
+**返回**：[`Capabilities`](#capabilities)
+
+### keep_alive
+
+<ApiMetaBar kind="command" timeout="100 ms" />
+
+```python
+keep_alive(*, session_id: str, sequence: int, sent_ns: int, timeout_ms: int = 100) -> Receipt
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `session_id` | `str` | 必填 | `start` 成功后的会话 id |
+| `sequence` | `int` | 必填 | 心跳序号 |
+| `sent_ns` | `int` | 必填 | 发送时刻，纳秒 |
+| `timeout_ms` | `int` | `100` | 本次调用超时 |
+
+**返回**：[`Receipt`](#receipt)
+
+### pause
+
+<ApiMetaBar kind="command" timeout="500 ms" />
+
+```python
+pause(*, session_id: str, attempt_id: str, generation: int, timeout_ms: int = 500) -> StopProgress
+```
+
+**返回**：[`StopProgress`](#stopprogress)
+
+### stop
+
+<ApiMetaBar kind="command" timeout="500 ms" />
+
+```python
+stop(*, session_id: str, attempt_id: str, generation: int, timeout_ms: int = 500) -> StopProgress
+```
+
+**返回**：[`StopProgress`](#stopprogress)
+
+### start
+
+<ApiMetaBar kind="operation" resource="session_transition" cancellable />
+
+`backend` 与 `mode` 没有默认值。先用 `get_capabilities()` 读出当前后端和模式再传入。
+
+```python
+start(*, backend: str, mode: str) -> StartOperation
+```
+
+**返回**：[`StartOperation`](#startoperation)。成功结果是 [`SessionInfo`](#sessioninfo)。
+
+### enable
+
+<ApiMetaBar kind="operation" resource="session_transition" cancellable />
+
+真机跟随默认关闭。这一步需要现场授权。
+
+```python
+enable(*, session_id: str, attempt_id: str, profile_revision: int, parts_mask: int) -> EnableOperation
+```
+
+**返回**：[`EnableOperation`](#enableoperation)。成功结果是 [`Ready`](#ready)。
+
+### resume
+
+<ApiMetaBar kind="operation" resource="session_transition" cancellable />
+
+```python
+resume(*, session_id: str, attempt_id: str, profile_revision: int, parts_mask: int) -> ResumeOperation
+```
+
+**返回**：[`ResumeOperation`](#resumeoperation)。成功结果是 [`Ready`](#ready)。
+
+## 数据通道
+
+本技能**没有数据通道**。
+
+## 事件
+
+经 `robot.skills.joystick_teleop.events` 订阅。
+
+:::warning 回调线程约束
+事件回调在 SDK I/O 线程执行，必须保持轻量，禁止调用阻塞 API。
+:::
+
+| 入口 | 事件类型 | payload | 说明 |
+|------|----------|---------|------|
+| `events.arm_teleop_failed` | `ArmTeleopFailedEvent` | `event.arm_teleop_failed`：[`SessionChanged`](#sessionchanged) | 会话失败 |
+| `events.arm_teleop_stopped` | `ArmTeleopStoppedEvent` | `event.arm_teleop_stopped`：[`SessionChanged`](#sessionchanged) | 会话停止 |
+| `events.fault_changed` | `FaultChangedEvent` | `event.faults`：`Faults` | 故障集合变化 |
+| `events.lifecycle_changed` | `LifecycleChangedEvent` | `event.lifecycle`：`CapabilityLifecycleSnapshot` | 生命周期变化 |
+
+## 数据类型与枚举
+
+生成对象用驼峰属性。
+
+### Capabilities
+
+| 属性 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `protocolVersion` | `int` | `0` | 协议版本 |
+| `backend` | `str \| None` | `None` | 当前后端 |
+| `mode` | `str \| None` | `None` | 当前模式 |
+| `canControl` | `bool` | `False` | 当前是否允许接管 |
+| `reason` | `str \| None` | `None` | 不能接管时的原因 |
+| `inputTimeoutMs` | `int` | `0` | 输入超时 |
+| `heartbeatTimeoutMs` | `int` | `0` | 心跳超时 |
+| `profileRevision` | `int` | `0` | 配置修订号 |
+
+### SessionInfo
+
+`start` 的成功结果。`sessionId`、`protocolVersion`、`profileRevision`、`robotTimeNs`。
+
+### Ready
+
+`enable` / `resume` 的成功结果。`attemptId`、`generation`。
+
+### Receipt
+
+`acceptedSeq`、`receivedNs`、`robotTimeNs`、`phase`。
+
+### StopProgress
+
+`attemptId`、`generation`、`phase`、`confirmed`、`reason`。
+
+### SessionChanged
+
+`phase`、`reason`、`generation`、`confirmed`。
+
+### StartOperation
+
+`id`、`get`、`wait`、`cancel`、`events`。`wait` 成功时返回 `SessionInfo`。
+
+### EnableOperation
+
+与 `StartOperation` 同形，`wait` 成功时返回 `Ready`。
+
+### ResumeOperation
+
+与 `EnableOperation` 同形。
+
+### Status
+
+`status()` 返回的状态袋，属性是下划线。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `phase` | `str` | `"idle"` | 会话阶段 |
+| `session_ref` | `str` | `""` | 会话引用 |
+| `attempt_id` | `str` | `""` | 接管尝试 id |
+| `generation` | `int` | `0` | 代次 |
+| `connected` | `bool` | `False` | 手柄是否连上 |
+| `input_valid` | `bool` | `False` | 输入是否有效 |
+| `neutral` | `bool` | `False` | 是否回中 |
+| `engaged` | `bool` | `False` | 是否已接合 |
+| `accepted_seq` / `sent_seq` | `int` | `0` | 已接受 / 已发送序号 |
+| `frame_age_ms` | `int` | `0` | 最近一帧年龄 |
+| `dropped_frames` | `int` | `0` | 丢帧计数 |
+| `reason` | `str` | `""` | 原因 |
+| `stop_confirmed` | `bool` | `False` | 停止是否确认 |
+| `observed_ns` | `int` | `0` | 观测时刻 |
+
+### JoystickTeleopConfig
+
+配置域是 `joystick`。`SKILL_ID` 为 `fabot_joystick_teleop`。
+
+| 字段 | 默认 | 说明 |
+|------|------|------|
+| `joystick.joy_device` | `""` | 手柄设备；空串要求恰好一只手柄 |
+| `joystick.ready_timeout_s` | `30` | 等待首组完整输入的秒数 |
+| `joystick.deadzone` | `0.1` | 摇杆死区，范围 `[0, 1)` |
+| `joystick.r3_button` | `11` | R3 按钮下标，从零开始 |
+| `joystick.switch_button` | `1` | 摇杆回中时切换左右臂 |
+
+## 状态、故障与资源并发
+
+`faults()` 返回 `Faults`。文本用 `Catalogs.format_fault(record)`，见 [文本目录 Catalogs](../catalogs.md)。
+
+| 资源 | 策略 | 占用成员 | 不占资源 |
+|------|------|----------|----------|
+| `session_transition` | 以机器人侧声明为准 | `start`、`enable`、`resume` | `get_capabilities`、`keep_alive`、`pause`、`stop` |
+
+<ApiDetails summary="公共 Proxy 成员">
+
+`robot.skills.joystick_teleop` 具备技能 Proxy 的公共成员，详见 [技能概览](./index.md)：
+
+- **健康与生命周期**：`health()`、`lifecycle()`、`faults()`、`self_check(...)`、`ping(...)`、`status()`、`is_available`
+- **标识**：`SKILL_ID`（`fabot_joystick_teleop`）、`slot_id`、`handle`、`has_adapter`、`events`
+- **配置**：`get_config() -> JoystickTeleopConfig`、`set_config(config)`、`edit_config()`
+
+</ApiDetails>
+
+## 相关
+
+- [技能概览](./index.md)
+- [遥操作 Teleop](../teleop.md)
+- [VR 遥操 VrTeleop](./vr_teleop.md)
+- [技能与扩展](../../usage/configuration/skills.md)
+- [遥操作示例](../../examples/teleop.md)
+- [C++ 手柄遥操](../../../cpp/reference/skills/joystick_teleop.md)

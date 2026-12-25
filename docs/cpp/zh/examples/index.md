@@ -2,7 +2,7 @@
 title: 示例索引
 status: draft
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-24
 ---
 
 # 示例索引
@@ -41,7 +41,7 @@ robot.close();
 | 升降柱 | [lift.md](./lift.md) |
 | 相机 | [camera.md](./camera.md) |
 | 语音 | [voice.md](./voice.md) |
-| 遥操作 | [teleop.md](./teleop.md) |
+| 遥操作 | [teleop.md](./teleop.md)。旧能力槽位已删除，当前入口见 [joystick_teleop](../reference/skills/joystick_teleop.md) / [vr_teleop](../reference/skills/vr_teleop.md) |
 | IO | [io.md](./io.md) |
 | 坐标系 | [frames.md](./frames.md) |
 | Mock | [mock.md](./mock.md) |

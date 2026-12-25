@@ -1,22 +1,24 @@
 ---
 title: 参考总览
 status: draft
-description: Python API 参考总览：全部公开接口分三类入口——能力 Capability（16 个模块 / 24 个槽位，经 robot.<slot> 访问）、技能 Skill（2 个，经 robot.skills.<name>）、平台服务 Service（2 个 + 1 个运行环境，经 robot.services.<name> / robot.environments.ros2）；外加不占槽位的整机入口 Robot 与两个纯客户端工具 Catalogs、坐标系 API。
+description: Python API 参考总览：全部公开接口——能力 Capability（15 个模块 / 23 个槽位，经 robot.<slot> 访问）、技能 Skill（camera_sync、frame_align、voice_aiui、joystick_teleop、vr_teleop、dataset_record）、策略 recovery_strategy、平台服务（ros2、obs_collector、host、tf、urdf、ocs2、xrt）与运行环境 environments.ros2；外加整机入口 Robot 与两个纯客户端工具 Catalogs、坐标系 API。
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-25
 ---
 
 # 参考总览
 
 本参考区覆盖 SDK 的全部公开 Python 接口，分三类入口：
 
-| 入口 | 形态 | 数量 | 访问方式 |
-|------|------|------|----------|
-| 能力 Capability | 机器人上的领域功能单元，装在槽位（Slot）上 | 16 个模块 / 24 个槽位 | `robot.<slot>` |
-| 技能 Skill | 跨多个能力组合出的高层语义单元 | 2 个 | `robot.skills.<name>` |
-| 平台服务 Service | 机器人上的常驻进程，只开放启停与配置 | 2 个 + 1 个运行环境 | `robot.services.<name>` / `robot.environments.ros2` |
+| 入口 | 形态 | 公开名称 | 访问方式 |
+|------|------|----------|----------|
+| 能力 Capability | 机器人上的领域功能单元，装在槽位（Slot）上 | 15 个模块 / 23 个槽位 | `robot.<slot>` |
+| 技能 Skill | 跨多个能力组合出的高层语义单元 | `camera_sync`、`frame_align`、`voice_aiui`、`joystick_teleop`、`vr_teleop`、`dataset_record` | `robot.skills.<name>` |
+| 策略 Strategy | 急停恢复相关配置 | `recovery_strategy` | `robot.strategies.recovery_strategy` |
+| 平台服务 Service | 机器人上的常驻进程 | `ros2`、`obs_collector`、`host`、`tf`、`urdf`、`ocs2`、`xrt` | `robot.services.<name>` |
+| 运行环境 | 只读写配置 | `environments.ros2` | `robot.environments.ros2` |
 
-外加不占槽位的整机入口：`Robot` 本身（连接、状态、急停、日志、指标、事件、坐标系、整机配置），以及两个纯客户端工具——文本目录 `Catalogs` 与坐标系 API。
+外加不占槽位的整机入口：`Robot` 本身（连接、`status()`、`info()`、急停、日志、指标、事件、`frames`、`urdf`、`align`、`scenarios`、`strategies`、整机配置），以及两个纯客户端工具——文本目录 `Catalogs` 与坐标系 API。
 
 ## 按需求找页面
 
@@ -26,9 +28,18 @@ updated: 2026-12-09
 | 查某能力有哪些方法、参数默认值、返回字段 | 下表的对应模块页 |
 | 分清 Command / Operation / 通道 / 事件的用法 | [命令与长时操作](../usage/basics/commands-operations.md)、[事件与数据通道](../usage/data/events-channels.md) |
 | 多相机按时间戳取同一时刻的帧集 | [多相机同步 CameraSync](./skills/camera_sync.md) |
+| 把多路数据按帧对齐 | [帧对齐 FrameAlign](./skills/frame_align.md) |
 | 语音转写、意图识别、合成播报 | [语音语义 VoiceAiui](./skills/voice_aiui.md) |
+| 手柄遥操作 | [手柄遥操作 JoystickTeleop](./skills/joystick_teleop.md) |
+| VR 遥操作 | [VR 遥操作 VrTeleop](./skills/vr_teleop.md) |
+| 录制数据集 | [数据集录制 DatasetRecord](./skills/dataset_record.md) |
+| 启停 XRT 服务 | [XRT](./services/xrt.md) |
+| 读写场景库、预览并应用部署 | [Robot 入口 · scenarios](./robot.md#scenarios) |
 | 启停 ROS 2 服务、调图访问与动作 | [ROS 2 服务 Ros2](./services/ros2.md) |
 | 改观测数据的配额与保留策略 | [观测采集 ObsCollector](./services/obs_collector.md) |
+| 主机诊断、运控设置暂存与应用 | [主机服务 Host](./services/host.md) |
+| 查询或改写坐标边、工具、标定与动态流 | [坐标服务 Tf](./services/tf.md) |
+| 按需加载当前 URDF | [模型资源 Urdf](./services/urdf.md) |
 | 改 ROS 2 domain id / 路由器归属 | [运行环境配置 Ros2Environment](./services/ros2_environment.md) |
 | 把诊断码翻译成人话 | [诊断码参考](./error-codes.md)、[文本目录 Catalogs](./catalogs.md) |
 | 写坐标变换、查询外参 | [坐标系 API](./frames.md)、[坐标系与变换](./frames.md) |
@@ -50,14 +61,15 @@ updated: 2026-12-09
 | [头部 Head](./head.md) | `robot.head` | `head` | `motion` | 头部俯仰 / 偏航、位姿运动与约束模式 |
 | [夹爪 Gripper](./gripper.md) | `robot.left_gripper` / `robot.right_gripper` | `gripper` | `motion` | 开合度、速度 / 力上限与伺服 |
 | [灵巧手 Hand](./hand.md) | `robot.left_hand` / `robot.right_hand` | `hand` | `motion` | 多指开合度、关节与触觉阵列 |
-| [遥操作 Teleop](./teleop.md) | `robot.teleop` | `teleop` | `motion` | 手柄遥操作会话的建立与停止 |
 | [升降柱 Lift](./lift.md) | `robot.lift` | `lift` | `motion` | 高度读写、绝对 / 相对运动、回零与伺服 |
+
+旧的 `teleop` 能力槽位已删除，说明见 [遥操作 Teleop](./teleop.md)。手柄与 VR 遥操作改走技能。
 
 ### 感知
 
 | 模块 | 槽位 | 能力 id | 能力域 | 覆盖内容 |
 |------|------|---------|--------|----------|
-| [相机 Camera](./camera.md) | `robot.head_camera` / `robot.chest_camera` / `robot.waist_camera` / `robot.left_wrist_camera` / `robot.right_wrist_camera` | `camera` | `perception` | 抓拍、标定、成像控制与 12 路数据流 |
+| [相机 Camera](./camera.md) | `robot.head_camera` / `robot.chest_camera` / `robot.waist_camera` / `robot.left_wrist_camera` / `robot.right_wrist_camera` | `camera` | `perception` | 抓拍、标定、成像控制与 15 路数据流 |
 
 ### 人机交互与硬件
 
@@ -75,15 +87,16 @@ updated: 2026-12-09
 
 | 入口 | 实体 | 章节 |
 |------|------|------|
-| 技能 Skills | `camera_sync`（多相机同步）/ `voice_aiui`（语音语义） | [技能概览](./skills/index.md) |
-| 平台服务 Services | `ros2`（ROS 2 图访问）/ `obs_collector`（观测采集） | [平台服务概览](./services/index.md) |
-| 运行环境 | `ros2`（domain id / 本机隔离 / 路由器） | [运行环境配置 Ros2Environment](./services/ros2_environment.md) |
+| 技能 Skills | `camera_sync`（多相机同步）/ `frame_align`（帧对齐）/ `voice_aiui`（语音语义）/ [`joystick_teleop`](./skills/joystick_teleop.md)（手柄遥操作）/ [`vr_teleop`](./skills/vr_teleop.md)（VR 遥操作）/ [`dataset_record`](./skills/dataset_record.md)（数据集录制） | [技能概览](./skills/index.md)、[帧对齐](./skills/frame_align.md) |
+| 策略 Strategies | `recovery_strategy`（急停恢复相关配置） | [平台服务概览](./services/index.md) |
+| 平台服务 Services | [`ros2`](./services/ros2.md)、[`obs_collector`](./services/obs_collector.md)、[`host`](./services/host.md)、[`tf`](./services/tf.md)、[`urdf`](./services/urdf.md)、`ocs2`、[`xrt`](./services/xrt.md) | [平台服务概览](./services/index.md) |
+| 运行环境 | `environments.ros2`（domain id / 本机隔离 / 路由器） | [运行环境配置 Ros2Environment](./services/ros2_environment.md) |
 
 技能是否部署由机器人配置决定，先读 `is_available` 再调用其余成员，见 [技能与扩展](../usage/configuration/skills.md)；服务的管理约定见 [平台服务管理](../usage/configuration/services.md)。
 
 ## 统一的 Proxy 骨架
 
-每个能力 Proxy 都有下列公共成员，因此各模块页只写该能力特有的部分。技能 Proxy 是其中的子集（没有 `as_adapter` 意义上的能力 adapter 语义，但仍可读写自己的配置域）。
+每个能力 Proxy 都有下列公共成员，因此各模块页只写该能力特有的部分。技能 Proxy 是其中的子集：没有 `as_adapter`，但仍可读写自己的配置域。能力槽位仍有 `as_adapter`。
 
 **身份与句柄**
 
@@ -145,6 +158,6 @@ updated: 2026-12-09
 
 ## 文档对应的 SDK 基线
 
-本站对应 **fabot-sdk 1.2.0-dev.16**。当页面描述与已安装的包不一致时，以已安装的包为准：先看 `fabot.__version__` 与 `robot.sdk_version`，再查 [版本配套](../../robot-system/compatibility.md)。
+本站对应 **fabot-sdk 1.2.0-dev.19**。当页面描述与已安装的包不一致时，以已安装的包为准：先看 `fabot.__version__` 与 `robot.sdk_version`，再查 [版本配套](../../robot-system/compatibility.md)。
 
 新增或调整接口后，可运行 `npm run check:api` 校验文档里出现的每个 `robot.*` 调用名在 `Robot.mock()` 上确实存在。

@@ -2,47 +2,75 @@
 title: 遥操作示例
 status: draft
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-24
 ---
 
 # 遥操作示例
 
-手柄遥操作会话的建立与停止，入口是 `robot.teleop()`。
+原先的 `teleop` 能力槽位已经删除。手柄用 `robot.skills().joystick_teleop()`，VR 用 `robot.skills().vr_teleop()`。
 
-> 本页与 [Python 示例](../../python/reference/teleop.md) 逐项对应。接口全表见 [遥操作示例](../reference/teleop.md)。
+预览不发运动指令。真机跟随默认关闭。下面的示例以读能力、读状态和打开预览为主；接管步骤需要现场授权。
 
-## 启动会话
-
-```cpp
-auto op = robot.teleop().start_joystick_control();
-// 会话在 Operation 运行期间有效
-```
-
-`start_joystick_control` 返回 Operation：会话一旦建立就会持续运行，直到你停止或取消它。
-
-## 主动停止
+## 读取手柄能力与状态
 
 ```cpp
-const auto outcome = robot.teleop().stop_joystick_control();
-if (!outcome.success) {
-    std::cerr << outcome.status_message << '\n';
+auto& joy = robot.skills().joystick_teleop();
+if (!joy.is_available()) {
+    return;
+}
+const auto caps = joy.get_capabilities();
+std::cout << caps.backend << ' ' << caps.mode << ' ' << caps.can_control << '\n';
+if (const auto status = joy.status()) {
+    std::cout << status->phase << '\n';
 }
 ```
 
-## 取消会话
+## 打开手柄预览会话
+
+`start` 只接受 `OpenSession` 请求，必须填写 `backend` 与 `mode`。
 
 ```cpp
-auto snapshot = op.cancel();
-if (snapshot.state == fabot::client::codegen::OperationState::Canceled) {
-    // 会话已取消
+::fabot::joystick_teleop::OpenSession request;
+const auto caps = robot.skills().joystick_teleop().get_capabilities();
+request.backend = caps.backend;
+request.mode = caps.mode;
+auto op = robot.skills().joystick_teleop().start(request);
+const auto info = op.wait(std::chrono::seconds{15});
+```
+
+`enable` 会申请接管。真机跟随默认关闭，只有现场授权后才调用。
+
+## 读取 VR 能力与采集状态
+
+```cpp
+auto& vr = robot.skills().vr_teleop();
+if (!vr.is_available()) {
+    return;
+}
+const auto caps = vr.get_capabilities();
+std::cout << caps.protocol_major << ' ' << static_cast<int>(caps.available_grant) << '\n';
+std::cout << static_cast<int>(vr.get_session().phase) << '\n';
+std::cout << vr.get_capture_status().phase << '\n';
+```
+
+## 打开 VR 预览会话
+
+`open_session` 必须填写 `protocol_major`。默认授权是预览。
+
+```cpp
+::fabot::vr_teleop::OpenSessionOptions request;
+request.protocol_major = robot.skills().vr_teleop().get_capabilities().protocol_major;
+auto op = robot.skills().vr_teleop().open_session(request);
+const auto opened = op.wait(std::chrono::seconds{15});
+if (opened) {
+    robot.skills().vr_teleop().close_session(opened->session_id);
 }
 ```
 
-:::note 产品可能未部署 joy
-`teleop` 走到启动那一步可能报「服务未部署」，取决于机型与发布配置。这是部署问题，不是 SDK 用法问题。
-:::
+`acquire_control` 与 `request_follow` 需要现场授权。机载 PICO 预览需要平台服务 `xrt`。
 
 ## 相关
 
 - [遥操作 Teleop](../reference/teleop.md)
-- [命令与长时操作](../usage/basics/commands-operations.md)：Operation 生命周期
+- [手柄遥操 JoystickTeleop](../reference/skills/joystick_teleop.md)
+- [VR 遥操 VrTeleop](../reference/skills/vr_teleop.md)

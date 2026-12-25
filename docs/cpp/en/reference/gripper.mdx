@@ -3,7 +3,7 @@ title: Gripper
 status: draft
 description: "C++ gripper reference: dual-overload Commands on GripperProxy, request-only move_opening and move_joint, two channels, and a per-side gripper queue. The motion Operations have no server deadline."
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-24
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -28,7 +28,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
 
 ## Core Concepts & Working Model
 
-`robot.left_gripper()` and `robot.right_gripper()` each hold a `gripper` lock. Reads, limits, and servo calls stay outside it. The two moves on one side run in submission order. The C++ proxy has no `side()` method: the accessor you call is the side. The Python alias `get_joints` is not generated here; call `get_joint`.
+`robot.left_gripper()` and `robot.right_gripper()` each hold a `gripper` lock. Reads, limits, and servo calls stay outside it. The two moves on one side run in submission order. `side()` returns `"left"` or `"right"` for the gripper you called. There is no `get_joints`; call `get_joint`.
 
 ```mermaid
 flowchart LR
@@ -39,7 +39,7 @@ flowchart LR
     Act --> Streams["opening / joint channels"]
 ```
 
-- **Opening** is in **[0, 1]**: `0` is fully closed, `1` is fully open. `0` is a legal target.
+- **Opening** is in **[0, 1]**: `0` is fully closed, `1` is fully open. `0` is a legal target. `OpeningMove.target` must be set; omitting it is rejected. Pass `0.0` to close fully.
 - **Joint**: on the current actuator, opening and `JointState.positions[0]` are the same sample, in normalized opening, not radians. `JointMove.target` must contain exactly one value.
 - **No mode switch**: a move does not require a particular controller mode, as long as gripper joint feedback is present.
 - **Velocity** is normalized opening per second and must be in **(0, 1]** under `VELOCITY`. `duration` is the trajectory length, not the wait budget.
@@ -299,7 +299,7 @@ Defined in `<fabot/generated/gripper_generated.h>`. `using OpeningMove = Opening
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `target` | `double` | `0.0` | Target opening |
+| `target` | `flatbuffers::Optional<double>` | `nullopt` | Target opening; must be set before the call. `0.0` is fully closed, `1.0` is fully open |
 | `tolerance` | `double` | `0.0` | Arrival tolerance; `0` uses the default |
 | `wait_timeout` | `double` | `0.0` | Wait budget (seconds); `0` uses the default |
 | `mode` | `fabot::types::TimingMode` | `DEFAULT` | Timing mode |

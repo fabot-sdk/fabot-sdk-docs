@@ -2,12 +2,12 @@
 title: Frames Example
 status: draft
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-16
 ---
 
 # Frames Example
 
-Query and write coordinate transforms through `robot.frames()`. C++ has no `wait_for_transform` / `list_frames` / `tree`; the alternatives are below.
+Query and write coordinate transforms through `robot.frames()`. `list_frames`, `tree`, and `wait_for_transform` are all available.
 
 > This page pairs with the [Python example](../../python/reference/frames.md). The full API table is in [Frames Example](../reference/frames.md).
 
@@ -29,13 +29,12 @@ if (result) {
 ## List every frame name
 
 ```cpp
-const auto graph = robot.frames().merged();
-for (const auto& name : graph.frames()) {
+for (const auto& name : robot.frames().list_frames()) {
     std::cout << name << '\n';
 }
+const auto tree = robot.frames().tree();
+std::cout << tree.left_tcp() << ' ' << tree.right_tcp() << '\n';
 ```
-
-C++ has no `list_frames()`; use `merged().frames()`.
 
 ## Write a temporary edge
 
@@ -48,7 +47,9 @@ edge.publisher = "my_app";
 edge.history.push_back({0, 0.5, 0.0, 0.3, 0.0, 0.0, 0.0, 1.0});
 // Sample field order: stamp_ns, tx, ty, tz, qx, qy, qz, qw
 
-auto status = robot.frames().set_frame(edge);
+auto status = robot.frames().set_frame(edge);   // local overlay
+robot.frames().set_tool("right", edge);          // side is "left" or "right"
+robot.frames().set_default_tool("right", "");    // empty name is the flange; writes no edge
 ```
 
 ## Override inside a scope
@@ -63,15 +64,11 @@ auto status = robot.frames().set_frame(edge);
 
 ## Wait for a transform
 
-C++ has no `wait_for_transform`; poll instead:
-
 ```cpp
-const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{5};
-while (std::chrono::steady_clock::now() < deadline) {
-    if (robot.frames().can_transform("left_tcp", "base_link")) {
-        break;
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds{100});
+auto ready = robot.frames().wait_for_transform(
+    "left_tcp", "base_link", std::chrono::seconds{5});
+if (ready) {
+    std::cout << ready.value.translation.z << '\n';
 }
 ```
 

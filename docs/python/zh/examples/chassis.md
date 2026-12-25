@@ -2,7 +2,7 @@
 title: 底盘示例
 status: draft
 owner: fabot-core
-updated: 2026-11-17
+updated: 2026-12-16
 ---
 
 # 底盘示例
@@ -11,7 +11,7 @@ updated: 2026-11-17
 
 ## 导航到站点
 
-`move_station` 返回长时 Operation：通过 `events()` 持续取进度快照，终态后读取结果。目标站点用整数 id 指定，取自 `get_station()`；`mode` 缺省 `AUTONOMOUS`，也可选 `LINE_FOLLOW` / `POINT_TO_POINT`。
+`move_station` 返回长时 Operation：通过 `events()` 持续取进度快照，终态后读取结果。目标站点用字符串 id 指定，取自 `get_station()`；`mode` 缺省 `AUTONOMOUS`，也可选 `LINE_FOLLOW` / `POINT_TO_POINT`。
 
 ```python
 from fabot import Robot

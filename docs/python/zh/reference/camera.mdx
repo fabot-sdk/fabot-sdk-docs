@@ -1,9 +1,9 @@
 ---
 title: 相机 Camera
 status: draft
-description: "相机能力参考：五个槽位共用同一套 API。会话开关、流与抓帧、标定与成像、共享内存或内联传输、12 路通道，以及状态袋字段。"
+description: "相机能力参考：五个槽位共用同一套 API。会话开关、流与抓帧、标定与成像、共享内存或内联传输、15 路通道，以及状态袋字段。"
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-17
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -19,9 +19,9 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   importPath="from fabot.capabilities.camera import StreamKind, DeviceState, FrameTransportHint"
   summary="彩色、深度、配准深度、红外、置信度、点云与 IMU，以及标定、成像控制和一次多流抓帧。五个槽位同一套 API，各自独立。"
   traits={[
-    { label: '8 Commands', kind: 'command' },
+    { label: '9 Commands', kind: 'command' },
     { label: '无 Operation', kind: 'neutral' },
-    { label: '12 Channels', kind: 'channel' },
+    { label: '15 Channels', kind: 'channel' },
     { label: '3 坐标系属性', kind: 'property' },
     { label: '支持 status()', kind: 'property' },
   ]}
@@ -42,6 +42,7 @@ flowchart LR
 ```
 
 - **会话、流、抓帧是三层**。`open` / `close` / `get_state` 管会话。流是设备正在输出的彩色、深度、红外、IMU 等。`capture` 按请求取回一帧 `FrameSet`；通道则持续推出同一类数据。
+- **JPEG 是另一条抓取路径**。`capture_compressed` 抓取已打开会话的单路 JPEG。`color_compressed`、`depth_compressed`、`registered_depth_compressed` 持续推出 `CompressedImage`。深度 JPEG 只是 0.2～5 m 的伪彩，测距仍读原始深度通道。
 - **空间配准和时间配对是两件事**。`registration_mode` 决定是否产出配准到彩色的深度。`enable_stream_sync` 决定 `FrameSet.sync_status` 是否把多流配成同一时刻。`depth` 始终是原始深度光学系；配准深度只出现在 `registered_depth` 和 `FrameSet.registered_depth`。
 - **传输**。`FrameTransportHint.AUTO` 在本机可以映射共享内存时优先走共享内存，否则改为内联。从共享内存读出像素失败时，只要当前提示还不是 `INLINE_REQUIRED`，客户端会改成内联并重试一次。`SHM_ONLY` 表示请求只要共享内存，但读出失败时同样会走这一次内联重试。`INLINE_REQUIRED` 把像素放进响应体，不再改道。空的 `client_boot_id` 会在发送前填上本机启动标识。调用方拿到的 `ImageFrame.data` 已经是像素字节。
 - **这些命令没有 `Outcome` 包装**。传输或超时抛出异常。某路流没数据时，`FrameSet` 上对应成员为 `None`，或 `ImageFrame.data` 为空。
@@ -97,7 +98,9 @@ with Robot.connect() as robot:
 
 | 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
 |------|------|----------|--------|------|
-| [`capture`](#capture) | <ApiBadge kind="command" /> | `8000 ms` | — | 抓取一帧多流 `FrameSet`；`timeout_ms` 同时是调用超时 |
+| [`capture`](#capture) | <ApiBadge kind="command" /> | `8000 ms` | — | 抓取一帧多流 `FrameSet`；`timeout_ms` 同时是调用超时，可用 `rpc_timeout_ms` 分开 |
+| [`capture_compressed`](#capture_compressed) | <ApiBadge kind="command" /> | `8000 ms` | — | 抓取已打开会话的单路 JPEG，返回 `CompressedImage` |
+| [`perf_frame_shm`](#perf_frame_shm) | <ApiBadge kind="neutral" /> | `1000 ms` | — | `frame_shm` 探测：读一块指定尺寸的共享内存帧，返回 `PingReport` |
 
 ### 通道与事件
 
@@ -105,6 +108,7 @@ with Robot.connect() as robot:
 |------|------|------|
 | [`frameset`](#frameset) | <ApiBadge kind="channel" /> | 多流成帧，payload 为 `FrameSet` |
 | [`color`](#color) / [`depth`](#depth) / [`registered_depth`](#registered_depth) | <ApiBadge kind="channel" /> | 彩色、原始深度、配准深度，payload 为 `ImageFrame` |
+| [`color_compressed`](#color_compressed) / [`depth_compressed`](#depth_compressed) / [`registered_depth_compressed`](#registered_depth_compressed) | <ApiBadge kind="channel" /> | 彩色、深度、配准深度的 JPEG，payload 为 `CompressedImage` |
 | [`infrared`](#infrared) / [`infrared_left`](#infrared_left) / [`infrared_right`](#infrared_right) / [`confidence`](#confidence) | <ApiBadge kind="channel" /> | 红外与置信度，payload 为 `ImageFrame` |
 | [`points`](#points) / [`imu`](#imu) | <ApiBadge kind="channel" /> | 点云 `PointCloud`、IMU `ImuSample` |
 | [`rtsp`](#rtsp) / [`webrtc`](#webrtc) | <ApiBadge kind="channel" /> | 预览端点，读取 `info` 得到 `MediaEndpoint` |
@@ -254,10 +258,10 @@ state = cam.set_imaging(
 
 <ApiMetaBar kind="command" timeout="8000 ms" />
 
-抓取一帧多流集合。这里的 `timeout_ms` 既写入抓帧选项，也作为本次调用超时，默认都是 `8000`。不占用 `camera_device`。
+抓取一帧多流集合。`timeout_ms` 写入抓帧选项，并且在不传 `rpc_timeout_ms` 时也作为本次调用超时，默认都是 `8000`。不占用 `camera_device`。
 
 ```python
-capture(*, streams: list[StreamKind] | None = None, wait_for_fresh: bool = True, max_age_ms: int = 500, timeout_ms: int = 8000, transport_hint: FrameTransportHint = FrameTransportHint.AUTO, client_boot_id: str = "") -> FrameSet
+capture(*, streams: list[StreamKind] | None = None, wait_for_fresh: bool = True, max_age_ms: int = 500, timeout_ms: int = 8000, transport_hint: FrameTransportHint = FrameTransportHint.AUTO, client_boot_id: str = "", rpc_timeout_ms: int | None = None) -> FrameSet
 ```
 
 | 参数 | 类型 | 必填 / 默认 | 说明 |
@@ -265,15 +269,62 @@ capture(*, streams: list[StreamKind] | None = None, wait_for_fresh: bool = True,
 | `streams` | `list[StreamKind] \| None` | `None` | 要抓的流；`None` 不写该字段，由设备返回当前可用流 |
 | `wait_for_fresh` | `bool` | `True` | 是否等待新帧 |
 | `max_age_ms` | `int` | `500` | 可接受的缓存帧年龄（毫秒） |
-| `timeout_ms` | `int` | `8000` | 抓帧等待时间，同时作为调用超时（毫秒） |
+| `timeout_ms` | `int` | `8000` | 抓帧等待（毫秒）。不传 `rpc_timeout_ms` 时也是调用超时 |
 | `transport_hint` | `FrameTransportHint` | `AUTO` | 共享内存或内联 |
 | `client_boot_id` | `str` | `""` | 客户端启动标识；空串会在发送前填上本机值 |
+| `rpc_timeout_ms` | `int \| None` | `None` | 本次 RPC 超时（毫秒）。`None` 时用 `timeout_ms`；给出时只覆盖调用超时，不改请求里的等待 |
 
 **返回**：[`FrameSet`](#type-frameset)。缺流的成员为 `None`。
 
+#### capture_compressed
+
+<ApiMetaBar kind="command" timeout="8000 ms" />
+
+抓取已打开会话的单路 JPEG，返回 [`CompressedImage`](#compressedimage)。`stream` 只接受 `COLOR`、`DEPTH`、`REGISTERED_DEPTH`，默认 `COLOR`。不占用 `camera_device`。
+
+`max_edge` 为 `0` 时保持原尺寸，其他值等比缩小且不放大。`jpeg_quality` 取 1～100，默认 `85`。新鲜度与等帧时限沿用抓帧选项：`wait_for_fresh` 默认 `False`，因此默认可以使用最近 `max_age_ms`（500 ms）内的图像。`timeout_ms` 写入请求；不传 `rpc_timeout_ms` 时也是本次调用超时。
+
+`reuse_ms` 允许复用相同参数的 JPEG，时间按源帧到达主机计算。`0` 只复用同一帧。跨帧复用上限 100 ms，并且仍受 `max_age_ms` 限制；`wait_for_fresh` 为真时禁用。
+
+```python
+capture_compressed(*, stream: StreamKind = StreamKind.COLOR, max_edge: int = 0, jpeg_quality: int = 85, wait_for_fresh: bool = False, max_age_ms: int = 500, timeout_ms: int = 8000, reuse_ms: int = 0, rpc_timeout_ms: int | None = None) -> CompressedImage
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `stream` | [`StreamKind`](#streamkind) | `COLOR` | 只接受 `COLOR`、`DEPTH`、`REGISTERED_DEPTH` |
+| `max_edge` | `int` | `0` | `0` 保持原尺寸；其他值等比缩小，不放大 |
+| `jpeg_quality` | `int` | `85` | 1～100 |
+| `wait_for_fresh` | `bool` | `False` | 是否等待新帧。为真时禁用 `reuse_ms` |
+| `max_age_ms` | `int` | `500` | 可接受的图像年龄（毫秒），同时限制 `reuse_ms` |
+| `timeout_ms` | `int` | `8000` | 等帧时限（毫秒）。不传 `rpc_timeout_ms` 时也是调用超时 |
+| `reuse_ms` | `int` | `0` | 相同参数 JPEG 的复用窗口（毫秒）。`0` 只复用同一帧；跨帧不超过 100 ms |
+| `rpc_timeout_ms` | `int \| None` | `None` | 本次 RPC 超时（毫秒）。`None` 时用 `timeout_ms`；给出时只覆盖调用超时 |
+
+**返回**：[`CompressedImage`](#compressedimage)
+
+#### perf_frame_shm
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+用名为 `frame_shm` 的 ping 探测读一块指定尺寸的共享内存帧。它不是会话命令，不占用 `camera_device`。响应里没有共享内存句柄时抛 `ValueError`。读出耗时记在采样的 `shm_read_us`，字节数记在 `byte_count`；`PingReport` 的分位数仍按 `rtt_us` 汇总。
+
+```python
+perf_frame_shm(*, width: int = 640, height: int = 480, format: PixelFormat = PixelFormat.RGB8, timeout_ms: int = 1000) -> PingReport
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `width` | `int` | `640` | 探测帧宽（像素） |
+| `height` | `int` | `480` | 探测帧高（像素） |
+| `format` | [`PixelFormat`](#pixelformat) | `RGB8` | 像素格式 |
+| `timeout_ms` | `int` | `1000` | 探测超时（毫秒），须 ≥ 0 |
+
+**返回**：`PingReport`（`samples` 里带本次 `PingSample`）
+
 ## 数据通道
 
-打开通道即建立租约。图像、点云、IMU 和 `frameset` 支持 `frames()` 迭代、`next()` 取一帧、`renew()` 续租、`close()` 或 `with` 释放。`frames(poll_timeout_ms=1000)` 的单次轮询默认 1000 毫秒；`next()` 在两个超时都省略时默认等待 5 秒，并直接返回 payload。`rtsp` / `webrtc` 没有帧迭代，用 `info` 读取端点。默认 `qos_profile="latest"`。通用机制见 [事件与数据通道](../usage/data/events-channels.md)。
+打开通道即建立租约。图像、点云、IMU、`frameset` 和压缩 JPEG 通道支持 `frames()` 迭代、`next()` 取一帧、`renew()` 续租、`close()` 或 `with` 释放。`frames(poll_timeout_ms=1000)` 的单次轮询默认 1000 毫秒；`next()` 在两个超时都省略时默认等待 5 秒，并直接返回 payload。`rtsp` / `webrtc` 没有帧迭代，用 `info` 读取端点。默认 `qos_profile="latest"`。通用机制见 [事件与数据通道](../usage/data/events-channels.md)。
 
 帧信封只定义一次。各通道的业务字段见 payload 类型，不要在每个通道下重复。
 
@@ -294,6 +345,9 @@ capture(*, streams: list[StreamKind] | None = None, wait_for_fresh: bool = True,
 | [`infrared_left`](#infrared_left) | `InfraredLeftChannel` | [`ImageFrame`](#imageframe) | 左红外 |
 | [`infrared_right`](#infrared_right) | `InfraredRightChannel` | [`ImageFrame`](#imageframe) | 右红外 |
 | [`confidence`](#confidence) | `ConfidenceChannel` | [`ImageFrame`](#imageframe) | 置信度 |
+| [`color_compressed`](#color_compressed) | `ColorCompressedChannel` | [`CompressedImage`](#compressedimage) | 彩色 JPEG |
+| [`depth_compressed`](#depth_compressed) | `DepthCompressedChannel` | [`CompressedImage`](#compressedimage) | 深度 JPEG，伪彩可视化 |
+| [`registered_depth_compressed`](#registered_depth_compressed) | `RegisteredDepthCompressedChannel` | [`CompressedImage`](#compressedimage) | 配准深度 JPEG，伪彩可视化 |
 | [`points`](#points) | `PointsChannel` | [`PointCloud`](#pointcloud) | 点云 |
 | [`imu`](#imu) | `ImuChannel` | [`ImuSample`](#imusample) | IMU |
 | [`rtsp`](#rtsp) | `RtspChannel` | [`MediaEndpoint`](#mediaendpoint) | `info`，不是帧迭代 |
@@ -385,6 +439,36 @@ confidence(qos_profile: str = "latest") -> ConfidenceChannel
 ```
 
 payload 为 [`ImageFrame`](#imageframe)。读法与 [`color`](#color) 相同。
+
+#### color_compressed
+
+<ApiMetaBar kind="channel" />
+
+持续推出彩色 JPEG。`frames()` 的 payload 与 `next()` 的返回值都是 [`CompressedImage`](#compressedimage)。读法与 [`color`](#color) 相同。
+
+```python
+color_compressed(qos_profile: str = "latest") -> ColorCompressedChannel
+```
+
+#### depth_compressed
+
+<ApiMetaBar kind="channel" />
+
+持续推出深度 JPEG。深度只是 0.2～5 m 的伪彩可视化，测距要读原始 [`depth`](#depth)。
+
+```python
+depth_compressed(qos_profile: str = "latest") -> DepthCompressedChannel
+```
+
+#### registered_depth_compressed
+
+<ApiMetaBar kind="channel" />
+
+持续推出配准深度的 JPEG。同样是伪彩可视化，测距要读原始深度通道。
+
+```python
+registered_depth_compressed(qos_profile: str = "latest") -> RegisteredDepthCompressedChannel
+```
 
 #### points
 
@@ -718,6 +802,42 @@ webrtc(qos_profile: str = "latest") -> WebrtcChannel
 | `transport_hint` | [`FrameTransportHint`](#frametransporthint) | `AUTO` | 传输方式 |
 | `client_boot_id` | `str \| None` | `None` | 客户端启动标识 |
 
+#### CompressedImage
+
+独立 JPEG。序号、时间戳和光学系沿用源帧；`width` / `height` 是编码尺寸。`format` 缺省为 `JPEG`。深度流只是 0.2～5 m 的伪彩，测距须读取原始深度通道。`data` 是这份 JPEG 的字节，缺省 `None`。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `slot` | `str \| None` | `None` | 槽位 id |
+| `stream` | [`StreamKind`](#streamkind) | `UNKNOWN` | 流类型 |
+| `registered_to` | [`StreamKind`](#streamkind) | `UNKNOWN` | 配准目标 |
+| `sequence` | `int` | `0` | 序号，沿用源帧 |
+| `frame_id` | `str \| None` | `None` | 光学坐标系，沿用源帧 |
+| `stamp_ns` | `int` | `0` | 时间戳（纳秒），沿用源帧 |
+| `clock_domain` | `str \| None` | `None` | 时基 |
+| `clock_quality` | [`ClockQuality`](#clockquality) | `UNKNOWN` | 时戳质量 |
+| `calibration_generation` | `int` | `0` | 标定代际 |
+| `source_width` | `int` | `0` | 源帧宽（像素） |
+| `source_height` | `int` | `0` | 源帧高（像素） |
+| `width` | `int` | `0` | 编码宽（像素） |
+| `height` | `int` | `0` | 编码高（像素） |
+| `format` | [`PixelFormat`](#pixelformat) | `JPEG` | 像素格式 |
+| `data` | 字节序列 `\| None` | `None` | JPEG 文件字节 |
+
+#### CompressedCaptureOptions
+
+`capture_compressed` 的请求体。便捷调用会填这些字段。不传 `rpc_timeout_ms` 时，Python 的 `timeout_ms` 也是调用超时。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `stream` | [`StreamKind`](#streamkind) | `COLOR` | 只接受 `COLOR`、`DEPTH`、`REGISTERED_DEPTH` |
+| `max_edge` | `int` | `0` | `0` 保持原尺寸；其他值等比缩小，不放大 |
+| `jpeg_quality` | `int` | `85` | 1～100 |
+| `wait_for_fresh` | `bool` | `False` | 是否等待新帧。为真时禁用 `reuse_ms` |
+| `max_age_ms` | `int` | `500` | 可接受的图像年龄（毫秒） |
+| `timeout_ms` | `int` | `8000` | 等帧时限（毫秒） |
+| `reuse_ms` | `int` | `0` | 相同参数 JPEG 的复用窗口（毫秒）。`0` 只复用同一帧；跨帧不超过 100 ms，仍受 `max_age_ms` 限制 |
+
 #### PointCloud
 
 `positions` 是打包的浮点坐标，`colors` 是打包的颜色字节。类型本身没有再规定步长或通道顺序。
@@ -958,7 +1078,7 @@ webrtc(qos_profile: str = "latest") -> WebrtcChannel
 
 | 资源 | 策略 | 占用成员 | 不占资源 |
 |------|------|----------|----------|
-| `camera_device` | `queue` | `open`、`close`、`set_imaging` | `get_info`、`get_state`、`capture`、`get_calibration`、`get_imaging`、全部通道 |
+| `camera_device` | `queue` | `open`、`close`、`set_imaging` | `get_info`、`get_state`、`capture`、`capture_compressed`、`perf_frame_shm`、`get_calibration`、`get_imaging`、全部通道 |
 
 五个槽位各有自己的队列，可以同时开流。同一槽位上的占用命令按提交顺序排队。
 

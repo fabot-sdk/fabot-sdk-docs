@@ -1,9 +1,9 @@
 ---
 title: Head
 status: draft
-description: "C++ head reference: 15 dual-overload Commands on HeadProxy, 3 request-only motion Operations, 2 typed Channels, joint order [yaw, pitch], constraint modes, and the head resource queue."
+description: "C++ head reference: 17 dual-overload Commands on HeadProxy, 3 request-only motion Operations, 2 typed Channels, joint order [yaw, pitch], constraint modes, and the head resource queue."
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-24
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -17,9 +17,9 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   version="1.1.0"
   resource="head (queue)"
   importPath="#include <fabot/capabilities/head/head_proxy.hpp>"
-  summary="fabot::head::HeadProxy: all 15 Commands have a convenience overload and a request-struct overload; 3 motion Operations take a request object only; 2 Channels deliver frames through on_frame. Slot robot.head()."
+  summary="fabot::head::HeadProxy: all 17 Commands have a convenience overload and a request-struct overload; 3 motion Operations take a request object only; 2 Channels deliver frames through on_frame. Slot robot.head()."
   traits={[
-    { label: '15 Commands · Dual Overloads', kind: 'command' },
+    { label: '17 Commands · Dual Overloads', kind: 'command' },
     { label: '3 Operations · Request Objects', kind: 'operation' },
     { label: '2 Channels', kind: 'channel' },
   ]}
@@ -32,7 +32,7 @@ Head calls fall into three execution layers. Long-running motions on `robot.head
 ```mermaid
 flowchart LR
     Read["State and mode access\nCommand (dual overloads) · no lock"] --> Ctrl["Head controller"]
-    Servo["Pose servo\nservo_pose\nCommand · no lock"] --> Ctrl
+    Servo["Pose and velocity servo\nservo_pose / servo_twist / servo_pose_relative\nCommand · no lock"] --> Ctrl
     Motion["Joint / pose motion\nmove_joint / move_pose\nOperation (request)"] --> Queue["Resource lock head (queue)"]
     Queue --> Ctrl
     Ctrl --> Streams["Typed channels\njoint / pose"]
@@ -109,6 +109,8 @@ int main() {
 | [Motion limits and default duration (8 accessors)](#motion-limits-and-default-duration) | <ApiBadge kind="command" /> | `1000 ms` | Joint velocity, acceleration, jerk, and default duration |
 | [`get_arrival_thresholds`](#get_arrival_thresholds) / [`set_arrival_thresholds`](#set_arrival_thresholds) | <ApiBadge kind="command" /> | `1000 ms` | Read or replace arrival tolerance and extra wait |
 | [`servo_pose`](#servo_pose) | <ApiBadge kind="command" /> | `1000 ms` | Send one pose-servo target |
+| [`servo_twist`](#servo_twist) | <ApiBadge kind="command" /> | `1000 ms` | Send one velocity-servo target |
+| [`servo_pose_relative`](#servo_pose_relative) | <ApiBadge kind="command" /> | `1000 ms` | Send one relative pose-servo target |
 
 ### Motion Operations, Channels & Events
 
@@ -124,13 +126,13 @@ These three Operations have an empty `deadline_ms` and no default deadline.
 
 ## Proxy Properties
 
-`HeadProxy` has no `base_frame()` or `eef_frame()` method. Empty strings use the same slot frames as the Python properties: base `base_link`, end frame `head_link2`. The accessor is `robot.head()`, which returns `fabot::head::HeadProxy&`.
+`base_frame()` returns `base_link` and `eef_frame()` returns `head_link2`. An empty `frame_id` or `end_frame` uses those same names. The accessor is `robot.head()`, which returns `fabot::head::HeadProxy&`.
 
 | Name | C++ accessor | Value |
 |------|--------------|-------|
 | Slot | `robot.head()` | The only head proxy |
-| Base frame | empty `frame_id` | `base_link` |
-| End frame | empty `end_frame` | `head_link2` |
+| Base frame | `base_frame()` | `base_link` |
+| End frame | `eef_frame()` | `head_link2` |
 
 ## Methods & Operations
 
@@ -290,6 +292,47 @@ The convenience overload takes components. The request overload takes `Pose3d`. 
     std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
 
 [[nodiscard]] ::fabot::types::Pose3d servo_pose(
+    const ::fabot::types::Pose3d& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::types::Pose3d servo_pose(
+    const ::fabot::types::Pose3d& request,
+    const std::string& end_frame,
+    std::chrono::milliseconds timeout) const;
+```
+
+An empty `end_frame` sends the original request. `servo_pose(pose, {})` still treats `{}` as the timeout.
+
+#### servo_twist
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+```cpp
+[[nodiscard]] ::fabot::types::Twist3d servo_twist(
+    const ::fabot::types::Vector3d& linear,
+    const ::fabot::types::Vector3d& angular,
+    const std::string& frame_id = "",
+    std::uint64_t stamp_ns = 0,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::types::Twist3d servo_twist(
+    const ::fabot::types::Twist3d& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### servo_pose_relative
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+```cpp
+[[nodiscard]] ::fabot::types::Pose3d servo_pose_relative(
+    double x = 0.0, double y = 0.0, double z = 0.0,
+    double qx = 0.0, double qy = 0.0, double qz = 0.0, double qw = 1.0,
+    const std::string& frame_id = "",
+    std::uint64_t stamp_ns = 0,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::types::Pose3d servo_pose_relative(
     const ::fabot::types::Pose3d& request,
     std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
 ```
@@ -500,7 +543,7 @@ This module has **no dedicated status bag**. Read kinematics with `get_joint()` 
 
 | Resource | Policy | Acquiring members | Lock-free |
 |----------|--------|-------------------|-----------|
-| `head` | `queue` | `move_joint`, `move_joint_path`, `move_pose` | Queries, mode, limits, arrival thresholds, `servo_pose` |
+| `head` | `queue` | `move_joint`, `move_joint_path`, `move_pose` | Queries, mode, limits, arrival thresholds, `servo_pose`, `servo_twist`, `servo_pose_relative` |
 
 Motion Operations queue in submission order. Cancel one with `op.cancel()`. Command timeouts are `std::chrono::milliseconds`. Operations have no default `deadline_ms`.
 

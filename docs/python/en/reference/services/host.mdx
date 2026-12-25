@@ -1,0 +1,298 @@
+---
+title: Host Service
+status: draft
+description: Host service reference. Robot-host diagnostics and staged motion settings. Entry robot.services.host.
+owner: fabot-core
+updated: 2026-12-24
+---
+
+import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
+
+# Host Service
+
+<ApiHeader
+  id="fabot_hostd"
+  slots={['robot.services.host']}
+  domain="service"
+  version="0.1.0"
+  importPath="from fabot.services.hostd import HostdConfig"
+  summary="HostdServiceHandle extends FabotHostdProxy. It exposes host diagnostics, a camera shared-memory probe, staged motion settings, and process control."
+  traits={[
+    { label: 'Diagnostics and probe', kind: 'command' },
+    { label: 'Staged motion settings', kind: 'command' },
+    { label: 'Process control', kind: 'property' },
+  ]}
+/>
+
+## Concepts
+
+`robot.services.host` is a `HostdServiceHandle`. The service id is `fabot_hostd`. It is the robot-host entry for diagnostics and staged motion settings.
+
+- **Diagnostics** returns one host snapshot: interfaces, ports, processes, shared memory, and issues already found.
+- **Motion settings** are three steps. `motion_settings()` reads the stage, `motion_stage()` writes it, and `motion_apply()` commits a stage id. `motion_plan()` only reads the current plan.
+- **`HostdConfig` has no config domains.** `get_config()` / `set_config()` / `edit_config()` still exist and read an empty config object.
+- Attributes on returned objects are camelCase (`timestampUs`). Method parameters use snake_case.
+
+## Quick Start
+
+```python
+from fabot import Robot
+
+with Robot.connect() as robot:
+    host = robot.services.host
+    snap = host.diagnostics()
+    print(snap.timestampUs, snap.issues)
+    print(host.status().is_ready)
+```
+
+## API Index
+
+| Entry | Kind | Default timeout | Description |
+|------|------|----------|------|
+| [`diagnostics`](#diagnostics) | <ApiBadge kind="command" /> | `3000 ms` | Host snapshot |
+| [`camera_shm_probe`](#camera_shm_probe) | <ApiBadge kind="command" /> | `3000 ms` | Probe camera shared memory |
+| [`motion_plan`](#motion_plan) | <ApiBadge kind="command" /> | `5000 ms` | Read the motion plan |
+| [`motion_settings`](#motion_settings) | <ApiBadge kind="command" /> | `5000 ms` | Read staged settings |
+| [`motion_stage`](#motion_stage) | <ApiBadge kind="command" /> | `10000 ms` | Write the stage |
+| [`motion_apply`](#motion_apply) | <ApiBadge kind="command" /> | `20000 ms` | Commit a stage |
+| [`start`](#start) / [`stop`](#stop) / [`restart`](#restart) | <ApiBadge kind="command" /> | — | Process control |
+| [`status`](#status) | <ApiBadge kind="command" /> | — | `ServiceState` |
+| [`is_running`](#is_running) | <ApiBadge kind="command" /> | — | Whether it is running |
+| [`get_config`](#get_config) / [`set_config`](#set_config) / [`edit_config`](#edit_config) | <ApiBadge kind="command" /> | — | Config access |
+
+## Methods
+
+> Parameters after `*` are keyword-only. Transport failures and timeouts raise `FabotError`.
+
+### diagnostics
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+```python
+diagnostics(*, timeout_ms: int = 3000) -> HostDiagnostics
+```
+
+**Returns** [`HostDiagnostics`](#hostdiagnostics).
+
+### camera_shm_probe
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+```python
+camera_shm_probe(*, slot_id: str, width: int = 640, height: int = 480, pixel_format: int = 1, timeout_ms: int = 3000) -> HostCameraProbeReport
+```
+
+| Parameter | Type | Default | Description |
+|------|------|------|------|
+| `slot_id` | `str` | required | Camera slot |
+| `width` | `int` | `640` | Probe width |
+| `height` | `int` | `480` | Probe height |
+| `pixel_format` | `int` | `1` | Pixel-format code |
+| `timeout_ms` | `int` | `3000` | Command timeout |
+
+**Returns** [`HostCameraProbeReport`](#hostcameraprobereport): `roundTripUs`, `handlerUs`, `shmReadUs`, and `byteCount`, all `int`.
+
+### motion_plan
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+```python
+motion_plan(*, timeout_ms: int = 5000) -> HostMotionPlan
+```
+
+**Returns** [`HostMotionPlan`](#hostmotionplan).
+
+### motion_settings
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+```python
+motion_settings(*, timeout_ms: int = 5000) -> HostMotionSettings
+```
+
+**Returns** [`HostMotionSettings`](#hostmotionsettings).
+
+### motion_stage
+
+<ApiMetaBar kind="command" timeout="10000 ms" />
+
+```python
+motion_stage(*, manager_instance_id: str, revision: int, fields: list[HostMotionField], stage_id: str = "", profile_json: str = "", timeout_ms: int = 10000) -> HostMotionSettings
+```
+
+| Parameter | Type | Default | Description |
+|------|------|------|------|
+| `manager_instance_id` | `str` | required | Motion manager instance |
+| `revision` | `int` | required | Revision to base the stage on |
+| `fields` | `list[HostMotionField]` | required | Staged fields |
+| `stage_id` | `str` | `""` | Stage id. Empty starts a new stage |
+| `profile_json` | `str` | `""` | Profile text stored with the stage |
+| `timeout_ms` | `int` | `10000` | Command timeout |
+
+**Returns** the [`HostMotionSettings`](#hostmotionsettings) after the write.
+
+### motion_apply
+
+<ApiMetaBar kind="command" timeout="20000 ms" />
+
+```python
+motion_apply(*, manager_instance_id: str, revision: int, stage_id: str, timeout_ms: int = 20000) -> HostMotionApplied
+```
+
+`manager_instance_id`, `revision`, and `stage_id` are required. **Returns** [`HostMotionApplied`](#hostmotionapplied): `revision` (`int`) and `started` (`bool`).
+
+### Process Control
+
+`start()` / `stop()` / `restart()` return `None`. Readiness comes from `status()`, not from `start()` returning.
+
+#### start
+
+<ApiMetaBar kind="command" />
+
+```python
+start() -> None
+```
+
+#### stop
+
+<ApiMetaBar kind="command" />
+
+```python
+stop() -> None
+```
+
+#### restart
+
+<ApiMetaBar kind="command" />
+
+```python
+restart() -> None
+```
+
+#### status
+
+<ApiMetaBar kind="command" />
+
+```python
+status() -> ServiceState
+```
+
+When the platform has no row for this service, the snapshot fills `service_id` and leaves the rest at defaults. Fields are on the [services overview](./index.md#status--is_running).
+
+#### is_running
+
+<ApiMetaBar kind="command" />
+
+```python
+is_running() -> bool
+```
+
+Equal to `status().is_running`.
+
+### Configuration
+
+`HostdConfig.SERVICE_ID` is `fabot_hostd`. `CONFIG_DOMAINS` is empty.
+
+#### get_config
+
+<ApiMetaBar kind="command" />
+
+```python
+get_config() -> HostdConfig
+```
+
+#### set_config
+
+<ApiMetaBar kind="command" />
+
+```python
+set_config(config: HostdConfig, *, only_domains=None) -> HostdConfig
+```
+
+A conflict raises `ConfigurationConflict`. Success returns the config read back.
+
+#### edit_config
+
+<ApiMetaBar kind="command" />
+
+```python
+edit_config()
+```
+
+Context manager. On exit it commits changed domains. There are no domains to change today.
+
+## Types
+
+### HostDiagnostics
+
+| Attribute | Type | Default | Description |
+|------|------|------|------|
+| `timestampUs` | `int` | `0` | Sample time, microseconds |
+| `interfaces` | `list[HostInterface] \| None` | `None` | Network interfaces |
+| `ports` | `list[HostPort] \| None` | `None` | Listening ports |
+| `serialPorts` | `list[str] \| None` | `None` | Serial ports |
+| `cpuOnline` | `str \| None` | `None` | Online CPUs |
+| `cpuIsolated` | `str \| None` | `None` | Isolated CPUs |
+| `alignSharedMemoryBytes` | `int` | `0` | Aligned shared-memory bytes |
+| `issues` | `list[str] \| None` | `None` | Issues already found |
+| `processes` | `list[HostProcess] \| None` | `None` | Related processes |
+| `audioDevices` | `list[str] \| None` | `None` | Audio devices |
+| `mediaConfigPath` | `str \| None` | `None` | Media config path |
+| `segments` | `list[HostSegment] \| None` | `None` | Shared-memory segments |
+| `shmAvailable` | `int` | `0` | Available shared memory |
+| `shmCapacity` | `int` | `0` | Shared-memory capacity |
+| `hugePagesFree` | `int` | `0` | Free huge pages |
+| `hugePageBytes` | `int` | `0` | Huge-page size in bytes |
+| `neighbours` | `list[HostInterface] \| None` | `None` | Neighbor interfaces |
+| `usbAudio` | `list[str] \| None` | `None` | USB audio |
+| `sinks` | `list[str] \| None` | `None` | Audio sinks |
+| `motionLinked` | `bool` | `False` | Whether motion control is linked |
+| `subnets` | `list[str] \| None` | `None` | Subnets |
+
+`HostInterface`: `name` (`str`), `state` (`str`, the interface's own state), `canBus` (`bool`, default `False`).
+
+`HostPort`: `id`, `port` (default `0`), `listening` (default `False`), `receiveQueueBytes`, `sendQueueBytes` (default `0`), `transport`.
+
+`HostProcess`: `unitId`, `state`, `pid` (default `-1`).
+
+`HostSegment`: `name`, `bytes` (default `0`).
+
+### HostMotionPlan
+
+| Attribute | Type | Description |
+|------|------|------|
+| `model` / `overlay` / `spawn` / `entry` | `str \| None` | Model, overlay, spawn mode, control mode |
+| `description` / `driver` / `version` / `generation` | `str \| None` | Description and version |
+| `package` / `launchFile` / `preset` | `str \| None` | Package, launch file, preset |
+| `controllerNamespace` | `str \| None` | Controller namespace |
+| `profileJson` | `str \| None` | Profile text |
+| `command` | `str \| None` | Planned launch command |
+| `warnings` | `list[str] \| None` | Warnings |
+
+### HostMotionSettings
+
+| Attribute | Type | Default | Description |
+|------|------|------|------|
+| `revision` | `int` | `0` | Revision |
+| `fields` | `list[HostMotionField] \| None` | `None` | Fields |
+| `stage` | `HostMotionStage \| None` | `None` | Current stage |
+| `managerInstanceId` | `str \| None` | `None` | Manager instance |
+| `plan` | `HostMotionPlan \| None` | `None` | Matching plan |
+
+`HostMotionField`: `name`, `value` (`str`), `options` (`list[str] \| None`).
+
+`HostMotionStage`: `id`, `managerInstanceId`, `revision` (default `0`), `fields`, `plan`.
+
+## Channels
+
+No data channel.
+
+## Events
+
+`events` exposes `fault_changed` and `lifecycle_changed`. Process transitions also arrive on `robot.events.service_state_changed`. See the [services overview](./index.md).
+
+## See Also
+
+- [Platform Services Overview](./index.md)
+- [Platform Services](../../usage/configuration/services.md)
+- [C++ Host Service](../../../cpp/reference/services/host.md)

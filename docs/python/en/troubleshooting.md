@@ -2,12 +2,12 @@
 title: Troubleshooting
 status: draft
 owner: fabot-core
-updated: 2026-11-20
+updated: 2026-12-24
 ---
 
 # Troubleshooting
 
-Symptom-oriented checklist. General tools: every failed call raises a `FabotError` subclass carrying `code` (a diagnostic code) / `retryable` / `trace_id` (see [Error Handling](./usage/diagnostics/errors.md)); robot state and faults come from `robot.state()` / `robot.faults()` (see [Status, Faults & Lifecycle](./usage/data/status-faults.md)); asynchronous changes arrive as events (see [Events & Data Channels](./usage/data/events-channels.md)).
+Symptom-oriented checklist. General tools: every failed call raises a `FabotError` subclass carrying `code` (a diagnostic code) / `retryable` / `trace_id`, with the failure reason and advice on `diagnostics.description` and `diagnostics.advice` (see [Error Handling](./usage/diagnostics/errors.md)); robot state and faults come from `robot.status()` / `robot.faults()` (see [Status, Faults & Lifecycle](./usage/data/status-faults.md)); asynchronous changes arrive as events (see [Events & Data Channels](./usage/data/events-channels.md)).
 
 ## Cannot connect
 
@@ -22,7 +22,7 @@ Symptom-oriented checklist. General tools: every failed call raises a `FabotErro
 Other checks:
 
 - Verify the installation: `import fabot` should work, see [Installing the Python SDK](./getting-started/install.md).
-- Confirm the robot system is installed and running: run `fabot status` / `fabot doctor` on the robot host; when it is missing or not started, see [Installing & Upgrading the Robot System](../robot-system/install.md).
+- Confirm the robot system is installed and the Manager service is online: run `fabot status` / `fabot doctor` on the robot host. After a new install, workloads may still be idle; the SDK connects to the control plane, not to whether `fabot start` has run. When the system is missing or the Manager service is down, see [Installing & Upgrading the Robot System](../robot-system/install.md).
 - When the SDK and the control plane share a host, first try `Robot.connect()` without an address (discovered from the default configuration) to rule out a wrong address.
 - To rule out the robot side, run the flow offline with `Robot.mock()`, see [Mock Testing](./usage/testing/mock.md).
 
@@ -69,7 +69,7 @@ Long-running tasks (navigation, arm trajectories) do not raise on runtime failur
 1. Wait for a terminal state: once `snapshot.terminal` is `True` the state stops advancing, and it is one of `Succeeded` / `Failed` / `Canceled` / `Timeout`.
 2. Read the cause: on `Failed` / `Timeout` read `snapshot.error` (a `FabotError`) for `code` / `retryable` / `trace_id`; the progress text is in `snapshot.feedback.status_message` and the terminal payload in `snapshot.result`.
 3. React by class: `retryable == True` can be retried; `Canceled` means the task was cancelled (`cancel()` is best effort, and a running task may or may not be interruptible); `ResourceConflict` means the resource is busy — `queue` policies queue, `reject` policies refuse outright.
-4. For deeper analysis, correlate `snapshot.error.trace_id` with robot logs (`robot.logs.history()` / `robot.logs.subscribe()` records carry `trace_id`), see [Logs, Metrics & Observability](./usage/diagnostics/observability.md).
+4. For deeper analysis, correlate `snapshot.error.trace_id` with robot logs. Live `robot.logs.subscribe()` records carry `trace_id`; history from `robot.services.obs_collector.query_logs()` uses `traceId` on each record. See [Logs, Metrics & Observability](./usage/diagnostics/observability.md).
 
 ```python
 from fabot.core import OperationState
@@ -92,23 +92,23 @@ If an Operation sits in `Queued` for a long time: another task on the same resou
 
 ## Recovering from e-stop
 
-The e-stop is a robot-wide latch: after engaging, `robot.state().mode` becomes `RobotMode.Estopped`. Once the site is confirmed safe, recover as follows (API in the estop section of [Robot Entry](./reference/robot.md)):
+The e-stop is a robot-wide latch: after engaging, `robot.status().mode` becomes `RobotMode.Estopped`. Once the site is confirmed safe, recover as follows (API in the estop section of [Robot Entry](./reference/robot.md)):
 
-1. Confirm the latch and its source: `robot.estop.state()` returns `EstopState` (`asserted` / `reason` / `source_id`) and `robot.state().is_estopped` is `True`. Changes can also be watched through `robot.events.estop_changed`.
+1. Confirm the latch and its source: `robot.estop.status()` returns `EstopState` (`asserted` / `reason` / `source_id`) and `robot.status().is_estopped` is `True`. Changes can also be watched through `robot.events.estop_changed`.
 2. Clear the latch: after confirming safety, call `robot.estop.release(reason="...")`.
-3. Confirm it cleared: check `robot.state()` again and verify `mode` is no longer `Estopped`. If it still is, use `EstopState.reason` / `source_id` to find the source still holding the latch.
+3. Confirm it cleared: check `robot.status()` again and verify `mode` is no longer `Estopped`. If it still is, use `EstopState.reason` / `source_id` to find the source still holding the latch.
 4. Inspect leftover faults: `robot.faults()` lists faults recorded while stopped (each `FaultState` has `code` / `severity`); check `lifecycle()` / `health()` on the slots you use and continue only once they are `Active` and healthy.
 
 ```python
 from fabot import Robot
 
 with Robot.connect("127.0.0.1", 7557) as robot:
-    estop = robot.estop.state()
+    estop = robot.estop.status()
     if estop.asserted:
         print(estop.reason, estop.source_id)
         robot.estop.release(reason="site check done")
 
-    st = robot.state()
+    st = robot.status()
     if not st.is_estopped:
         print(st.mode, st.health)
         for record in robot.faults().chassis.records:
@@ -141,7 +141,7 @@ When `capture()` raises `Timeout`, check in order:
 
 Rejected `robot.lift` motion has three usual causes:
 
-1. **Not homed**: with `require_homed` on and `robot.lift.get_height().homed` `False`, absolute height targets are refused — run `move_home()`, or `set_height_zero()` at a known mechanical position;
+1. **Not homed**: with `require_homed` on and `robot.lift.get_height().homed` `False`, absolute height targets are refused — run `move_home()`;
 2. **Enable is not a cause**: position commands and `move_home` do their own fault recovery and reach Operation Enabled, so no `set_enable(True)` is needed first; `set_enable(False)` only drops torque deliberately;
 3. **No slot**: `robot.lift.has_adapter` is `False` when this robot has no lift.
 

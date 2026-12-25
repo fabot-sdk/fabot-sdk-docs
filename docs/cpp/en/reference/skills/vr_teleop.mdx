@@ -1,0 +1,280 @@
+---
+title: VR Teleop VrTeleop
+status: draft
+description: "C++ VR teleop skill reference: robot.skills().vr_teleop(). open_session requires protocol_major on OpenSessionOptions. The default grant is preview. Onboard PICO preview needs the xrt platform service."
+owner: fabot-core
+updated: 2026-12-24
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# VR Teleop VrTeleop
+
+<ApiHeader
+  id="fabot_vr_teleop"
+  slots={['robot.skills().vr_teleop()']}
+  domain="motion"
+  version="1.2.0"
+  resource="session_transition"
+  importPath="#include <fabot/skills.hpp>"
+  summary="fabot::skills_impl::VrTeleop derives from FabotVrTeleopProxy. open_session, calibrate, and acquire_control take a request struct only. The default grant is preview."
+  traits={[
+    { label: '8 Commands · 2 overloads', kind: 'command' },
+    { label: '3 Operations', kind: 'operation' },
+    { label: '1 Channel', kind: 'channel' },
+    { label: 'status()', kind: 'property' },
+  ]}
+/>
+
+## Concepts
+
+`robot.skills().vr_teleop()` returns `fabot::skills_impl::VrTeleop&`. `kSkillId` is `fabot_vr_teleop`. Read `get_capabilities().protocol_major` and write it to `OpenSessionOptions.protocol_major`. `requested_grant` defaults to `PREVIEW_ONLY`.
+
+```mermaid
+flowchart LR
+    Caps["get_capabilities"] --> Open["open_session"]
+    Open --> Preview["Preview"]
+    Preview --> Cal["calibrate"]
+    Cal --> Acquire["acquire_control"]
+    Acquire --> Follow["request_follow"]
+    Preview --> Close["close_session"]
+```
+
+- **Preview does not send motion commands.** Real-robot follow is off by default; `acquire_control` and `request_follow` need on-site authorization.
+- **Onboard PICO preview** needs the `xrt` platform service. See [XRT](../services/xrt.md). When special capture flags are omitted, the SDK still uses this skill session.
+- **`onboard_session` / `onboard_lease`** default to `false`.
+
+## Quick start
+
+```cpp
+auto& vr = robot.skills().vr_teleop();
+if (!vr.is_available()) {
+    return;
+}
+const auto caps = vr.get_capabilities();
+std::cout << caps.protocol_major << ' ' << static_cast<int>(caps.available_grant) << '\n';
+const auto session = vr.get_session();
+std::cout << static_cast<int>(session.phase) << '\n';
+```
+
+Open a preview session:
+
+```cpp
+::fabot::vr_teleop::OpenSessionOptions request;
+request.protocol_major = robot.skills().vr_teleop().get_capabilities().protocol_major;
+auto op = robot.skills().vr_teleop().open_session(request);
+const auto opened = op.wait(std::chrono::seconds{15});
+```
+
+## API index
+
+| Entry | Kind | Default timeout | Lock | Description |
+|------|------|----------|--------|------|
+| [`get_capabilities`](#get_capabilities) | <ApiBadge kind="command" /> | `1000 ms` | — | Protocol and grant |
+| [`get_session`](#get_session) | <ApiBadge kind="command" /> | `1000 ms` | — | Session snapshot |
+| [`keep_alive`](#keep_alive) | <ApiBadge kind="command" /> | `200 ms` | — | Heartbeat |
+| [`get_capture_status`](#get_capture_status) | <ApiBadge kind="command" /> | `1000 ms` | — | Capture summary |
+| [`get_capture_diagnostics`](#get_capture_diagnostics) | <ApiBadge kind="command" /> | `1000 ms` | — | Capture diagnostics |
+| [`release_control`](#release_control) | <ApiBadge kind="command" /> | `2500 ms` | — | Release takeover |
+| [`close_session`](#close_session) | <ApiBadge kind="command" /> | `2500 ms` | — | Close the session |
+| [`request_follow`](#request_follow) | <ApiBadge kind="command" /> | `1000 ms` | — | Request follow |
+| [`open_session`](#open_session) | <ApiBadge kind="operation" /> | — | `session_transition` | Open a session; set `protocol_major` |
+| [`calibrate`](#calibrate) | <ApiBadge kind="operation" /> | — | `session_transition` | Calibrate |
+| [`acquire_control`](#acquire_control) | <ApiBadge kind="operation" /> | — | `session_transition` | Request takeover |
+| [`telemetry`](#telemetry) | <ApiBadge kind="channel" /> | — | — | Telemetry frames |
+
+## Methods
+
+Types live in `fabot::vr_teleop`. Commands have a convenience overload and a request overload. Operations take a request struct only.
+
+### get_capabilities
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+```cpp
+[[nodiscard]] ::fabot::vr_teleop::Capabilities get_capabilities(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+**Returns** [`Capabilities`](#capabilities). `protocol_major` defaults to `2`.
+
+### get_session
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+```cpp
+[[nodiscard]] ::fabot::vr_teleop::SessionSnapshot get_session(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+### keep_alive
+
+<ApiMetaBar kind="command" timeout="200 ms" overloads="2 overloads" />
+
+```cpp
+[[nodiscard]] ::fabot::vr_teleop::HeartbeatReceipt keep_alive(
+    const std::string& session_id, std::uint64_t sequence,
+    std::uint64_t client_monotonic_ns = 0, std::uint64_t last_robot_time_ns = 0,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{200}) const;
+```
+
+### get_capture_status
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+```cpp
+[[nodiscard]] ::fabot::vr_teleop::CaptureStatus get_capture_status(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+### get_capture_diagnostics
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+```cpp
+[[nodiscard]] ::fabot::vr_teleop::CaptureDiagnostics get_capture_diagnostics(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+### release_control
+
+<ApiMetaBar kind="command" timeout="2500 ms" overloads="2 overloads" />
+
+```cpp
+[[nodiscard]] ::fabot::vr_teleop::ControlReleaseStatus release_control(
+    const std::string& session_id, const std::string& attempt_id = "",
+    std::uint64_t generation = 0, bool wait_confirmed = true,
+    std::uint32_t wait_timeout_ms = 1500, std::uint64_t follow_revision = 0,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{2500}) const;
+```
+
+### close_session
+
+<ApiMetaBar kind="command" timeout="2500 ms" overloads="2 overloads" />
+
+```cpp
+[[nodiscard]] ::fabot::vr_teleop::SessionCloseStatus close_session(
+    const std::string& session_id, const std::string& attempt_id = "",
+    std::uint64_t generation = 0, bool wait_confirmed = true,
+    std::uint32_t wait_timeout_ms = 1500, std::uint64_t follow_revision = 0,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{2500}) const;
+```
+
+### request_follow
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+Real-robot follow is off by default. This step needs on-site authorization.
+
+```cpp
+[[nodiscard]] ::fabot::vr_teleop::SessionSnapshot request_follow(
+    const std::string& session_id, std::uint64_t profile_revision,
+    std::uint64_t follow_revision, std::uint64_t generation,
+    const ::fabot::types::Quaterniond& alignment,
+    double translation_scale = 1.0, double rotation_scale = 1.0,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+### open_session
+
+<ApiMetaBar kind="operation" resource="session_transition" cancellable />
+
+Request overload only. `protocol_major` defaults to `0` and must be set to the major version from `get_capabilities()`.
+
+```cpp
+[[nodiscard]] OpenSessionOperation open_session(
+    const ::fabot::vr_teleop::OpenSessionOptions& request) const;
+```
+
+Main `OpenSessionOptions` fields: `protocol_major`, `requested_grant` (default `PREVIEW_ONLY`), `convention`, `clock_sync_mode`, `onboard_lease`, `onboard_session`. A successful result is `OpenedSession`.
+
+### calibrate
+
+<ApiMetaBar kind="operation" resource="session_transition" cancellable />
+
+```cpp
+[[nodiscard]] CalibrateOperation calibrate(
+    const ::fabot::vr_teleop::CalibrationSpec& request) const;
+```
+
+### acquire_control
+
+<ApiMetaBar kind="operation" resource="session_transition" cancellable />
+
+Real-robot follow is off by default. This step needs on-site authorization.
+
+```cpp
+[[nodiscard]] AcquireControlOperation acquire_control(
+    const ::fabot::vr_teleop::AcquireControlOptions& request) const;
+```
+
+## Channels
+
+### telemetry
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] TelemetryChannel telemetry(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+`next()` waits 5 seconds by default and returns `TelemetryFrame`.
+
+## Events
+
+Business events are `arm_teleop_failed` and `arm_teleop_stopped`. Platform events are also available.
+
+## Types and enums
+
+Check pointer members before use.
+
+### Capabilities
+
+`protocol_major` defaults to `2`, `protocol_minor` to `0`, `onboard_capture` to `SERVICE_STOPPED`, `available_grant` to `PREVIEW_ONLY`, `max_translation_scale` to `1.0`, `max_controller_range_m` to `4.0`, `grip_threshold` to `0.65`, `supervised_auto_update` to `false`.
+
+### OpenSessionOptions
+
+`protocol_major` defaults to `0`. `requested_grant` defaults to `PREVIEW_ONLY`. `onboard_lease` / `onboard_session` default to `false`.
+
+### OpenedSession
+
+`session_id`, `protocol_major` (default `2`), `snapshot`, `execution_path` (default `PREVIEW`).
+
+### SessionSnapshot
+
+Main fields: `session_ref`, `phase`, `gate_state`, `grant`, `attempt_id`, `generation`, `connected`, `input_valid`, `onboard_lease`, `onboard_session`, `follow_revision`, `execution_path`.
+
+### ControlGrant
+
+`PREVIEW_ONLY = 0`, `SIMULATION = 1`, `SUPERVISED_REAL = 2`, `REAL = 3`.
+
+### Status
+
+`status()` returns `std::nullopt` when the payload is empty. `phase` defaults to `Idle`; `grant` defaults to `PreviewOnly`.
+
+### VrTeleopConfig
+
+The config domain is `pico`: `max_scale` defaults to `1.0`, `max_controller_range_m` to `4.0`, `grip_threshold` to `0.65`, `supervised_auto_update` to `false`.
+
+## Status, faults, and resources
+
+| Resource | Policy | Held by | Does not lock |
+|------|------|----------|----------|
+| `session_transition` | as declared on the robot | `open_session`, `calibrate`, `acquire_control` | Other Commands and `telemetry` |
+
+<ApiDetails summary="Common proxy members">
+
+- **Health and lifecycle**: `health()`, `lifecycle()`, `faults()`, `self_check(...)`, `ping(...)`, `status()`
+- **Identity**: `kSkillId` (`fabot_vr_teleop`), `handle()`, `slot_id()`, `has_adapter()`, `events()`
+- **Config**: `get_config() -> VrTeleopConfig`, `set_config(const VrTeleopConfig&)`, `edit_config(...)`
+
+</ApiDetails>
+
+## See also
+
+- [Skills Overview](./index.md)
+- [Teleop](../teleop.md)
+- [Joystick Teleop JoystickTeleop](./joystick_teleop.md)
+- [XRT](../services/xrt.md)
+- [Python VR teleop](../../../python/reference/skills/vr_teleop.md)

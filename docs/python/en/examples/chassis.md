@@ -2,7 +2,7 @@
 title: Chassis example
 status: draft
 owner: fabot-core
-updated: 2026-11-17
+updated: 2026-12-16
 ---
 
 # Chassis example
@@ -11,7 +11,7 @@ Run chassis navigation tasks and track progress. The long-running task model is 
 
 ## Navigate to a station
 
-`move_station` returns a long-running Operation: stream progress snapshots with `events()` and read the result once terminal. The station is addressed by integer id from `get_station()`; `mode` defaults to `AUTONOMOUS` and also accepts `LINE_FOLLOW` / `POINT_TO_POINT`.
+`move_station` returns a long-running Operation: stream progress snapshots with `events()` and read the result once terminal. The station is addressed by a string id from `get_station()`; `mode` defaults to `AUTONOMOUS` and also accepts `LINE_FOLLOW` / `POINT_TO_POINT`.
 
 ```python
 from fabot import Robot

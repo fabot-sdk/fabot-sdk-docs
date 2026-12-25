@@ -3,7 +3,7 @@ title: Screen
 status: draft
 description: "C++ screen capability reference: dual-overload Command signatures on ScreenProxy, three-layer display model, ScreenStatus / ScreenContent / request types, plus events, status bag, faults, and display resource queuing."
 owner: fabot-core
-updated: 2026-12-11
+updated: 2026-12-16
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -94,7 +94,7 @@ int main() {
 | [`play_video`](#play_video) | <ApiBadge kind="command" /> | `3000 ms` | `display` | Start video playback (`loop = true` default, returns immediately) |
 | [`stop`](#stop) | <ApiBadge kind="command" /> | `1000 ms` | `display` | Stop the active background media |
 | [`set_battery`](#set_battery) | <ApiBadge kind="command" /> | `1000 ms` | `display` | Sync the bottom battery bar (`0`–`100` shows, negative hides) |
-| [`get_status`](#get_status) | <ApiBadge kind="command" /> | `1000 ms` | — | Fetch the full screen status snapshot (alias `get_state`) |
+| [`get_status`](#get_status) | <ApiBadge kind="command" /> | `1000 ms` | — | Fetch the full screen status snapshot |
 | [`fault_changed`](#events) | <ApiBadge kind="event" /> | — | — | Fault set changed (`Result<FaultChangedEvent>`) |
 | [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | — | Lifecycle changed (`Result<LifecycleChangedEvent>`) |
 
@@ -239,7 +239,7 @@ Sync the bottom battery bar overlay independently of text, image, and video laye
 
 ### get_status
 
-<ApiMetaBar kind="command" timeout="1000 ms" alias="get_state" overloads="2 overloads" />
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
 
 Fetch the full screen status snapshot. Does not acquire the `display` resource lock.
 
@@ -250,18 +250,9 @@ Fetch the full screen status snapshot. Does not acquire the `display` resource l
 [[nodiscard]] ::fabot::screen::ScreenStatusApplied get_status(
     const ::fabot::types::Empty& request,
     std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
-
-// Python-compatibility alias (takes Empty request only)
-[[nodiscard]] ::fabot::screen::ScreenStatusApplied get_state(
-    const ::fabot::types::Empty& request,
-    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
 ```
 
 **Returns**: [`ScreenStatusApplied`](#screenstatusapplied)
-
-:::note C++ alias note
-`get_state` only accepts `const fabot::types::Empty&` in C++; prefer the parameterless `get_status()` overload in new code.
-:::
 
 ## Channels
 
@@ -342,7 +333,7 @@ When using the request-struct overloads, construct one of the following types in
 
 | Resource | Policy | Commands acquiring it | Lock-free |
 |----------|--------|-----------------------|-----------|
-| `display` | `queue` | `show_text`, `show_image`, `play_video`, `stop`, `set_battery` | `get_status` / `get_state` |
+| `display` | `queue` | `show_text`, `show_image`, `play_video`, `stop`, `set_battery` | `get_status` |
 
 ### Errors & Faults
 

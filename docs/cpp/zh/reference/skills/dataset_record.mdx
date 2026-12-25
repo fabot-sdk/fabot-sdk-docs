@@ -1,0 +1,361 @@
+---
+title: 数据集录制 DatasetRecord
+status: draft
+description: C++ 数据集录制技能参考：robot.skills().dataset_record()。只读传感器与对齐视图，不发运动指令。全部入口是 Command，另有三条通道。
+owner: fabot-core
+updated: 2026-12-24
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# 数据集录制 DatasetRecord
+
+<ApiHeader
+  id="fabot_dataset_record"
+  slots={['robot.skills().dataset_record()']}
+  domain="perception"
+  version="1.2.0"
+  importPath="#include <fabot/skills.hpp>"
+  summary="fabot::skills_impl::DatasetRecord 继承 FabotDatasetRecordProxy。按帧对齐视图录制，只读传感器，不发运动指令。每个 Command 都有双重载。"
+  traits={[
+    { label: '19 Commands · 双重载', kind: 'command' },
+    { label: '无 Operation', kind: 'neutral' },
+    { label: '3 Channels', kind: 'channel' },
+    { label: '支持 status()', kind: 'property' },
+  ]}
+/>
+
+## 核心概念与工作模型
+
+录制依赖 [帧对齐](./frame_align.md) 的视图。默认配方 `bimanual_720p_h264` 使用视图 `vla_bimanual`。录制端只读传感器和对齐结果，不发运动指令。
+
+```mermaid
+flowchart LR
+    Align["frame_align 视图"] --> Session["open_session"]
+    Session --> Episode["start_episode"]
+    Episode --> Stop["stop_episode"]
+    Stop --> Query["list_episodes"]
+    Session --> Close["close_session"]
+```
+
+- **没有 Operation，也不占用资源锁。**
+- **一次只能打开一个会话。**
+- **停止返回表示请求已受理。** 最终结果看 `progress`、`episode_committed`、`episode_rejected` 或 `get_diagnostics()`。
+- **`capture_mode`** 常用取值是 `manual_episode`、`continuous_segmented`、`ring_trigger`。
+
+## 快速上手
+
+```cpp
+auto& rec = robot.skills().dataset_record();
+rec.open_session("cups", "", "", "把杯子放进托盘");
+rec.start_episode();
+rec.stop_episode("success");
+const auto report = rec.close_session();
+std::cout << report.committed << ' ' << report.last_error << '\n';
+const auto listed = rec.list_episodes("cups", 0, 20, "", "COMMITTED");
+std::cout << listed.json << '\n';
+```
+
+## API 速查索引
+
+| 入口 | 类型 | 默认超时 | 说明 |
+|------|------|----------|------|
+| [`open_session`](#open_session) | <ApiBadge kind="command" /> | `5000 ms` | 打开录制会话 |
+| [`close_session`](#close_session) | <ApiBadge kind="command" /> | `30000 ms` | 关闭会话 |
+| [`start_episode`](#start_episode) | <ApiBadge kind="command" /> | `5000 ms` | 开始一段 |
+| [`stop_episode`](#stop_episode) | <ApiBadge kind="command" /> | `5000 ms` | 停止本段 |
+| [`split_episode`](#split_episode) | <ApiBadge kind="command" /> | `5000 ms` | 切段 |
+| [`discard_episode`](#discard_episode) | <ApiBadge kind="command" /> | `5000 ms` | 放弃本段 |
+| [`delete_last_episode`](#delete_last_episode) | <ApiBadge kind="command" /> | `5000 ms` | 软删除最近有效段 |
+| [`mark_segment`](#mark_segment) | <ApiBadge kind="command" /> | `5000 ms` | 标记区间 |
+| [`get_diagnostics`](#get_diagnostics) | <ApiBadge kind="command" /> | `5000 ms` | 录制进度 |
+| [`get_storage_summary`](#get_storage_summary) | <ApiBadge kind="command" /> | `5000 ms` | 存储概况 |
+| [`list_datasets`](#list_datasets) | <ApiBadge kind="command" /> | `5000 ms` | 列出数据集 |
+| [`get_dataset`](#get_dataset) | <ApiBadge kind="command" /> | `5000 ms` | 读取数据集 |
+| [`list_episodes`](#list_episodes) | <ApiBadge kind="command" /> | `5000 ms` | 列出分段 |
+| [`get_episode`](#get_episode) | <ApiBadge kind="command" /> | `5000 ms` | 读取一段 |
+| [`create_dataset`](#create_dataset) | <ApiBadge kind="command" /> | `5000 ms` | 创建数据集 |
+| [`annotate_episode`](#annotate_episode) | <ApiBadge kind="command" /> | `5000 ms` | 标注 |
+| [`delete_episode`](#delete_episode) | <ApiBadge kind="command" /> | `5000 ms` | 软删除 |
+| [`restore_episode`](#restore_episode) | <ApiBadge kind="command" /> | `5000 ms` | 恢复 |
+| [`purge_quarantine`](#purge_quarantine) | <ApiBadge kind="command" /> | `5000 ms` | 清理隔离文件 |
+| [`progress`](#progress) | <ApiBadge kind="channel" /> | — | 进度 |
+| [`episode_committed`](#episode_committed) | <ApiBadge kind="channel" /> | — | 已提交 |
+| [`episode_rejected`](#episode_rejected) | <ApiBadge kind="channel" /> | — | 已驳回 |
+
+## 方法
+
+类型在 `fabot::dataset_record`。每个 Command 都有便捷重载和 request 重载。下面列出便捷重载。
+
+### open_session
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::dataset_record::Progress open_session(
+    const std::string& dataset_id, const std::string& profile_id = "",
+    const std::string& capture_mode = "", const std::string& task = "",
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+request 重载接收 `const SessionOptions&`。**返回** [`Progress`](#progress-1)
+
+### close_session
+
+<ApiMetaBar kind="command" timeout="30000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::dataset_record::Progress close_session(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{30000}) const;
+```
+
+### start_episode
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::dataset_record::Progress start_episode(
+    const std::string& task = "", const std::string& tags_json = "",
+    const std::string& metadata_json = "", const std::string& expected_session_id = "",
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+### stop_episode
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::dataset_record::Progress stop_episode(
+    const std::string& outcome = "", const std::string& stop_source = "",
+    const std::string& expected_session_id = "", const std::string& expected_episode_id = "",
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+### split_episode
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::dataset_record::Progress split_episode(
+    const std::string& task = "", const std::string& tags_json = "",
+    const std::string& metadata_json = "", const std::string& expected_session_id = "",
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+### discard_episode
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::dataset_record::Progress discard_episode(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+### delete_last_episode
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::dataset_record::Metadata delete_last_episode(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+### mark_segment
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::dataset_record::Progress mark_segment(
+    const std::string& kind, const std::string& label = "", bool finish = false,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+### get_diagnostics
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::dataset_record::Progress get_diagnostics(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+### get_storage_summary
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::dataset_record::Metadata get_storage_summary(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+### list_datasets
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::dataset_record::Metadata list_datasets(
+    std::uint32_t offset = 0, std::uint32_t limit = 20,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+### get_dataset
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::dataset_record::Metadata get_dataset(
+    const std::string& dataset_id,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+### list_episodes
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::dataset_record::Metadata list_episodes(
+    const std::string& dataset_id, std::uint32_t offset = 0, std::uint32_t limit = 20,
+    const std::string& session_id = "", const std::string& status = "",
+    const std::string& quality = "", const std::string& outcome = "",
+    const std::string& task = "",
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+### get_episode
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::dataset_record::Metadata get_episode(
+    const std::string& dataset_id, const std::string& episode_id,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+### create_dataset
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::dataset_record::Metadata create_dataset(
+    const std::string& dataset_id, const std::string& task = "",
+    const std::string& tags_json = "",
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+### annotate_episode
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::dataset_record::Metadata annotate_episode(
+    const std::string& dataset_id, const std::string& episode_id,
+    const std::string& patch_json, std::uint64_t expected_revision = 0,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+### delete_episode
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::dataset_record::Metadata delete_episode(
+    const std::string& dataset_id, const std::string& episode_id,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+### restore_episode
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::dataset_record::Metadata restore_episode(
+    const std::string& dataset_id, const std::string& episode_id,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+### purge_quarantine
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::dataset_record::Metadata purge_quarantine(
+    const std::string& dataset_id,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+## 数据通道
+
+`qos` 默认 `fabot::client::QosProfile::Latest`。`next()` 默认等待 5 秒。
+
+### progress
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] ProgressChannel progress(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+### episode_committed
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] EpisodeCommittedChannel episode_committed(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+### episode_rejected
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] EpisodeRejectedChannel episode_rejected(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+## 事件
+
+本技能没有专属业务事件，只暴露平台事件。
+
+## 数据类型与枚举
+
+### Progress {#progress-1}
+
+`dataset_id`、`session_id`、`episode_id`、`frames`、`queue_depth`、`pending`、`committed`、`rejected`、`free_bytes`、`quality`、`warning`、`last_error`、`last_episode_id`、`fps`、`encode_ms`。
+
+### Metadata
+
+`json`、`total`。
+
+### EpisodeResult
+
+`dataset_id`、`session_id`、`episode_id`、`frames`、`reason`、`index`（默认 `-1`）。
+
+### Status
+
+`recording` 默认 `false`，`frames` / `queue_depth` 默认 `0`，`last_error` 默认空串。
+
+## 配置 DatasetRecordConfig
+
+配置域是 `profiles`、`quality`、`storage`。默认配方 `bimanual_720p_h264`，对齐视图 `vla_bimanual`，`30` fps，`1280×720`，编码器 `libopenh264`。
+
+## 状态、故障与资源并发
+
+| 资源 | 策略 | 占用成员 | 不占资源 |
+|------|------|----------|----------|
+| — | — | 无 | 本节全部命令与三条通道 |
+
+<ApiDetails summary="公共 Proxy 成员">
+
+- **健康与生命周期**：`health()`、`lifecycle()`、`faults()`、`self_check(...)`、`ping(...)`、`status()`
+- **标识**：`kSkillId`（`fabot_dataset_record`）、`handle()`、`slot_id()`、`has_adapter()`、`events()`
+- **配置**：`get_config() -> DatasetRecordConfig`、`set_config(const DatasetRecordConfig&)`、`edit_config(...)`
+
+</ApiDetails>
+
+## 相关
+
+- [技能概览](./index.md)
+- [帧对齐 FrameAlign](./frame_align.md)
+- [Python 数据集录制](../../../python/reference/skills/dataset_record.md)

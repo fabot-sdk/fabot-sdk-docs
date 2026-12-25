@@ -3,7 +3,7 @@ title: Overview & Architecture
 status: draft
 description: Where the C++ SDK sits, capabilities and slots, the two API layers, the error model and thread constraints.
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-24
 ---
 
 # Overview & Architecture
@@ -23,11 +23,11 @@ flowchart LR
     Manager -.->|"shared-memory frame tree"| App
 ```
 
-A capability is a domain feature unit on the robot, installed into a slot; the SDK provides a strongly typed proxy per slot. A skill combines several capabilities into a higher-level unit reached through `robot.skills()`. A platform service is a resident robot process the SDK only manages at the lifecycle and config level.
+A capability is a domain feature unit on the robot, installed into a slot; the SDK provides a strongly typed proxy per slot. There are 6 skills, reached through `robot.skills()`: `camera_sync`, `frame_align`, `voice_aiui`, `joystick_teleop`, `vr_teleop` and `dataset_record`. There is 1 strategy, `robot.strategies().recovery_strategy()`. The public services are `ros2`, `obs_collector`, `host`, `tf`, `urdf`, `ocs2` and `xrt`. The runtime environment is `robot.environments().ros2()`.
 
 ## Capabilities, slots and proxies
 
-16 capability modules across 24 slots. Slots are **methods**, not properties:
+15 capability modules across 23 slots. Slots are **methods**, not properties:
 
 ```cpp
 if (robot.has_adapter("left_arm")) {
@@ -51,10 +51,29 @@ if (robot.has_adapter("left_arm")) {
 | Screen | `robot.screen()` |
 | Light | `robot.light()` |
 | Voice | `robot.voice()` |
-| Teleop | `robot.teleop()` |
 | Lift | `robot.lift()` |
 
+Joystick and VR teleoperation now go through `robot.skills().joystick_teleop()` / `robot.skills().vr_teleop()`, see [joystick_teleop](../reference/skills/joystick_teleop.md) and [vr_teleop](../reference/skills/vr_teleop.md). The old capability slot is described in [teleop](../reference/teleop.md).
+
 The full list and the shared proxy skeleton are in the [C++ API Reference Overview](../index.md).
+
+## Robot-wide entries
+
+| Entry | Meaning |
+|-------|---------|
+| `robot.status()` | `RobotStatus`: run state `mode` / `health`, plus slot status bags |
+| `robot.info()` | `RobotInfo`: `system_version`, capability slots, nameplate, bill of materials, wiring, model-resource summary |
+| `fabot::Robot::sdk_version()` | SDK version on this machine (static method) |
+| `robot.estop().status()` | E-stop latch |
+| `robot.urdf().load()` | Load the current URDF on demand, see [Model Resources Urdf](../reference/services/urdf.md) |
+| `robot.align()` | Frame-alignment session, see [FrameAlign](../reference/skills/frame_align.md) |
+| `robot.frames()` | Client frame tree; still present |
+| `robot.skills()` | `camera_sync`, `frame_align`, `voice_aiui`, [`joystick_teleop`](../reference/skills/joystick_teleop.md), [`vr_teleop`](../reference/skills/vr_teleop.md), [`dataset_record`](../reference/skills/dataset_record.md) |
+| `robot.strategies().recovery_strategy()` | E-stop recovery configuration |
+| `robot.scenarios()` | Scenario library and deployment preview, see [The Robot Facade](../reference/robot.md#scenarios) |
+| `robot.services()` | `ros2`, `obs_collector`, [host](../reference/services/host.md), [tf](../reference/services/tf.md), [urdf](../reference/services/urdf.md), `ocs2`, [`xrt`](../reference/services/xrt.md). Log history is `obs_collector().query_logs(...)`, the observability store is `get_store()`, and handle status is `status()` |
+| `robot.environments().ros2()` | Runtime environment; config only |
+| `robot.events().reset_pressed()` | Long press of the reset button |
 
 ## Two API layers
 

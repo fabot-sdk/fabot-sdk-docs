@@ -2,7 +2,7 @@
 title: 命令与长时操作
 status: draft
 owner: fabot-core
-updated: 2026-11-02
+updated: 2026-12-24
 ---
 
 # 命令与长时操作
@@ -118,7 +118,7 @@ snap = op.cancel()                              # 请求取消，返回最新快
 - `cancel()` 是**尽力而为**：已进入执行段的任务由服务端决定是否可中断，取消成功后状态为 `Canceled`。
 - 任务可能在取消前已结束：检查 `cancel()` 返回快照的 `state`，若已是 `Succeeded` / `Failed` 等终态，说明任务在取消前已完成。
 - 任务在机器人侧运行；SDK 句柄只是观察与控制入口，丢弃句柄不影响服务端任务本身。
-- 语音的 `listen()` / `play_audio()`、手柄遥操作的 `start_joystick_control()` 都是以「会话」形式存在的 Operation：取消它就等于结束会话。
+- 语音的 `listen()` / `play_audio()`、手柄遥操作技能的 `robot.skills.joystick_teleop.start(...)` 都是以「会话」形式存在的 Operation：取消它就等于结束会话。
 
 ## 超时与预算
 

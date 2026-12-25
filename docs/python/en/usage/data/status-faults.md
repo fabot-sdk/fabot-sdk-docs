@@ -2,24 +2,23 @@
 title: Status, Faults & Lifecycle
 status: draft
 owner: fabot-core
-updated: 2026-11-25
+updated: 2026-12-24
 ---
 
 # Status, Faults & Lifecycle
 
-The SDK exposes runtime information on three levels: **robot-wide aggregates** (`robot.state()` / `status()` / `faults()`), **capability status bags** (`robot.<slot>.status()`) and **lifecycle plus health** (each slot's `lifecycle()` / `health()`). All three are **GET-only** queries with no subscription interface; changes arrive as events, see [Events & Data Channels](./events-channels.md).
+The SDK exposes runtime information on three levels: the **whole-robot snapshot** (`robot.status()` / `faults()`; `status()` carries the run state and a partial set of slot bags), **capability status bags** (`robot.<slot>.status()`) and **lifecycle plus health** (each slot's `lifecycle()` / `health()`). All three are **GET-only** queries with no subscription interface; changes arrive as events, see [Events & Data Channels](./events-channels.md).
 
 ## Robot-wide aggregates
 
-| Method | Returns | Description |
+| Member | Returns | Description |
 |--------|---------|-------------|
-| `state()` | `RobotState` | Run mode, health, root causes and per-domain health |
-| `status()` | `RobotStatus` | Aggregated status bags plus `generation` / `revision` |
+| `status()` | `RobotStatus` | Run state (subclass of `RobotState`) plus `slots` and `entries` |
 | `faults()` | `RobotFaults` | Fault bags aggregated per slot |
-| `version()` | `str` | Robot platform version |
+| `info(*, timeout_ms=0)` | `RobotInfo` | Robot system version is `system_version`; other fields are in [Robot Entry](../../reference/robot.md) |
 | `sdk_version` | `str` | SDK version (property, not a method) |
 
-### RobotState
+### Run state (on `status()`)
 
 | Field | Type | Description |
 |-------|------|-------------|
@@ -42,27 +41,30 @@ Run mode and health are independent: an e-stop only moves `mode` to `Estopped` w
 Robot-state changes are pushed through `robot.events.robot_state_changed`.
 
 ```python
-st = robot.state()
+st = robot.status()
 print(st.mode.name, st.health.name)
 for cause in st.root_causes:
     print(hex(cause.code), cause.source)
 for domain in st.domains:
     print(domain.domain, domain.health)
+print(robot.info().system_version, robot.sdk_version)
 ```
 
-### RobotStatus
+### Slot bags (`status().slots`)
+
+The typed bags live on `st.slots`, not on the top level of `RobotStatus`. `slots.generation` / `slots.revision` belong to the status document; they are not the same number as the run-state `st.revision`.
 
 | Field | Type | Description |
 |-------|------|-------------|
 | `generation` | `int` | Status generation |
-| `revision` | `int` | Status revision |
-| `power_1` / `power_2` | `Status` | Power status bags, see [Power](../../reference/power.md) |
-| `head_camera` / `chest_camera` / `waist_camera` / `left_wrist_camera` / `right_wrist_camera` | `Status` | Camera status bags, see [Camera](../../reference/camera.md) |
-| `screen` | `Status` | Screen status bag, see [Screen](../../reference/screen.md) |
-| `voice` | `Status` | Voice status bag, see [Voice](../../reference/voice.md) |
-| `lift` | `Status` | Lift status bag, see [Lift](../../reference/lift.md) |
+| `revision` | `int` | Status-document revision |
+| `power_1` / `power_2` | `Status \| None` | Power status bags, see [Power](../../reference/power.md) |
+| `head_camera` / `chest_camera` / `waist_camera` / `left_wrist_camera` / `right_wrist_camera` | `Status \| None` | Camera status bags, see [Camera](../../reference/camera.md) |
+| `screen` | `Status \| None` | Screen status bag, see [Screen](../../reference/screen.md) |
+| `voice` | `Status \| None` | Voice status bag, see [Voice](../../reference/voice.md) |
+| `lift` | `Status \| None` | Lift status bag, see [Lift](../../reference/lift.md) |
 
-Only capabilities that implement `status()` participate; the remaining slots stay at their defaults.
+Only capabilities that implement `status()` are decoded into these fields; a missing bag is `None`. `status().entries` still keeps the raw snapshot rows (`slot_id` / `capability_id` / `status`), including slots that are not in the table above.
 
 ## Capability status bags
 
@@ -76,7 +78,7 @@ Capabilities that provide `status() -> Status` (power / five cameras / screen / 
 | `robot.voice` | `activity`: `Activity.Idle` / `Listening` / `Speaking` (StrEnum) | [Voice](../../reference/voice.md) |
 | `robot.lift` | `height` / `velocity` / `enabled` / `homed` / `moving` | [Lift](../../reference/lift.md) |
 
-Other modules have no `status()` and do not take part in `robot.status()` aggregation; their state comes from their own queries (for example `light.get_status()`).
+Other modules have no `status()`, so they have no typed bag. `status().entries` may still carry a raw row for them. Their state comes from their own queries (for example `light.get_status()`).
 
 Status bags are GET-only: there is no `subscribe_status`. Track changes through that capability's event stream (cameras have `camera_session_changed`).
 
@@ -143,7 +145,7 @@ FaultsChangedEvent(
                 )
             ],
         ),
-        # the other 23 slots carry empty records lists; omitted here
+        # the other 22 slots carry empty records lists; omitted here
     ),
 )
 ```

@@ -1,0 +1,154 @@
+---
+title: Motion Service Ocs2
+status: draft
+description: C++ start, stop, and launch configuration for the motion service. Entry robot.services().ocs2(). The launch domain takes effect on the next start.
+owner: fabot-core
+updated: 2026-12-16
+---
+
+import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
+
+# Motion Service Ocs2
+
+<ApiHeader
+  id="fabot_ocs2"
+  slots={['robot.services().ocs2()']}
+  domain="—"
+  version="0.1.0"
+  importPath="#include <fabot/services.hpp>"
+  summary="Ocs2ServiceHandle only starts and stops the process and reads or writes the launch config. set_config returns void."
+  traits={[
+    { label: 'Process control', kind: 'command' },
+    { label: 'Launch config', kind: 'property' },
+  ]}
+/>
+
+## Concepts
+
+`robot.services().ocs2()` has service id `fabot_ocs2`. The handle does not derive from a capability proxy, has no business commands, and has no `events()`.
+
+The config type is `fabot::services::ocs2::Ocs2Config`. The only domain is `launch`. Call `restart()` after saving so the new process launches with the new config. The default `hardware` is `MockComponents`, not real hardware.
+
+## Quick Start
+
+```cpp
+#include <fabot/robot.hpp>
+
+int main() {
+    auto conn = fabot::Robot::connect("127.0.0.1", 7557).get();
+    if (!conn) return 1;
+    auto robot = std::move(conn.value());
+    auto& ocs2 = robot.services().ocs2();
+    auto cfg = ocs2.get_config();
+    cfg.launch.hardware = fabot::services::ocs2::LaunchHardware::Real;
+    ocs2.set_config(cfg);
+    ocs2.restart();
+    return 0;
+}
+```
+
+## API Index
+
+| Entry | Kind | Description |
+|------|------|------|
+| [`start`](#start) / [`stop`](#stop) / [`restart`](#restart) | <ApiBadge kind="command" /> | Process control |
+| [`status`](#status) | <ApiBadge kind="command" /> | `ServiceState` |
+| [`is_running`](#is_running) | <ApiBadge kind="command" /> | Whether it is running |
+| [`get_config`](#get_config) / [`set_config`](#set_config) / [`edit_config`](#edit_config) | <ApiBadge kind="command" /> | `Ocs2Config` |
+
+## Methods
+
+### start
+
+<ApiMetaBar kind="command" />
+
+```cpp
+void start();
+```
+
+`Managed` makes this service launch the motion stack. `External` fails unless an external workspace is already linked. `stop()` stops only this process.
+
+### stop
+
+<ApiMetaBar kind="command" />
+
+```cpp
+void stop();
+```
+
+### restart
+
+<ApiMetaBar kind="command" />
+
+```cpp
+void restart();
+```
+
+### status
+
+<ApiMetaBar kind="command" />
+
+```cpp
+[[nodiscard]] fabot::client::ServiceState status() const;
+```
+
+### is_running
+
+<ApiMetaBar kind="command" />
+
+```cpp
+[[nodiscard]] bool is_running() const;
+```
+
+### get_config
+
+<ApiMetaBar kind="command" />
+
+```cpp
+[[nodiscard]] fabot::services::ocs2::Ocs2Config get_config() const;
+```
+
+### set_config
+
+<ApiMetaBar kind="command" />
+
+```cpp
+void set_config(const fabot::services::ocs2::Ocs2Config& config) const;
+```
+
+Returns `void`. There is no `only_domains` argument.
+
+### edit_config
+
+<ApiMetaBar kind="command" />
+
+```cpp
+void edit_config(const std::function<void(fabot::services::ocs2::Ocs2Config&)>& change) const;
+```
+
+## Types
+
+### LaunchConfig
+
+| Member | Type | Default | Description |
+|------|------|------|------|
+| `version` | `LaunchVersion` | `Latest` | `Latest`, `V1637` (`v1_6_37`), `V1626` (`v1_6_26`), `V1Vg`. `Latest` is currently `v1_6_37` |
+| `spawn` | `LaunchSpawn` | `Managed` | `Managed` launches from this service. `External` is valid only when an external workspace is linked |
+| `vr_route` | `LaunchVrRoute` | `Disabled` | `Disabled` turns the route off. `Remapped` is only for a managed `v1_6_37` split or full launch. Restart motion after changing it |
+| `entry` | `LaunchEntry` | `Split` | `Split`, `Dual` (arms only), `Full` |
+| `robot` | `LaunchRobot` | `Auto` | `Auto`, `FiveagesW2`, `FiveagesW2r`, `FiveagesS2`, `FiveagesS2r`, `FiveagesWce3`, `M6Ccs`, `M20sCcs`, `Ar5Ccs` |
+| `hardware` | `LaunchHardware` | `MockComponents` | `Real`, `MockComponents`, `Isaac` |
+| `launch_mode` | `LaunchLaunchMode` | `Full` | `Full`, `ControlOnly`, `RvizOnly`. Drops to `ControlOnly` without a desktop |
+| `eef_mode` | `LaunchEefMode` | `Profile` | `Profile` uses the local end-effector config. `Override` uses the left and right fields |
+| `eef_left` | `LaunchEefLeft` | `None` | Used only for `Override` |
+| `eef_right` | `LaunchEefRight` | `None` | Same value set as the left side |
+
+End-effector enumerators: `None`, `Rg75`, `Epgi180`, `Ag2f90C`, `Ag2f90CSoft`, `Ag2f90D`, `Ag2f120s`, `Ag2f120sD`, `Erg32`, `LinkerhandO6`, `LinkerhandL6`, `LinkerhandO7`, `FreedomV1`, `FreedomV2`, `InspireE2`, `InspireF2`, `Xhand1`, `TheohandStd16a`, `WujiHand2`, `Dh37`, `RuiyanH2`. The config tokens are `none`, `rg75`, `epgi180`, `ag2f90_c`, `ag2f90_c_soft`, `ag2f90_d`, `ag2f120s`, `ag2f120s_d`, `erg32`, `linkerhand_o6`, `linkerhand_l6`, `linkerhand_o7`, `freedom_v1`, `freedom_v2`, `inspire_e2`, `inspire_f2`, `xhand1`, `theohand_std16a`, `wuji_hand2`, `dh_3_7`, `ruiyan_h2`.
+
+`Auto` follows the selected model and `entry`. `Dual` uses the bare arm. `Split` and `Full` use the whole machine. Set an explicit robot key only for a one-off override.
+
+## See Also
+
+- [Services Overview](./index.md)
+- [Platform Services](../../usage/configuration/services.md)
+- [Python Motion Service](../../../python/reference/services/ocs2.md)

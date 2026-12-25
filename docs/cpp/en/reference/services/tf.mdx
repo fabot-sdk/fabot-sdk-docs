@@ -1,0 +1,183 @@
+---
+title: Frame Service Tf
+status: draft
+description: C++ robot-side frame service. Read the tree, look up a transform, set frames and tools, apply calibration, and subscribe to the dynamic stream. Entry robot.services().tf(). The client frame system is robot.frames().
+owner: fabot-core
+updated: 2026-12-16
+---
+
+import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
+
+# Frame Service Tf
+
+<ApiHeader
+  id="fabot_tf"
+  slots={['robot.services().tf()']}
+  domain="service"
+  version="0.1.0"
+  importPath="#include <fabot/services.hpp>"
+  summary="TfServiceHandle derives from FabotTfProxy. It has no process control. Frame types live in fabot::tf and use snake_case fields."
+  traits={[
+    { label: 'Frame tree', kind: 'command' },
+    { label: 'Dynamic stream', kind: 'channel' },
+  ]}
+/>
+
+## Concepts
+
+`robot.services().tf()` is the frame service on the robot. The client frame system is `robot.frames()` (`FrameSystem`); see [Frames](../frames.md). Methods on this page go to the robot-side service.
+
+The handle has no `start()` / `stop()` / `status()`, and no service config. Frame names, timestamps, and `timeout_ms` on `lookup_transform` are required. So is `persist` on `set_frame` and the related methods.
+
+## Quick Start
+
+```cpp
+#include <fabot/robot.hpp>
+#include <iostream>
+
+int main() {
+    auto conn = fabot::Robot::connect("127.0.0.1", 7557).get();
+    if (!conn) return 1;
+    auto robot = std::move(conn.value());
+    const auto tree = robot.services().tf().get_tree();
+    std::cout << tree.tree_generation << ' ' << tree.left_tcp_frame << '\n';
+    return 0;
+}
+```
+
+## API Index
+
+| Entry | Kind | Default timeout | Description |
+|------|------|----------|------|
+| [`get_tree`](#get_tree) | <ApiBadge kind="command" /> | `3000 ms` | Frame tree |
+| [`lookup_transform`](#lookup_transform) | <ApiBadge kind="command" /> | see parameters | Look up a transform |
+| [`set_frame`](#set_frame) | <ApiBadge kind="command" /> | `3000 ms` | Set one edge |
+| [`remove_frame`](#remove_frame) | <ApiBadge kind="command" /> | `3000 ms` | Remove by child frame |
+| [`set_tool`](#set_tool) | <ApiBadge kind="command" /> | `3000 ms` | Set a tool |
+| [`apply_calibration`](#apply_calibration) | <ApiBadge kind="command" /> | `5000 ms` | Write calibration edges |
+| [`dynamic_stream`](#dynamic_stream) | <ApiBadge kind="channel" /> | — | Dynamic frame stream |
+
+## Methods
+
+### get_tree
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="2" />
+
+```cpp
+[[nodiscard]] ::fabot::tf::FrameTreeSnapshot get_tree(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::tf::FrameTreeSnapshot get_tree(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+### lookup_transform
+
+<ApiMetaBar kind="command" overloads="2" />
+
+```cpp
+[[nodiscard]] ::fabot::types::Transform3d lookup_transform(
+    const std::string& target_frame, const std::string& source_frame,
+    std::uint64_t stamp_ns, const std::string& fixed_frame,
+    std::uint64_t source_stamp_ns, std::uint32_t timeout_ms,
+    std::optional<std::chrono::milliseconds> rpc_timeout = std::nullopt) const;
+
+[[nodiscard]] ::fabot::types::Transform3d lookup_transform(
+    const ::fabot::tf::TransformQuery& request,
+    std::optional<std::chrono::milliseconds> rpc_timeout = std::nullopt) const;
+```
+
+Every convenience argument except `rpc_timeout` is required. `Transform3d` members: `target_frame`, `source_frame`, `tx`, `ty`, `tz`, `qx`, `qy`, `qz`, `qw` (default `1`), `stamp_ns`.
+
+### set_frame
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="2" />
+
+```cpp
+[[nodiscard]] ::fabot::tf::FrameTreeSnapshot set_frame(
+    const ::fabot::tf::FrameEdge& edge, bool persist,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::tf::FrameTreeSnapshot set_frame(
+    const ::fabot::tf::SetFrame& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+### remove_frame
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="2" />
+
+```cpp
+[[nodiscard]] ::fabot::tf::FrameTreeSnapshot remove_frame(
+    const std::string& child_frame, bool remove_persisted,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::tf::FrameTreeSnapshot remove_frame(
+    const ::fabot::tf::RemoveFrame& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+### set_tool
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="2" />
+
+```cpp
+[[nodiscard]] ::fabot::tf::FrameTreeSnapshot set_tool(
+    const std::string& side, const std::string& tool, bool persist,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::tf::FrameTreeSnapshot set_tool(
+    const ::fabot::tf::SetTool& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+### apply_calibration
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="2" />
+
+```cpp
+[[nodiscard]] ::fabot::tf::FrameTreeSnapshot apply_calibration(
+    std::vector<std::unique_ptr<::fabot::tf::FrameEdge>> edges, bool persist,
+    const std::string& comment,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+
+[[nodiscard]] ::fabot::tf::FrameTreeSnapshot apply_calibration(
+    const ::fabot::tf::ApplyCalibration& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+### dynamic_stream
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] DynamicStreamChannel dynamic_stream(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+`info()` returns the current `FrameTreeSnapshot`. `next()` takes the next batch and waits 5 seconds by default. `on_frame` registers a callback of `variant<DynamicStreamChannelFrame, OperationError>`. `renew()` extends the channel and `close()` closes it. A frame has `channel_id`, `sequence`, `timestamp_us`, and `payload` (`DynamicFrameBatch`: `tree_generation`, `clock_domain`, `stamp_ns`, `transforms`).
+
+## Types
+
+### FrameTreeSnapshot
+
+`tree_generation` (default `1`), `clock_domain`, `realtime_offset_ns` (default `0`), `stamp_ns`, `static_edges`, `dynamic_edges`, `left_tcp_frame`, `right_tcp_frame`. Edges are `unique_ptr<FrameEdge>`.
+
+### FrameEdge
+
+`parent_frame`, `child_frame`, `transform` (`unique_ptr<Transform3d>`), `kind` (default `FrameKind::STATIC`), `authority` (default `FrameAuthority::RUNTIME_DYNAMIC`), `publisher_id`, `generation` (default `1`), `ttl_ms` (default `0`), `session_bound` (default `false`).
+
+`FrameKind`: `UNKNOWN`, `STATIC`, `DYNAMIC`.
+
+`FrameAuthority`: `UNKNOWN`, `SYSTEM_URDF`, `FACTORY_CALIBRATION`, `USER_CALIBRATED`, `RUNTIME_DYNAMIC`.
+
+## Events
+
+`events()` provides `fault_changed` and `lifecycle_changed`.
+
+## See Also
+
+- [Frames](../frames.md)
+- [Services Overview](./index.md)
+- [Python Frame Service](../../../python/reference/services/tf.md)

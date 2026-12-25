@@ -2,7 +2,7 @@
 title: Connection & Robot Entry
 status: draft
 owner: fabot-core
-updated: 2026-11-17
+updated: 2026-12-24
 ---
 
 # Connection & Robot Entry
@@ -101,17 +101,17 @@ token.close()    # unsubscribe; robot.close() closes every subscription
 
 ## Capability slots
 
-Capabilities are exposed as **read-only properties**, 24 slots in total; `robot.slots` returns a mapping from slot id to proxy:
+Capabilities are exposed as **read-only properties**, 23 slots in total; `robot.slots` returns a mapping from slot id to proxy. Joystick and VR teleoperation go through skills, see `skills` below:
 
 | Slot property | Capability | Slot property | Capability |
 |---------------|------------|---------------|------------|
 | `io` | io | `motion` | motion |
-| `screen` | screen | `teleop` | teleop |
-| `chassis` | chassis | `arms` | arms |
+| `screen` | screen | `arms` | arms |
+| `chassis` | chassis | `head` | head |
 | `left_arm` / `right_arm` | arm | `left_hand` / `right_hand` | hand |
-| `left_gripper` / `right_gripper` | gripper | `head` | head |
-| `body` | body | `light` | light |
-| `power_1` / `power_2` | power | `voice` | voice |
+| `left_gripper` / `right_gripper` | gripper | `light` | light |
+| `body` | body | `voice` | voice |
+| `power_1` / `power_2` | power | `lift` | lift |
 | `head_camera` / `chest_camera` / `waist_camera` | camera | `left_wrist_camera` / `right_wrist_camera` | camera |
 
 - With no adapter bound, capability methods are still dispatched (the platform then fails or times out); `as_adapter()` and `get_config()` raise `AdapterUnbound` (a `NotFound`). To gate strictly, check `has_adapter` (a read-only property) first:
@@ -139,7 +139,7 @@ Every slot proxy also exposes `slot_id`, `handle`, `events`, `health()`, `lifecy
 - `frames`: coordinate-frame queries and transforms, see [Frames & Transforms](../data/frames.md).
 - `configuration`: slot bindings and config access, see [Configuration](../configuration/configuration.md).
 - `services`: platform services, see [Platform Services](../configuration/services.md).
-- `skills`: skill entries (`camera_sync` / `voice_aiui`), see [Skills & Extensions](../configuration/skills.md).
+- `skills`: skill entries (`camera_sync` / `frame_align` / `voice_aiui` / `joystick_teleop` / `vr_teleop` / `dataset_record`), see [Skills & Extensions](../configuration/skills.md).
 - `slots`: mapping from slot id to proxy.
 
 ## Offline development

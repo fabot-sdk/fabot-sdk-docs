@@ -3,7 +3,7 @@ title: 核心类型与枚举
 status: draft
 description: fabot C++ SDK 的结构体与枚举字段参考：RobotState 双轴状态、EstopState、SlotHealth、StatusBag、LogRecord、MetricRecord、PingReport、SelfCheckReport、ObsStore，以及 RobotStatus 与 RobotFaults 的槽位布局。
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-24
 ---
 
 # 核心类型与枚举
@@ -105,7 +105,7 @@ updated: 2026-12-09
 
 ### RobotFaults
 
-由 `robot.faults()` 返回，字段为各槽位的语义故障袋：`body`、`left_arm`、`right_arm`、`left_hand`、`right_hand`、`left_gripper`、`right_gripper`、`head`、`chassis`、`power_1`、`power_2`、`io`、`motion`、`teleop`、`arms`、五路 `camera`、`screen`、`light`、`voice`、`lift`，外加 `revision`。
+由 `robot.faults()` 返回，字段为各槽位的语义故障袋：`body`、`left_arm`、`right_arm`、`left_hand`、`right_hand`、`left_gripper`、`right_gripper`、`head`、`chassis`、`power_1`、`power_2`、`io`、`motion`、`arms`、五路 `camera`、`screen`、`light`、`voice`、`lift`，外加 `revision`。
 
 :::note 两个故障事件不是一回事
 槽位的故障流是 `fabot.fault.changed`（`FaultChangedEvent`），整机聚合才是 `fabot.faults.changed`（`FaultsChangedEvent`）。

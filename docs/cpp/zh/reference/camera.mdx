@@ -1,9 +1,9 @@
 ---
 title: 相机 Camera
 status: draft
-description: "C++ 相机能力参考：CameraProxy 上会话、抓帧、标定与成像命令的双重载，12 路通道，以及状态袋、故障和 camera_device 队列。"
+description: "C++ 相机能力参考：CameraProxy 上会话、抓帧、标定与成像命令的双重载，15 路通道，以及状态袋、故障和 camera_device 队列。"
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-17
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -19,9 +19,9 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   importPath="#include <fabot/capabilities/camera/camera_proxy.hpp>"
   summary="fabot::camera::CameraProxy 提供彩色、深度、配准深度、红外、置信度、点云与 IMU，以及标定、成像和一次多流抓帧。五个槽位同一套 API，各自独立。命令都有便捷重载和 request 结构体重载。"
   traits={[
-    { label: '8 Commands · 双重载', kind: 'command' },
+    { label: '9 Commands · 双重载', kind: 'command' },
     { label: '无 Operation', kind: 'neutral' },
-    { label: '12 Channels', kind: 'channel' },
+    { label: '15 Channels', kind: 'channel' },
     { label: '支持 get_slot_status()', kind: 'property' },
   ]}
 />
@@ -41,11 +41,12 @@ flowchart LR
 ```
 
 - **会话、流、抓帧是三层**。`open` / `close` / `get_state` 管会话。流是正在输出的彩色、深度、红外、IMU。`capture` 取回一帧 `FrameSet`。图像通道用 `on_frame` 持续接收。
+- **JPEG 是另一条抓取路径**。`capture_compressed` 抓取已打开会话的单路 JPEG。`color_compressed`、`depth_compressed`、`registered_depth_compressed` 用 `on_frame` 持续接收 `CompressedImage`。深度 JPEG 只是 0.2～5 m 的伪彩，测距仍读原始深度通道。
 - **空间配准和时间配对是两件事**。`registration_mode` 决定是否产出配准到彩色的深度。`enable_stream_sync` 决定 `FrameSet.sync_status`。`depth` 始终是原始深度光学系；配准深度只在 `registered_depth` 和 `FrameSet.registered_depth`。
 - **传输**。`FrameTransportHint::AUTO` 在本机可以映射共享内存时优先走共享内存，否则改为内联。从共享内存读出像素失败时，只要当前提示还不是 `INLINE_REQUIRED`，客户端会改成内联并重试一次。`SHM_ONLY` 只请求共享内存，但读出失败时同样会走这一次内联重试。`INLINE_REQUIRED` 把像素放进响应体。空的 `client_boot_id` 会在发送前填上本机启动标识。调用方看到的 `ImageFrame::data` 已经是像素字节。
 - **错误模型**。同步传输或超时抛出异常。这些命令的返回值不是带 `outcome` 的包装体。缺流时 `FrameSet` 里对应的 `std::unique_ptr` 为空，或 `data` 为空。解引用前先判断。
 - **单位**。`stamp_ns` 等为纳秒，`0` 表示最新。曝光为微秒。`temperature_c` 为摄氏度。深度为米。`depth_scale` 为米 / LSB。IMU 线加速度为米/秒²，角速度为弧度/秒。
-- **超时类型**都是 `std::chrono::milliseconds`。`capture` 有两个时间：请求里的 `timeout_ms`（默认 8000）和调用超时 `timeout`（默认 10000 ms）。
+- **超时类型**都是 `std::chrono::milliseconds`。`capture` 的 `timeout_ms`（默认 8000）写入请求；调用超时是 `rpc_timeout`，省略时等于请求里的 `timeout_ms`。
 
 `SessionState` 是会话命令的返回体。`get_slot_status()` 再经 `parse_status` 得到的 [`Status`](#status) 是另一份状态袋。
 
@@ -114,7 +115,9 @@ int main() {
 
 | 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
 |------|------|----------|--------|------|
-| [`capture`](#capture) | <ApiBadge kind="command" /> | `10000 ms` | — | 抓取一帧 `FrameSet`。请求内等待默认 8000 ms，调用超时默认 10000 ms |
+| [`capture`](#capture) | <ApiBadge kind="command" /> | `8000 ms` | — | 抓取一帧 `FrameSet`。`timeout_ms` 默认 8000；`rpc_timeout` 省略时调用超时与它相同 |
+| [`capture_compressed`](#capture_compressed) | <ApiBadge kind="command" /> | `8000 ms` | — | 抓取已打开会话的单路 JPEG，返回 `CompressedImage` |
+| [`perf_frame_shm`](#perf_frame_shm) | <ApiBadge kind="neutral" /> | `1000 ms` | — | `frame_shm` 探测，返回 `PingReport` |
 
 ### 通道与事件
 
@@ -122,6 +125,7 @@ int main() {
 |------|------|------|
 | [`frameset`](#frameset) | <ApiBadge kind="channel" /> | 多流成帧，payload 为 `FrameSet` |
 | [`color`](#color) / [`depth`](#depth) / [`registered_depth`](#registered_depth) | <ApiBadge kind="channel" /> | 彩色、原始深度、配准深度 |
+| [`color_compressed`](#color_compressed) / [`depth_compressed`](#depth_compressed) / [`registered_depth_compressed`](#registered_depth_compressed) | <ApiBadge kind="channel" /> | 彩色、深度、配准深度的 JPEG，payload 为 `CompressedImage` |
 | [`infrared`](#infrared) / [`infrared_left`](#infrared_left) / [`infrared_right`](#infrared_right) / [`confidence`](#confidence) | <ApiBadge kind="channel" /> | 红外与置信度 |
 | [`points`](#points) / [`imu`](#imu) | <ApiBadge kind="channel" /> | 点云与 IMU |
 | [`rtsp`](#rtsp) / [`webrtc`](#webrtc) | <ApiBadge kind="channel" /> | 预览端点，`info()` 返回 `MediaEndpoint` |
@@ -296,42 +300,105 @@ auto applied = cam.set_imaging(
 
 #### capture
 
-<ApiMetaBar kind="command" timeout="10000 ms" overloads="双重载" />
+<ApiMetaBar kind="command" timeout="8000 ms" overloads="双重载" />
 
-抓取一帧多流集合。不占用 `camera_device`。`streams` 没有缺省值，传入的列表会原样写入请求。空的花括号会同时匹配两个重载，请使用具名 `std::vector<StreamKind>` 或具名 `CaptureOptions`。
+抓取一帧多流集合。不占用 `camera_device`。`streams` 缺省为空向量。`capture({})` 仍可能同时匹配两个重载，请使用具名 `std::vector<StreamKind>` 或具名 `CaptureOptions`。
 
 ```cpp
 [[nodiscard]] ::fabot::camera::FrameSet capture(
-    const std::vector<::fabot::camera::StreamKind>& streams,
+    const std::vector<::fabot::camera::StreamKind>& streams = {},
     bool wait_for_fresh = true,
     std::uint32_t max_age_ms = 500,
     std::uint32_t timeout_ms = 8000,
     ::fabot::camera::FrameTransportHint transport_hint =
         ::fabot::camera::FrameTransportHint::AUTO,
     const std::string& client_boot_id = "",
-    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
+    std::optional<std::chrono::milliseconds> rpc_timeout = std::nullopt) const;
 
 [[nodiscard]] ::fabot::camera::FrameSet capture(
     const ::fabot::camera::CaptureOptions& request,
-    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
+    std::optional<std::chrono::milliseconds> rpc_timeout = std::nullopt) const;
 ```
 
 | 参数 | 类型 | 必填 / 默认 | 说明 |
 |------|------|-------------|------|
-| `streams` | `const std::vector<StreamKind>&` | <ApiBadge kind="required" /> | 要抓的流 |
+| `streams` | `const std::vector<StreamKind>&` | `{}` | 要抓的流；空向量不指定流 |
 | `wait_for_fresh` | `bool` | `true` | 是否等待新帧 |
 | `max_age_ms` | `std::uint32_t` | `500` | 可接受的缓存帧年龄（毫秒） |
 | `timeout_ms` | `std::uint32_t` | `8000` | 写入请求的抓帧等待（毫秒） |
 | `transport_hint` | `FrameTransportHint` | `AUTO` | 共享内存或内联 |
 | `client_boot_id` | `const std::string&` | `""` | 空串会在发送前填上本机启动标识 |
 | `request` | `const CaptureOptions&` | <ApiBadge kind="required" /> | 请求体重载 |
-| `timeout` | `std::chrono::milliseconds` | `10000 ms` | 本次调用超时，独立于 `timeout_ms` |
+| `rpc_timeout` | `std::optional<std::chrono::milliseconds>` | `nullopt` | 调用超时。省略时等于请求里的 `timeout_ms` |
 
 **返回**：[`FrameSet`](#type-frameset)。缺流的 `unique_ptr` 为空。
 
+#### capture_compressed
+
+<ApiMetaBar kind="command" timeout="8000 ms" overloads="双重载" />
+
+抓取已打开会话的单路 JPEG，返回 [`CompressedImage`](#compressedimage)。`stream` 只接受 `COLOR`、`DEPTH`、`REGISTERED_DEPTH`，默认 `COLOR`。不占用 `camera_device`。
+
+`max_edge` 为 `0` 时保持原尺寸，其他值等比缩小且不放大。`jpeg_quality` 取 1～100，默认 `85`。新鲜度与等帧时限沿用抓帧选项：`wait_for_fresh` 默认 `false`，因此默认可以使用最近 `max_age_ms`（500 ms）内的图像。`timeout_ms` 写入请求；`rpc_timeout` 省略时调用超时与它相同。
+
+`reuse_ms` 允许复用相同参数的 JPEG，时间按源帧到达主机计算。`0` 只复用同一帧。跨帧复用上限 100 ms，并且仍受 `max_age_ms` 限制；`wait_for_fresh` 为真时禁用。
+
+```cpp
+[[nodiscard]] ::fabot::camera::CompressedImage capture_compressed(
+    ::fabot::camera::StreamKind stream = ::fabot::camera::StreamKind::COLOR,
+    std::uint32_t max_edge = 0,
+    std::uint8_t jpeg_quality = 85,
+    bool wait_for_fresh = false,
+    std::uint32_t max_age_ms = 500,
+    std::uint32_t timeout_ms = 8000,
+    std::uint32_t reuse_ms = 0,
+    std::optional<std::chrono::milliseconds> rpc_timeout = std::nullopt) const;
+
+[[nodiscard]] ::fabot::camera::CompressedImage capture_compressed(
+    const ::fabot::camera::CompressedCaptureOptions& request,
+    std::optional<std::chrono::milliseconds> rpc_timeout = std::nullopt) const;
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `stream` | `StreamKind` | `COLOR` | 只接受 `COLOR`、`DEPTH`、`REGISTERED_DEPTH` |
+| `max_edge` | `std::uint32_t` | `0` | `0` 保持原尺寸；其他值等比缩小，不放大 |
+| `jpeg_quality` | `std::uint8_t` | `85` | 1～100 |
+| `wait_for_fresh` | `bool` | `false` | 是否等待新帧。为真时禁用 `reuse_ms` |
+| `max_age_ms` | `std::uint32_t` | `500` | 可接受的图像年龄（毫秒），同时限制 `reuse_ms` |
+| `timeout_ms` | `std::uint32_t` | `8000` | 写入请求的等帧时限（毫秒） |
+| `reuse_ms` | `std::uint32_t` | `0` | 相同参数 JPEG 的复用窗口（毫秒）。`0` 只复用同一帧；跨帧不超过 100 ms |
+| `request` | `const CompressedCaptureOptions&` | <ApiBadge kind="required" /> | 请求体重载 |
+| `rpc_timeout` | `std::optional<std::chrono::milliseconds>` | `nullopt` | 调用超时。省略时等于请求里的 `timeout_ms` |
+
+**返回**：[`CompressedImage`](#compressedimage)
+
+#### perf_frame_shm
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+用名为 `frame_shm` 的 ping 探测读一块指定尺寸的共享内存帧。它不是会话命令，不占用 `camera_device`。响应没有共享内存句柄时抛 `std::invalid_argument`。读出耗时记在采样的 `shm_read_us`，字节数记在 `byte_count`；`PingReport` 的分位数仍按 `rtt_us` 汇总。
+
+```cpp
+[[nodiscard]] fabot::client::PingReport perf_frame_shm(
+    std::uint32_t width = 640,
+    std::uint32_t height = 480,
+    ::fabot::camera::PixelFormat format = ::fabot::camera::PixelFormat::RGB8,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `width` | `std::uint32_t` | `640` | 探测帧宽（像素） |
+| `height` | `std::uint32_t` | `480` | 探测帧高（像素） |
+| `format` | `PixelFormat` | `RGB8` | 像素格式 |
+| `timeout` | `std::chrono::milliseconds` | `1000 ms` | 探测超时 |
+
+**返回**：`fabot::client::PingReport`
+
 ## 数据通道
 
-打开通道即建立租约。图像、点云、IMU 和 `frameset` 提供 `id()`、`descriptor()`、`on_frame(cb)`、`renew()`、`close()`。回调参数是 `std::variant<Frame, OperationError>`。`rtsp` / `webrtc` 没有 `on_frame`，用 `info()` 读取端点。默认 `qos = fabot::client::QosProfile::Latest`。
+打开通道即建立租约。图像、点云、IMU、`frameset` 和压缩 JPEG 通道提供 `id()`、`descriptor()`、`on_frame(cb)`、`renew()`、`close()`。回调参数是 `std::variant<Frame, OperationError>`。`rtsp` / `webrtc` 没有 `on_frame`，用 `info()` 读取端点。默认 `qos = fabot::client::QosProfile::Latest`。
 
 帧信封只定义一次：`channel_id`（`std::string`）、`sequence`（`std::uint64_t`）、`timestamp_us`（`std::uint64_t`）、`payload`（下表类型，按值存放）。
 
@@ -345,6 +412,9 @@ auto applied = cam.set_imaging(
 | [`infrared_left`](#infrared_left) | `InfraredLeftChannel` | [`ImageFrame`](#imageframe) | 左红外 |
 | [`infrared_right`](#infrared_right) | `InfraredRightChannel` | [`ImageFrame`](#imageframe) | 右红外 |
 | [`confidence`](#confidence) | `ConfidenceChannel` | [`ImageFrame`](#imageframe) | 置信度 |
+| [`color_compressed`](#color_compressed) | `ColorCompressedChannel` | [`CompressedImage`](#compressedimage) | 彩色 JPEG |
+| [`depth_compressed`](#depth_compressed) | `DepthCompressedChannel` | [`CompressedImage`](#compressedimage) | 深度 JPEG，伪彩可视化 |
+| [`registered_depth_compressed`](#registered_depth_compressed) | `RegisteredDepthCompressedChannel` | [`CompressedImage`](#compressedimage) | 配准深度 JPEG，伪彩可视化 |
 | [`points`](#points) | `PointsChannel` | [`PointCloud`](#pointcloud) | 点云 |
 | [`imu`](#imu) | `ImuChannel` | [`ImuSample`](#imusample) | IMU |
 | [`rtsp`](#rtsp) | `RtspChannel` | [`MediaEndpoint`](#mediaendpoint) | `info()`，无帧回调 |
@@ -381,7 +451,7 @@ sub.reset();
 ch.close();
 ```
 
-其余图像通道把事件类型换成自己的 `*ChannelEvent` / `*ChannelFrame`，payload 仍是 [`ImageFrame`](#imageframe)。`points` 的 payload 是 [`PointCloud`](#pointcloud)，`imu` 的 payload 是 [`ImuSample`](#imusample)，`frameset` 的 payload 是 [`FrameSet`](#type-frameset)。
+其余原始图像通道把事件类型换成自己的 `*ChannelEvent` / `*ChannelFrame`，payload 仍是 [`ImageFrame`](#imageframe)。压缩通道的 payload 是 [`CompressedImage`](#compressedimage)。`points` 的 payload 是 [`PointCloud`](#pointcloud)，`imu` 的 payload 是 [`ImuSample`](#imusample)，`frameset` 的 payload 是 [`FrameSet`](#type-frameset)。
 
 #### depth
 
@@ -438,6 +508,39 @@ ch.close();
 
 ```cpp
 [[nodiscard]] ConfidenceChannel confidence(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+#### color_compressed
+
+<ApiMetaBar kind="channel" />
+
+持续接收彩色 JPEG。`ColorCompressedChannelFrame::payload` 为 [`CompressedImage`](#compressedimage)。回调形状与 [`color`](#color) 相同，事件类型换成 `ColorCompressedChannelEvent` / `ColorCompressedChannelFrame`。
+
+```cpp
+[[nodiscard]] ColorCompressedChannel color_compressed(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+#### depth_compressed
+
+<ApiMetaBar kind="channel" />
+
+持续接收深度 JPEG。深度只是 0.2～5 m 的伪彩可视化，测距要读原始 [`depth`](#depth)。
+
+```cpp
+[[nodiscard]] DepthCompressedChannel depth_compressed(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+#### registered_depth_compressed
+
+<ApiMetaBar kind="channel" />
+
+持续接收配准深度的 JPEG。同样是伪彩可视化，测距要读原始深度通道。
+
+```cpp
+[[nodiscard]] RegisteredDepthCompressedChannel registered_depth_compressed(
     fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
 ```
 
@@ -753,6 +856,41 @@ WebRTC 预览端点。读取方式与 [`rtsp`](#rtsp) 相同。
 | `transport_hint` | [`FrameTransportHint`](#frametransporthint) | `AUTO` | 传输方式 |
 | `client_boot_id` | `std::string` | `""` | 客户端启动标识 |
 
+#### CompressedImage
+
+独立 JPEG。序号、时间戳和光学系沿用源帧；`width` / `height` 是编码尺寸。`format` 缺省为 `JPEG`。深度流只是 0.2～5 m 的伪彩，测距须读取原始深度通道。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `slot` | `std::string` | `""` | 槽位 id |
+| `stream` | [`StreamKind`](#streamkind) | `UNKNOWN` | 流类型 |
+| `registered_to` | [`StreamKind`](#streamkind) | `UNKNOWN` | 配准目标 |
+| `sequence` | `std::uint64_t` | `0` | 序号，沿用源帧 |
+| `frame_id` | `std::string` | `""` | 光学坐标系，沿用源帧 |
+| `stamp_ns` | `std::uint64_t` | `0` | 纳秒，沿用源帧 |
+| `clock_domain` | `std::string` | `""` | 时基 |
+| `clock_quality` | [`ClockQuality`](#clockquality) | `UNKNOWN` | 时戳质量 |
+| `calibration_generation` | `std::uint64_t` | `0` | 标定代际 |
+| `source_width` | `std::uint32_t` | `0` | 源帧宽（像素） |
+| `source_height` | `std::uint32_t` | `0` | 源帧高（像素） |
+| `width` / `height` | `std::uint32_t` | `0` | 编码宽高（像素） |
+| `format` | [`PixelFormat`](#pixelformat) | `JPEG` | 像素格式 |
+| `data` | `std::vector<std::uint8_t>` | 空 | JPEG 文件字节 |
+
+#### CompressedCaptureOptions
+
+`capture_compressed` 的请求体。便捷重载会填这些字段。`timeout_ms` 不是调用超时。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `stream` | [`StreamKind`](#streamkind) | `COLOR` | 只接受 `COLOR`、`DEPTH`、`REGISTERED_DEPTH` |
+| `max_edge` | `std::uint32_t` | `0` | `0` 保持原尺寸；其他值等比缩小，不放大 |
+| `jpeg_quality` | `std::uint8_t` | `85` | 1～100 |
+| `wait_for_fresh` | `bool` | `false` | 是否等待新帧。为真时禁用 `reuse_ms` |
+| `max_age_ms` | `std::uint32_t` | `500` | 可接受的图像年龄（毫秒） |
+| `timeout_ms` | `std::uint32_t` | `8000` | 等帧时限（毫秒），不是调用超时 |
+| `reuse_ms` | `std::uint32_t` | `0` | 相同参数 JPEG 的复用窗口（毫秒）。`0` 只复用同一帧；跨帧不超过 100 ms，仍受 `max_age_ms` 限制 |
+
 #### PointCloud
 
 `positions` 是 `std::vector<float>`，`colors` 是 `std::vector<std::uint8_t>`。类型没有再规定坐标步长或颜色通道顺序。
@@ -945,7 +1083,7 @@ WebRTC 预览端点。读取方式与 [`rtsp`](#rtsp) 相同。
 
 | 资源 | 策略 | 占用成员 | 不占资源 |
 |------|------|----------|----------|
-| `camera_device` | `queue` | `open`、`close`、`set_imaging` | `get_info`、`get_state`、`capture`、`get_calibration`、`get_imaging`、全部通道 |
+| `camera_device` | `queue` | `open`、`close`、`set_imaging` | `get_info`、`get_state`、`capture`、`capture_compressed`、`perf_frame_shm`、`get_calibration`、`get_imaging`、全部通道 |
 
 五个槽位各有自己的队列。同一槽位上的占用命令按提交顺序排队。
 

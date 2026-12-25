@@ -3,7 +3,7 @@ title: Mock
 status: draft
 description: Develop offline with Robot::mock() — the MockRobot typed accessors, per-module on_<method> hooks, MockBackend command / operation / subscribe injection, and pushing channel frames and events.
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-25
 ---
 
 # Mock
@@ -24,6 +24,25 @@ robot.close();
 
 Default return values are the default-constructed value of each type. To get meaningful responses, install hooks.
 
+## Mixing live slots with a local mock
+
+Two `connect` overloads and one `from_backend` overload take `MockSlots` and return `MockRobot`. `from_config` and `from_endpoint` do not accept a slot list.
+
+Listed slots answer only through local `on_*` hooks. Every other slot, and robot-wide queries such as `info()`, stay on the live connection. `is_mock_slot(slot_id)` is `true` for a listed slot. An unknown id throws `std::invalid_argument`. An empty vector still returns `MockRobot`, and no slot is marked mock.
+
+Calling a mixed slot before its hook is registered throws `SdkError`, and the message contains `is not stubbed`. An unset hook on `Robot::mock()` still returns a default-constructed value. A slot that was not listed rejects `on_*`.
+
+```cpp
+auto future = fabot::Robot::connect(
+    "127.0.0.1", 7557, {}, {}, fabot::MockSlots{"right_gripper"});
+auto robot = std::move(future.get().value());
+robot.right_gripper().on_get_opening([] { return 0.25; });
+const auto mocked = robot.right_gripper().get_opening();
+const auto live = robot.left_gripper().get_opening();
+```
+
+Signatures are on [The Robot Facade](../../reference/robot.md).
+
 ## MockRobot's typed accessors
 
 `MockRobot` derives from `Robot`, and the same-named accessors return mock variants:
@@ -35,7 +54,9 @@ robot.head_camera();   // fabot::camera::CameraMockProxy&
 robot.voice();         // fabot::voice::VoiceMockProxy&
 ```
 
-The slot set matches a real robot: `body`, both `arm`s, `arms`, both `hand`s, both `gripper`s, `head`, `chassis`, `power_1` / `power_2`, `io`, `motion`, `teleop`, five `camera`s, `screen`, `light`, `voice`, `lift`.
+The slot set matches a real robot: `body`, both `arm`s, `arms`, both `hand`s, both `gripper`s, `head`, `chassis`, `power_1` / `power_2`, `io`, `motion`, five `camera`s, `screen`, `light`, `voice`, `lift`. That is 23 slots.
+
+Skill accessors are `robot.skills().camera_sync()` / `frame_align()` / `voice_aiui()` / `joystick_teleop()` / `vr_teleop()` / `dataset_record()`. `robot.scenarios()` fails on a mock connection (the error text contains `scenarios unsupported`).
 
 ## Per-module hooks
 
@@ -66,7 +87,7 @@ robot.left_arm().on_move_joint(
 
 A hook name is `on_` plus the proxy method name, with the wire-order arguments (for motion:
 `target, duration, velocity, acceleration, mode, position_tolerance, wait_timeout, jerk`).
-Calling a hook setter on a real-robot proxy throws `std::logic_error{"mock hooks require Robot::mock()"}`.
+Calling a hook setter on a slot that is not mocked throws `std::logic_error{"mock hooks require Robot::mock() or a selected mock slot"}`.
 
 An unset hook returns a default-constructed value; it does not fail.
 
@@ -102,15 +123,14 @@ auto robot = fabot::Robot::from_backend(backend);
 | `push_event(event)` | Deliver one event |
 | `push_log(record)` | Deliver one log record |
 | `push_metric(record)` | Deliver one metric |
-| `set_version(version)` | Set what `robot.version()` returns |
-| `set_obs_store(store)` | Set what `robot.obs().store()` returns |
+| `set_version(version)` | Set `robot.info().system_version` (default `"0.0.0"`) |
 | `set_manager_connected(bool)` | Set the connection state |
 
 A command or operation with no matching handler fails, with a message containing `is not stubbed`. An operation stub whose returned snapshot still has `state == Unknown` is stored as `Succeeded`.
 
 ## Overriding robot-wide queries
 
-`MockBackend::set_version("1.2.0-dev.16")` makes `robot.version()` return that value; `set_obs_store(...)` makes `robot.obs().store()` return a prepared snapshot (without it that query fails).
+`MockBackend::set_version("1.2.0-dev.19")` stores the product version, and `robot.info().system_version` then returns that string. The default before the call is `"0.0.0"`.
 
 Connection state comes from `connection()`:
 

@@ -2,7 +2,7 @@
 title: C++ SDK Documentation
 status: draft
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-24
 ---
 
 # C++ SDK Documentation
@@ -24,7 +24,7 @@ The C++ SDK ships as `fabot-sdk-cpp_<version>_<arch>.zip` and integrates through
 |------|----------|
 | [Usage](./usage/index.md) | Connection, commands and operations, events and channels, status and faults, configuration, mock, migrating from Python |
 | [Examples](./examples/index.md) | Complete C++ examples per capability |
-| [API Reference](./reference/index.md) | The `fabot::Robot` facade, core types, the 16 capability modules, skills and platform services |
+| [API Reference](./reference/index.md) | The `fabot::Robot` facade, core types, the 15 capability modules, skills and platform services |
 | [Troubleshooting](./troubleshooting.md) | Connection failures, `wait_ready`, Operation failures, e-stop recovery |
 | [Changelog](./changelog.md) | User-visible C++ SDK changes per release |
 

@@ -1,0 +1,408 @@
+---
+title: Frame Alignment FrameAlign
+status: draft
+description: C++ frame-alignment skill reference for robot.skills().frame_align(), including AlignedBundleWire and how it differs from the robot.align() client session.
+owner: fabot-core
+updated: 2026-12-24
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# Frame Alignment FrameAlign
+
+<ApiHeader
+  id="fabot_frame_align"
+  slots={['robot.skills().frame_align()']}
+  domain="perception"
+  version="1.2.0"
+  importPath="#include <fabot/skills.hpp>"
+  summary="fabot::skills_impl::FrameAlign derives from FabotFrameAlignProxy and aligns several sensors using the views in the skill config. Skill commands return wire types; continuous reads on the same host use robot.align()."
+  traits={[
+    { label: '7 Commands · 2 overloads', kind: 'command' },
+    { label: 'No Operation', kind: 'neutral' },
+    { label: '1 Channel', kind: 'channel' },
+    { label: 'status()', kind: 'property' },
+  ]}
+/>
+
+## Concepts
+
+`robot.skills().frame_align()` returns `fabot::skills_impl::FrameAlign&`. Commands live on `fabot::fabot_frame_align::FabotFrameAlignProxy` (`kSkillId` is `fabot_frame_align`). Each command has a convenience overload and a request-struct overload.
+
+```mermaid
+flowchart LR
+    Views["list_views"] --> Recipe["View recipe"]
+    Recipe --> Once["capture"]
+    Recipe --> Stream["bundles"]
+    Once --> Wire["AlignedBundleWire"]
+    Stream --> Wire
+    Session["robot.align()\nAlignSession"] --> Client["Client AlignedBundle"]
+```
+
+- **The skill proxy and the client session are different objects.** `robot.align()` returns `fabot::AlignSession&`. On the same host it reads shared memory and resamples in-process. Across hosts that session calls the skill. The caller does not pick the transport.
+- **There is no Operation and no resource lock.**
+- **The skill returns wire types.** `capture` and `bundles` carry `fabot::frame_align::AlignedBundleWire`. Members are `std::unique_ptr`; check them before use. `robot.align().capture()` returns the client `fabot::AlignedBundle`, which has a different layout (below).
+- **Time units.** View waits and tolerances are milliseconds. Frame `stamp_ns` and `delta_ns` are nanoseconds.
+
+## Quick start
+
+```cpp
+auto& align = robot.skills().frame_align();
+const auto views = align.list_views();
+if (views.views.empty() || views.views.front() == nullptr) {
+    return;
+}
+const auto bundle = align.capture(views.views.front()->id);
+std::cout << bundle.view_id << ' ' << bundle.complete << ' '
+          << bundle.members.size() << '\n';
+```
+
+## API index
+
+| Entry | Kind | Default timeout | Lock | Description |
+|------|------|----------|--------|------|
+| [`list_views`](#list_views) | <ApiBadge kind="command" /> | `1000 ms` | — | List views |
+| [`get_diagnostics`](#get_diagnostics) | <ApiBadge kind="command" /> | `1000 ms` | — | Read alignment diagnostics |
+| [`reset_diagnostics`](#reset_diagnostics) | <ApiBadge kind="command" /> | `1000 ms` | — | Clear diagnostic counters |
+| [`capture`](#capture) | <ApiBadge kind="command" /> | `2000 ms` | — | Capture one aligned set |
+| [`read_stream`](#read_stream) | <ApiBadge kind="command" /> | `5000 ms` | — | Read one stream by slot |
+| [`read_streams`](#read_streams) | <ApiBadge kind="command" /> | `5000 ms` | — | Read several streams at once |
+| [`wait_anchor`](#wait_anchor) | <ApiBadge kind="command" /> | `6000 ms` | — | Wait for an anchor frame |
+| [`bundles`](#bundles) | <ApiBadge kind="channel" /> | — | — | Continuous aligned sets |
+| [`fault_changed`](#events) / [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | — | Platform events |
+
+## Methods
+
+Types live in `fabot::frame_align`. Convenience overloads are listed below. The request overload puts the same fields in the matching Options / Query struct, with the timeout after the struct.
+
+### list_views
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+```cpp
+[[nodiscard]] ::fabot::frame_align::ViewList list_views(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::frame_align::ViewList list_views(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+**Returns** [`ViewList`](#viewlist). Each `views` element is `std::unique_ptr<ViewSpecT>`.
+
+### get_diagnostics
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+An empty `view_id` returns diagnostics for every view.
+
+```cpp
+[[nodiscard]] ::fabot::frame_align::DiagnosticsList get_diagnostics(
+    const std::string& view_id = "",
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+The request overload takes `const ::fabot::frame_align::DiagnosticsQuery&`. **Returns** [`DiagnosticsList`](#diagnosticslist).
+
+### reset_diagnostics
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+```cpp
+[[nodiscard]] ::fabot::types::Outcome reset_diagnostics(
+    const std::string& view_id = "",
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+The request overload takes `const ::fabot::frame_align::DiagnosticsQuery&`. **Returns** `fabot::types::Outcome`. See [Common Types and Enums](../types.md).
+
+### capture
+
+<ApiMetaBar kind="command" timeout="2000 ms" overloads="2 overloads" />
+
+`timeout_ms` is stored on the capture request. When `rpc_timeout` is omitted, the call timeout equals `timeout_ms` on the request. An empty `client_boot_id` is filled with the local boot id. When this host cannot use shared memory, the transport hint is changed to inline.
+
+```cpp
+[[nodiscard]] ::fabot::frame_align::AlignedBundleWire capture(
+    const std::string& view_id = "",
+    bool wait_for_fresh = true,
+    bool allow_stale_on_timeout = false,
+    std::uint32_t max_age_ms = 0,
+    std::uint32_t timeout_ms = 2000,
+    bool include_tensors = true,
+    std::uint32_t max_image_width = 0,
+    std::uint32_t max_tensor_bytes = 0,
+    ::fabot::camera::FrameTransportHint transport_hint =
+        ::fabot::camera::FrameTransportHint::AUTO,
+    const std::string& client_boot_id = "",
+    std::optional<std::chrono::milliseconds> rpc_timeout = std::nullopt) const;
+
+[[nodiscard]] ::fabot::frame_align::AlignedBundleWire capture(
+    const ::fabot::frame_align::CaptureOptions& request,
+    std::optional<std::chrono::milliseconds> rpc_timeout = std::nullopt) const;
+```
+
+| Parameter | Type | Required / default | Description |
+|------|------|-------------|------|
+| `view_id` | `const std::string&` | `""` | View id; empty selects the first configured view |
+| `wait_for_fresh` | `bool` | `true` | Wait for a new set |
+| `allow_stale_on_timeout` | `bool` | `false` | Allow a stale set after the wait times out |
+| `max_age_ms` | `std::uint32_t` | `0` | Maximum set age, milliseconds |
+| `timeout_ms` | `std::uint32_t` | `2000` | In-request wait, milliseconds; also the default call timeout |
+| `include_tensors` | `bool` | `true` | Include image payloads |
+| `max_image_width` / `max_tensor_bytes` | `std::uint32_t` | `0` | Image width and byte caps; `0` adds no extra limit |
+| `transport_hint` | `FrameTransportHint` | `AUTO` | See [Camera](../camera.md) |
+| `client_boot_id` | `const std::string&` | `""` | Filled by the client when empty |
+| `request` | `const CaptureOptions&` | <ApiBadge kind="required" /> | Request-struct overload |
+| `rpc_timeout` | `std::optional<std::chrono::milliseconds>` | `nullopt` | Overrides only the RPC timeout |
+
+**Returns** [`AlignedBundleWire`](#alignedbundlewire). The skill proxy does not hydrate it into the client `AlignedBundle`.
+
+### read_stream
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="2 overloads" />
+
+`slot` and `stream` have no default.
+
+```cpp
+[[nodiscard]] ::fabot::frame_align::StreamSample read_stream(
+    const std::string& slot,
+    const std::string& stream,
+    std::uint64_t stamp_ns = 0,
+    std::uint64_t tolerance_before_ns = 0,
+    std::uint64_t tolerance_after_ns = 0,
+    bool probe_only = false,
+    bool include_tensor = true,
+    ::fabot::camera::FrameTransportHint transport_hint =
+        ::fabot::camera::FrameTransportHint::AUTO,
+    const std::string& client_boot_id = "",
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+
+[[nodiscard]] ::fabot::frame_align::StreamSample read_stream(
+    const ::fabot::frame_align::StreamQuery& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+**Returns** [`StreamSample`](#streamsample). `status` defaults to `NO_SAMPLE`.
+
+### read_streams
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="2 overloads" />
+
+```cpp
+[[nodiscard]] ::fabot::frame_align::BatchStreamResult read_streams(
+    std::vector<std::unique_ptr<::fabot::frame_align::StreamReadItem>> items,
+    bool include_tensor = true,
+    ::fabot::camera::FrameTransportHint transport_hint =
+        ::fabot::camera::FrameTransportHint::AUTO,
+    const std::string& client_boot_id = "",
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+
+[[nodiscard]] ::fabot::frame_align::BatchStreamResult read_streams(
+    const ::fabot::frame_align::BatchStreamQuery& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+**Returns** [`BatchStreamResult`](#batchstreamresult)
+
+### wait_anchor
+
+<ApiMetaBar kind="command" timeout="6000 ms" overloads="2 overloads" />
+
+`slot` has no default. `wait_ms` is how long to wait for the anchor. `timeout` is the call timeout and defaults to one second longer.
+
+```cpp
+[[nodiscard]] ::fabot::frame_align::AnchorWaitStatus wait_anchor(
+    const std::string& slot,
+    const std::string& stream = "",
+    std::uint32_t wait_ms = 5000,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{6000}) const;
+
+[[nodiscard]] ::fabot::frame_align::AnchorWaitStatus wait_anchor(
+    const ::fabot::frame_align::AnchorWaitOptions& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{6000}) const;
+```
+
+**Returns** [`AnchorWaitStatus`](#anchorwaitstatus)
+
+## Channels
+
+The channel id is `frame_align.bundles`. `qos` defaults to `fabot::client::QosProfile::Latest`. `next()` waits 5 seconds by default and returns `AlignedBundleWire`. Subscribe with `on_frame`; the callback argument is `BundlesChannelEvent`.
+
+### bundles
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] BundlesChannel bundles(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+```cpp
+auto channel = robot.skills().frame_align().bundles();
+const auto bundle = channel.next(std::chrono::seconds{2});
+std::cout << bundle.sequence << ' ' << bundle.complete << '\n';
+channel.close();
+```
+
+## Events
+
+This skill publishes no business events of its own. Platform events are available on the skill.
+
+:::warning Callback thread
+Event callbacks run on the SDK I/O thread. Keep them short and do not call blocking APIs, including `capture()`.
+:::
+
+| Entry | Event type | Payload | Description |
+|------|----------|---------|------|
+| `events().fault_changed` | `FaultChangedEvent` | `event.faults`: `Faults` | Fault set changed |
+| `events().lifecycle_changed` | `LifecycleChangedEvent` | `event.lifecycle`: `CapabilityLifecycleSnapshot` | Lifecycle or health changed |
+
+## Types and enums
+
+Wire fields use snake_case. `views`, `members`, and sample payloads such as `joints` / `pose` / `odom` / `wrench` / `imu` / `discrete` / `audio` / `tensor` are `std::unique_ptr`; check them before use.
+
+### ViewList
+
+`time` is `std::unique_ptr<TimeContextT>`. `views` is `std::vector<std::unique_ptr<ViewSpecT>>`.
+
+### ViewSpec
+
+| Field | Default | Description |
+|------|------|------|
+| `id` | empty | View id |
+| `revision` | `0` | Recipe revision |
+| `causality` | `WATERMARK_EXACT` | [`Causality`](#causality) |
+| `anchor` / `failover` | empty | `std::unique_ptr<StreamKeyT>` |
+| `base_frame` | empty | Base frame |
+| `tracked_frames` | empty | Tracked frames |
+| `fps` / `max_wait_ms` / `max_extrapolate_ms` / `watermark_hold_ms` | `0` | Rate, wait, extrapolation, and watermark hold, milliseconds |
+| `members` | empty | `std::unique_ptr<MemberSpecT>` |
+
+### MemberSpec
+
+`key` is `std::unique_ptr<StreamKeyT>`. `frame_id` defaults to empty. `payload_kind` defaults to `NONE`, `resample` to `DISCRETE_MATCH`. `required` defaults to `true`; `anchor` / `failover` / `emit_transform` default to `false`. `fps`, `tolerance_before_ms`, and `tolerance_after_ms` default to `0`.
+
+### DiagnosticsList
+
+`time` defaults to empty. `views` is `std::vector<std::unique_ptr<ViewDiagnosticsT>>`.
+
+### StreamSample
+
+`status` defaults to `NO_SAMPLE`. `payload_kind` defaults to `NONE`. `stamp_ns`, `seq`, and `payload_bytes` default to `0`. `frame_id` defaults to empty. One of `joints`, `pose`, `odom`, `wrench`, `imu`, `discrete`, `audio`, or `tensor` is filled by kind.
+
+### AnchorWaitStatus
+
+`status` defaults to `NO_SAMPLE`, `stamp_ns` / `seq` to `0`, and `time` to empty.
+
+### AlignedBundleWire
+
+Return type of the skill `capture` and of `bundles().next()`.
+
+| Field | Description |
+|------|------|
+| `view_id` | View id |
+| `recipe_revision` | Recipe revision |
+| `sequence` | Sequence |
+| `stamp_ns` | Alignment time, nanoseconds |
+| `stale_fallback` | Timed out and fell back to a stale set |
+| `time` | `std::unique_ptr<TimeContextT>` |
+| `quality` | [`Quality`](#quality), default `DEGRADED` |
+| `anchor_state` | [`AnchorState`](#anchorstate), default `PRIMARY` |
+| `complete` | Every required member arrived |
+| `member_count` / `missing_required_count` | Member count and missing required count |
+| `anchor` | `std::unique_ptr<StreamKeyT>` |
+| `base_frame` | Base frame |
+| `transforms` | Spatial transforms |
+| `members` | `std::vector<std::unique_ptr<AlignedMemberWireT>>` |
+
+Member fields: `key`, `frame_id`, `payload_kind` (default `NONE`), `mode` (default `MISSING`), `required` (default `true`), `source_seq`, `stamp_ns`, `source_stamp_ns`, `delta_ns`, `bracket_span_ns`, `transform_in_base`, plus `joints` / `pose` / `odom` / `wrench` / `imu` / `discrete` / `audio` / `tensor` filled by kind.
+
+## Enums
+
+| Enum | Values |
+|------|------|
+| `Quality` | `PLATINUM` = `0`, `GOLD` = `1`, `SILVER` = `2`, `DEGRADED` = `3` |
+| `AnchorState` | `PRIMARY` = `0`, `FAILOVER` = `1`, `VIRTUAL_PLL` = `2`, `PROBING` = `3` |
+| `Causality` | `CAUSAL_LOW_LATENCY` = `0`, `WATERMARK_EXACT` = `1` |
+| `MemberMode` | `EXACT_MATCH` = `0`, `INTERPOLATED` = `1`, `EXTRAPOLATED` = `2`, `WINDOW` = `3`, `ZERO_ORDER` = `4`, `REUSED` = `5`, `MISSING` = `6` |
+| `PayloadKind` | `NONE` = `0`, `JOINTS` = `1`, `POSE` = `2`, `ODOM` = `3`, `WRENCH` = `4`, `IMU` = `5`, `DISCRETE` = `6`, `AUDIO_META` = `7`, `TENSOR` = `8` |
+| `ResampleOp` | `DISCRETE_MATCH` = `0`, `HERMITE` = `1`, `SE2` = `2`, `SE3` = `3`, `WINDOW` = `4`, `ZERO_ORDER` = `5` |
+| `ReadStatus` | `OK` = `0`, `INVALID_ARGUMENT` = `1`, `STREAM_NOT_FOUND` = `2`, `NO_SAMPLE` = `3`, `TYPE_MISMATCH` = `4`, `TORN_RETRY` = `5`, `OVERWRITTEN` = `6`, `STALE_REF` = `7` |
+
+### Status
+
+Light bag from `status()`. An empty payload returns `std::nullopt`.
+
+| Field | Type | Default | Description |
+|------|------|------|------|
+| `anchor_state` | `AnchorState` | `Primary` | Anchor state |
+| `quality` | `Quality` | `Degraded` | Quality; default is degraded |
+| `bundle_count` | `std::uint64_t` | `0` | Bundles produced |
+| `missing_required_count` | `std::uint32_t` | `0` | Missing required members |
+| `view_count` | `std::uint32_t` | `0` | View count |
+| `clock_domain` | `std::string` | `"robot_monotonic"` | Clock domain, at most 128 bytes |
+| `host_id` | `std::string` | `""` | Host id |
+
+### FrameAlignConfig
+
+`get_config()` / `set_config()` / `edit_config()` use `fabot::skills::frame_align::FrameAlignConfig`. `kSkillId` is `fabot_frame_align`. Config domains are `arena_budget` and `views`. Read allowed values with `FrameAlignConfig::field_options()`.
+
+| Field | Default | Description |
+|------|----------|------|
+| `arena_budget.retention_ms` | `1500` | Retention, milliseconds |
+| `arena_budget.max_total_bytes` | `268435456` | Total byte cap |
+| `arena_budget.huge_page_bytes` | `2097152` | Huge-page size |
+| `views.items[]` | includes `vla_front`, `vla_bimanual`, and others | `anchor_slot` is `head_camera`, `anchor_stream` is `color`, `fps` is `30`, `causality` is `CausalLowLatency`, `max_wait_ms` is `4`, `max_extrapolate_ms` is `5` |
+| `views.items[].members[]` | head color and others | `slot` is `head_camera`, `frame_id` is `head_camera_color_optical_frame`, tolerances are commonly `8` or `20` ms, `resample` is `DiscreteMatch`, `role` is `Required` |
+
+Config `stream`, `resample`, `role`, and `causality` are enums, not strings. `to_string` yields values such as `color` / `discrete_match` / `required` / `causal_low_latency`. `stream` also includes `depth`, `registered_depth`, `infrared`, `infrared_left`, `infrared_right`, `joints`, `command_target`, `ee_pose_target`, `vr_pose_target`, `pose`, `odom`, `wrench`, `imu`, `height`, `discrete`, `capture`, and `pcm`.
+
+## Client session AlignSession
+
+`robot.align()` returns `fabot::AlignSession&`. It is not `robot.skills().frame_align()`. `set_transport_mode` accepts `fabot::AlignTransportMode`: `kAuto`, `kShm`, `kZenoh`. After resolution, `transport_mode()` is `kShm` or `kZenoh`. `has_remote()` is true when the session is bound to a remote backend.
+
+| Method | Description |
+|------|------|
+| `views(bool refresh = false)` | `std::vector<AlignViewRecipe>` |
+| `add_stream(slot, stream)` | Register one stream and return its index |
+| `stream_count()` / `stream_kind(index)` / `is_stream_ready(index)` | Count, payload kind, and whether the stream can be read |
+| `wait_anchor(slot, timeout = 5000 ms, stream = "color")` | Returns `true` when a new anchor arrives |
+| `read_latest(index, pod, meta)` | Template overload reads by POD type; returns `fabot::align::ReadStatus` |
+| `read_at(index, stamp_ns, tolerance_ns, pod, meta)` | Sample closest to the target inside the tolerance; a second overload splits before/after tolerances |
+| `read_stream(slot, stream, pod, meta)` | Calls `add_stream`, then reads the latest sample |
+| `capture(view_id = {}, wait_for_fresh = true, timeout = 2000 ms)` | Always returns the client `fabot::AlignedBundle`; an `AlignCaptureOptions` overload also exists |
+| `bundles(view_id, callback, period = 30 ms)` | Continuous sets. The overload that omits `view_id` takes the callback first |
+| `snapshot(view_id = {}, max_tensor_bytes = 0, max_image_width = 0)` | Preview capture; returns the client `fabot::AlignedBundle` |
+| `diagnostics(view_id = {})` | Returns `std::vector<AlignViewDiagnostics>` |
+| `reset_diagnostics(view_id = {})` | Returns `bool` |
+| `close()` | Drop streams registered by the session |
+
+Client `AlignedBundle` members use `kind` (`align::PodKind`) and `mode` (`align::MemberMode`). Joints are `joints_position` / `joints_velocity`. Poses and similar payloads are `std::optional`. Images are `std::optional<AlignedTensor>`. `quality_name()` / `anchor_name()` return `platinum` / `gold` / `silver` / `degraded` and `primary` / `failover` / `virtual_pll` / `probing`. `get(slot, stream)` returns a null pointer when missing. `tensors()` can be called only on an lvalue, keyed by `slot:stream`; the pointers borrow pixel buffers owned by this object.
+
+## Status, faults, and resources
+
+`faults()` returns `Faults`. Format records with the catalogs. See [Catalogs](../catalogs.md) and [Diagnostic Codes](../error-codes.md).
+
+| Resource | Policy | Held by | Does not lock |
+|------|------|----------|----------|
+| — | — | none | every command on this page, and `bundles` |
+
+<ApiDetails summary="Common proxy members">
+
+`robot.skills().frame_align()` has the common skill-proxy members. See [Skills Overview](./index.md):
+
+- **Health and lifecycle**: `health()`, `lifecycle()`, `faults()`, `self_check(...)`, `ping(...)`, `status()`
+- **Identity**: `kSkillId` (`fabot_frame_align`), `handle()`, `slot_id()`, `has_adapter()`, `events()`
+- **Config**: `get_config() -> FrameAlignConfig`, `set_config(const FrameAlignConfig&)`, `edit_config(std::function<void(FrameAlignConfig&)>)`
+
+</ApiDetails>
+
+## See also
+
+- [Skills Overview](./index.md)
+- [Skills and Extensions](../../usage/configuration/skills.md)
+- [Dataset Record DatasetRecord](./dataset_record.md)
+- [Frames](../frames.md)
+- [Camera](../camera.md)
+- [Python frame alignment](../../../python/reference/skills/frame_align.md)

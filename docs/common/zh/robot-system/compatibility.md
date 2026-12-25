@@ -2,7 +2,7 @@
 title: 版本配套
 status: draft
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-25
 ---
 
 # 版本配套
@@ -22,9 +22,9 @@ fabot SDK 与机器人系统按**同一套产品版本号**发布，格式为 `M
 
 ## 本文档对应的版本
 
-本站（`main`）对应 **1.2.0-dev.16**，与 `fabot.__version__` / `robot.sdk_version` 对照使用；两者不一致时以已安装的包为准。
+本站（`main`）对应 **1.2.0-dev.19**，与 `fabot.__version__` / `robot.sdk_version` 对照使用；两者不一致时以已安装的包为准。
 
-顶栏版本下拉里的「最新」由本站构建时的 `package.json` 版本决定，因此它显示 `v1.2.0-dev.16(最新)`。`1.2.0-dev.16` 属于预发布版；带 `-dev` / `-alpha` / `-beta` / `-rc` 后缀的版本适合联调与验证，不建议直接用于生产。
+顶栏版本下拉里的「最新」由本站构建时的 `package.json` 版本决定，因此它显示 `v1.2.0-dev.19(最新)`。`1.2.0-dev.19` 属于预发布版；带 `-dev` / `-alpha` / `-beta` / `-rc` 后缀的版本适合联调与验证，不建议直接用于生产。
 
 ## 版本号的读法
 
@@ -50,14 +50,14 @@ print(fabot.__version__)      # 本地 SDK 版本
 
 with Robot.connect("127.0.0.1", 7557) as robot:
     print(robot.sdk_version)  # 同上：本地 SDK 版本
-    print(robot.version())    # 远端机器人平台版本
+    print(robot.info().system_version)  # 远端机器人系统版本
 ```
 
 - `fabot.__version__` 与 `robot.sdk_version` 是安装在**本机**的 SDK 版本；
-- `robot.version()` 查询**机器人端**平台的版本，需要已建立连接，见 [连接与 Robot 入口](../python/usage/basics/connection.md)。
+- `robot.info().system_version` 查询**机器人端**系统版本，需要已建立连接，见 [连接与 Robot 入口](../python/usage/basics/connection.md)。
 
 :::note 0.0.0 是哨兵版本
-`0.0.0` 表示未经正式发版流程的测试构建，不应用于生产环境。`Robot.mock()` 的 `version()` 默认也返回 `"0.0.0"`（见 [Mock 测试](../python/examples/mock.md)）。
+`0.0.0` 表示未经正式发版流程的测试构建，不应用于生产环境。`Robot.mock()` 的 `info().system_version` 默认也是 `"0.0.0"`（见 [Mock 测试](../python/examples/mock.md)）。
 :::
 
 ## 配套原则
@@ -82,7 +82,7 @@ SDK 对 `eclipse-zenoh` 做精确锁定（当前 `==1.6.2`），与机器人端�
 ## 升级步骤
 
 1. 机器人系统升级后，把 SDK 换到同一版本：用新发行物中的 wheel 重新安装（见 [安装 Python SDK](../python/getting-started/install.md)）；机器人系统自身的升级步骤见 [机器人系统安装与升级](./install.md)。
-2. 用 `fabot.__version__` 与 `robot.version()` 核对两端版本一致。
+2. 用 `fabot.__version__` 与 `robot.info().system_version` 核对两端版本一致。
 3. 在测试环境跑通关键流程（连接、`wait_ready`、核心能力调用）后再切换到生产环境。
 
 ## 下一步

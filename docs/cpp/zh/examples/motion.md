@@ -2,12 +2,12 @@
 title: 运动示例
 status: draft
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-24
 ---
 
 # 运动示例
 
-全身运动体制、关节与位姿目标、回零与预设，入口是 `robot.motion()`。`MotionMode` 是控制体制，与 `robot.state()` 的运行状态不是一回事。
+全身运动体制、关节与位姿目标、回零与预设，入口是 `robot.motion()`。`MotionMode` 是控制体制，与 `robot.status()` 整机快照里的运行状态（`mode` / `health`）不是一回事。
 
 > 本页与 [Python 示例](../../python/reference/motion.md) 逐项对应。接口全表见 [运动示例](../reference/motion.md)。
 
@@ -46,7 +46,25 @@ auto op = robot.motion().move_joint(move);
 ```cpp
 const auto com = robot.motion().get_center_of_mass();
 const auto wbc = robot.motion().get_wbc_state();
-std::cout << "com z=" << com.z << '\n';
+if (com.position) {
+    std::cout << "com z=" << com.position->z << '\n';
+}
+std::cout << wbc.home_joint_reference_enabled << ' ' << wbc.head_midpoint_gaze_active << '\n';
+```
+
+## 控制权、运动栈与 Home 关节参考
+
+```cpp
+const auto owner = robot.motion().get_control_owner();
+const auto stack = robot.motion().get_active_stack();
+const auto caps = robot.motion().get_wbc_capabilities();
+robot.motion().set_home_joint_reference(true);
+
+fabot::types::Pose3d left;
+left.qw = 1.0;
+fabot::types::Pose3d right = left;
+fabot::types::Pose3d body = left;
+robot.motion().servo_pose(left, right, body, "tool_tip");
 ```
 
 ## 相关

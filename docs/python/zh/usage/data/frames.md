@@ -2,7 +2,7 @@
 title: 坐标系与变换
 status: draft
 owner: fabot-core
-updated: 2026-11-02
+updated: 2026-12-16
 ---
 
 # 坐标系与变换
@@ -29,6 +29,7 @@ robot.frames.lookup_full(target: str, target_stamp: int, source: str, source_sta
 robot.frames.can_transform(target: str, source: str, stamp_ns: int = 0) -> bool
 robot.frames.wait_for_transform(target: str, source: str, timeout: float = 1.0, *, timeout_s: float | None = None) -> Transform3d
 robot.frames.list_frames() -> list[str]
+robot.frames.tree() -> FrameTreeView
 ```
 
 | 名称 | 类型 | 默认 | 说明 |
@@ -41,8 +42,8 @@ robot.frames.list_frames() -> list[str]
 - `lookup` 返回 `^target T_source`，满足 `p_target = R · p_source + t`。两个坐标系的父链会追溯到最近公共祖先再组合。
 - `lookup_full` 用 `fixed` 作中间系，在两侧各用各自的时刻查询，适合源和目标不在同一时基的场景。
 - `can_transform` 把 `FrameError` 收敛成 `bool`，适合先判断再查询。
-- `wait_for_transform` 只对「坐标名暂时不存在」轮询等待，连通性错误立即抛出。
-- `list_frames` 返回当前已知的全部坐标名（父名与子名）。
+- `wait_for_transform` 对「坐标名暂时不存在」和「共享区这一次没读稳」轮询等待，连通性错误立即抛出。跨机时把整段时限交给一次服务查询。
+- `list_frames` 返回当前已知的全部坐标名（父名与子名）。`tree()` 返回合并树的最新样本（`FrameTreeView`）。
 
 坐标树来自共享内存快照，进程内自己 `set_frame()` 加入的边优先于同名共享边。
 
@@ -60,7 +61,7 @@ robot.frames.list_frames() -> list[str]
 | `Frame.ODOM` | `odom` |
 | `Frame.MAP` | `map` |
 | `Frame.LEFT_EEF` / `Frame.RIGHT_EEF` | `left_eef` / `right_eef` |
-| `Frame.HEAD_EEF` | `head_eef` |
+| `Frame.HEAD_EEF` | `head_link2` |
 
 `robot.frames.to_mermaid()` 把当前坐标树输出为 Mermaid 图，便于排查命名与父子关系：
 
@@ -146,8 +147,9 @@ grasp_in_base = robot.frames.transform_pose(
 ## 写入与作用域
 
 ```python
-robot.frames.set_frame(parent: str, child: str, transform, authority: int = 3, persist: bool = False) -> None
-robot.frames.set_tool(side: str, parent: str, tool: str, transform) -> None
+robot.frames.set_frame(parent: str, child: str, transform, authority: int = 3, persist: bool = False, *, method: str = "frames.set_frame") -> None
+robot.frames.set_tool(side: str, parent: str, tool: str, transform, persist: bool = False) -> None
+robot.frames.set_default_tool(side: str, tool: str, persist: bool = True) -> None
 robot.frames.apply_calibration(parent: str, child: str, transform, persist: bool = False) -> None
 robot.frames.scoped_frame(parent: str, child: str, transform, authority: int = 4)
 ```
@@ -157,14 +159,16 @@ robot.frames.scoped_frame(parent: str, child: str, transform, authority: int = 4
 | `parent` / `child` | `str` | （必填） | 父子坐标名 |
 | `transform` | `Transform3d` | （必填） | 子相对父的变换 |
 | `authority` | `int` | `3` | 权限等级；低于现存的边会被拒绝 |
-| `persist` | `bool` | `False` | 目前不支持持久化，`True` 抛 `NotImplementedError` |
+| `persist` | `bool` | `False`（`set_default_tool` 为 `True`） | `True` 经已连接机器人的 TF 服务写入；未连接抛 `InvalidArgument` |
 
 写入规则：
 
 - 父名与子名相同、或新边会形成环时抛 `FrameCycleError`。
 - 覆盖受保护的运动学边抛 `FrameAuthorityError`；`authority` 低于现有边同样抛 `FrameAuthorityError`。
-- `set_tool(side, parent, tool, transform)` 在设置边的同时登记该侧的 TCP，`side` 取 `"left"` / `"right"`。
-- `scoped_frame()` 返回上下文管理器：进入后临时生效，退出时恢复原边（原先没有则删除）。
+- `set_tool(side, parent, tool, transform, persist=False)` 以权限 3 写边，并登记该侧 TCP，`side` 取 `"left"` / `"right"`。
+- `set_default_tool(side, tool, persist=True)` 不写边。`tool=""` 表示法兰。它始终发给 TF 服务，所以必须已连接机器人。
+- `scoped_frame()` 返回上下文管理器：进入后临时生效，退出时恢复原边（原先没有则删除），不持久化。
+- 持久化的坐标树写入也可走 `robot.services.tf`，见 [TF 服务](../../reference/services/tf.md)。客户端 `FrameSystem` 仍是本页主体。
 
 ```python
 from fabot.frames import Transform3d

@@ -2,7 +2,7 @@
 title: Configuring the Robot System
 status: draft
 owner: fabot-core
-updated: 2026-11-20
+updated: 2026-12-24
 ---
 
 # Configuring the Robot System
@@ -98,9 +98,10 @@ After a fresh install or a machine swap, bring the robot to a usable state in th
 ```console
 $ fabot status
 $ fabot doctor
+$ fabot start           # after a new install, start workloads from the current configuration
 ```
 
-When any `doctor` check fails, apply the command it prints before continuing.
+After a new install the Manager service is already online and workloads are idle. When any `doctor` check fails, apply the command it prints before continuing. Run `fabot start` before later steps that need the robot to move.
 
 ### 2. Bind cameras
 
@@ -157,7 +158,7 @@ $ fabot obs clean                   # delete records past retention
 
 - Collector logs live in `$OBS_ROOT/<unit>/<date>/log.jsonl`; raw `stdout` / `stderr` are written only with `FABOT_LOG_RAW_FILES` on.
 - Do not look for product logs under `/var/log/fabot` or `/var/lib/fabot`; the current install layout does not use them.
-- To read the same data from an application, use `robot.logs` and `robot.obs`, see [Logs, Metrics & Observability](../python/usage/diagnostics/observability.md).
+- To read the same data from an application, use `robot.logs` and `robot.services.obs_collector`, see [Logs, Metrics & Observability](../python/usage/diagnostics/observability.md).
 
 ## After an upgrade
 

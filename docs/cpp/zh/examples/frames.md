@@ -2,12 +2,12 @@
 title: 坐标系示例
 status: draft
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-16
 ---
 
 # 坐标系示例
 
-查询与写入坐标变换，入口是 `robot.frames()`。C++ 没有 `wait_for_transform` / `list_frames` / `tree`，替代写法见下。
+查询与写入坐标变换，入口是 `robot.frames()`。`list_frames`、`tree`、`wait_for_transform` 都在。
 
 > 本页与 [Python 示例](../../python/reference/frames.md) 逐项对应。接口全表见 [坐标系示例](../reference/frames.md)。
 
@@ -29,13 +29,12 @@ if (result) {
 ## 列出全部帧名
 
 ```cpp
-const auto graph = robot.frames().merged();
-for (const auto& name : graph.frames()) {
+for (const auto& name : robot.frames().list_frames()) {
     std::cout << name << '\n';
 }
+const auto tree = robot.frames().tree();
+std::cout << tree.left_tcp() << ' ' << tree.right_tcp() << '\n';
 ```
-
-C++ 没有 `list_frames()`，用 `merged().frames()` 代替。
 
 ## 写入一条临时边
 
@@ -48,7 +47,9 @@ edge.publisher = "my_app";
 edge.history.push_back({0, 0.5, 0.0, 0.3, 0.0, 0.0, 0.0, 1.0});
 // Sample 字段顺序：stamp_ns, tx, ty, tz, qx, qy, qz, qw
 
-auto status = robot.frames().set_frame(edge);
+auto status = robot.frames().set_frame(edge);   // 本地覆盖
+robot.frames().set_tool("right", edge);          // side 为 "left" / "right"
+robot.frames().set_default_tool("right", "");    // 空串表示法兰，不写边
 ```
 
 ## 作用域内覆盖
@@ -63,15 +64,11 @@ auto status = robot.frames().set_frame(edge);
 
 ## 等一个变换出现
 
-C++ 没有 `wait_for_transform`，自己轮询：
-
 ```cpp
-const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{5};
-while (std::chrono::steady_clock::now() < deadline) {
-    if (robot.frames().can_transform("left_tcp", "base_link")) {
-        break;
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds{100});
+auto ready = robot.frames().wait_for_transform(
+    "left_tcp", "base_link", std::chrono::seconds{5});
+if (ready) {
+    std::cout << ready.value.translation.z << '\n';
 }
 ```
 

@@ -3,7 +3,7 @@ title: Arms
 status: draft
 description: C++ dual-arm reference. ArmsProxy Commands have convenience and request overloads. Seven motion Operations take request objects only. Paired types are DualPose and DualJoints. Resource arms uses queue, and the manifest sets no default deadline.
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-24
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -19,7 +19,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   importPath="#include <fabot/capabilities/arms/arms_proxy.hpp>"
   summary="fabot::arms::ArmsProxy covers both arms in one call. Commands have convenience and request overloads. Seven motion Operations take a request object and share resource arms (queue). The manifest sets no default_timeout_ms."
   traits={[
-    { label: '27 Commands · Dual Overloads', kind: 'command' },
+    { label: '29 Commands · Dual Overloads', kind: 'command' },
     { label: '7 Operations · Request Objects', kind: 'operation' },
     { label: '2 Channels', kind: 'channel' },
   ]}
@@ -39,8 +39,8 @@ flowchart LR
 ```
 
 - **Paired data and null pointers**: `left` / `right` on `DualJointState`, `DualJoints`, `DualPose`, and both arc targets are `std::unique_ptr`. Check them before use. The two sides of `get_joint()` share one timestamp.
-- **Coupling and admittance**: `ArmsMode::COUPLED` keeps the relative end pose captured when coupling is enabled. `INDEPENDENT` tracks each side on its own. `ImpedanceMode::DISABLED` returns to stiff position control. `LOW` / `HIGH` are for admittance drag teaching.
-- **Frames and units**: an empty `frame_id` uses the slot base `arm_base`. An empty `end_frame` uses the active TCP, or the flange when no tool is mounted. Position is `m`, joint angles are `rad`, linear speed is `m/s`, angular speed is `rad/s`. Command timeouts are `std::chrono::milliseconds`. `duration` and `wait_timeout` are seconds (`double`). `pose_orientation_tolerance` is `1 - |dot(q, q_target)|`, not radians.
+- **Coupling and admittance**: `ArmsMode::COUPLED` keeps the relative end pose captured when coupling is enabled. `INDEPENDENT` tracks each side on its own. `ImpedanceMode::DISABLED` returns to stiff position control. `LOW` / `HIGH` select joint-impedance drag. On the current controller both read back as `HIGH` and do not change stiffness.
+- **Frames and units**: `base_frame()` returns `arm_base`; an empty `frame_id` uses that base. An empty `end_frame` uses the active TCP, or the flange when no tool is mounted. Position is `m`, joint angles are `rad`, linear speed is `m/s`, angular speed is `rad/s`. Command timeouts are `std::chrono::milliseconds`. `duration` and `wait_timeout` are seconds (`double`). `pose_orientation_tolerance` is `1 - |dot(q, q_target)|`, not radians.
 - **Call shape**: each Command has a convenience overload (`ArmsMode`, `double`, `DualPose`, …) and a request overload (`Mode`, `Float64`, `Impedance`, …). Operations take only `const Request&`. Handles expose `id()`, `get()`, `cancel()`, and `on_event(...)`. Channels push `std::variant<Frame, OperationError>` through `on_frame`.
 - **Resource**: the seven `move_*` calls take `arms` with policy `queue`. `default_timeout_ms` is empty, so the call has no deadline. Queries, mode, brake, limits, and `servo_pose` do not take the lock.
 
@@ -111,6 +111,7 @@ int main() {
 | [Velocity and acceleration limits (12 commands)](#motion-limits--default-duration) | <ApiBadge kind="command" /> | `2000 ms` | Convenience returns `double`; request overload returns `Float64` |
 | [Jerk and default duration (4 commands)](#motion-limits--default-duration) | <ApiBadge kind="command" /> | `1000 ms` | Joint jerk and the `TimingMode::DEFAULT` duration |
 | [`get_arrival_thresholds`](#get_arrival_thresholds) / [`set_arrival_thresholds`](#set_arrival_thresholds) | <ApiBadge kind="command" /> | `1000 ms` | Read or replace [`ArrivalThresholds`](#arrivalthresholds) (memory only) |
+| [`get_cartesian_impedance`](#get_cartesian_impedance) / [`set_cartesian_impedance`](#set_cartesian_impedance) | <ApiBadge kind="command" /> | `2000 / 7000 ms` | Convenience returns `std::vector<double>`; request overload returns `CartesianImpedance` |
 
 ### Real-time Servo
 
@@ -318,13 +319,13 @@ const double default_s = robot.arms().get_default_duration();
 
 <ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
 
-Replace the arrival thresholds and return the applied values. The write stays in memory. The orientation default is `0.05`, measured as `1 - |dot(q, q_target)|`.
+Replace the arrival thresholds and return the applied values. The write stays in memory. The orientation default is `0.635`, measured as `1 - |dot(q, q_target)|`.
 
 ```cpp
 [[nodiscard]] ::fabot::arms::ArrivalThresholds set_arrival_thresholds(
     double joint_tolerance = 0.02,
     double pose_position_tolerance = 0.02,
-    double pose_orientation_tolerance = 0.05,
+    double pose_orientation_tolerance = 0.635,
     double wait_timeout = 5.0,
     std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
 
@@ -334,6 +335,35 @@ Replace the arrival thresholds and return the applied values. The write stays in
 ```
 
 **Returns**: [`ArrivalThresholds`](#arrivalthresholds)
+
+#### get_cartesian_impedance
+
+<ApiMetaBar kind="command" timeout="2000 ms" overloads="2 overloads" />
+
+```cpp
+[[nodiscard]] std::vector<double> get_cartesian_impedance(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{2000}) const;
+
+[[nodiscard]] ::fabot::arms::CartesianImpedance get_cartesian_impedance(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{2000}) const;
+```
+
+#### set_cartesian_impedance
+
+<ApiMetaBar kind="command" timeout="7000 ms" overloads="2 overloads" />
+
+A write requires `HOLD`. The first three axes are in `(0, 3000]`; the last three are in `(0, 300]`.
+
+```cpp
+[[nodiscard]] std::vector<double> set_cartesian_impedance(
+    const std::vector<double>& stiffness,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{7000}) const;
+
+[[nodiscard]] ::fabot::arms::CartesianImpedance set_cartesian_impedance(
+    const ::fabot::arms::CartesianImpedance& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{7000}) const;
+```
 
 ### Real-time Servo
 
@@ -354,7 +384,14 @@ Replace the arrival thresholds and return the applied values. The write stays in
 [[nodiscard]] ::fabot::arms::DualPose servo_pose(
     const ::fabot::arms::DualPose& request,
     std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::arms::DualPose servo_pose(
+    const ::fabot::arms::DualPose& request,
+    const std::string& end_frame,
+    std::chrono::milliseconds timeout) const;
 ```
+
+An empty `end_frame` sends the original request. `servo_pose(request, {})` still treats `{}` as the timeout.
 
 ### Motion Operations
 
@@ -520,8 +557,8 @@ Callbacks run on the SDK I/O thread. Keep them short and do not call blocking pr
 | Value | Number | Description |
 |-------|--------|-------------|
 | `DISABLED` | `0` | Admittance off; stiff position control |
-| `LOW` | `1` | Low-stiffness admittance |
-| `HIGH` | `2` | High-stiffness admittance |
+| `LOW` | `1` | Joint-impedance drag |
+| `HIGH` | `2` | Joint-impedance drag. On the current controller this and `LOW` both read back as `HIGH` and do not change stiffness |
 
 ### Mode
 
@@ -529,7 +566,11 @@ Request-overload wrapper. Field `mode`, default `ArmsMode::INDEPENDENT`.
 
 ### Impedance
 
-Request-overload wrapper. Field `mode`, default `ImpedanceMode::DISABLED`.
+Request-overload wrapper. Field `mode`, default `ImpedanceMode::DISABLED`. A single-arm call checks that arm only; the dual-arm call requires matching feedback from both sides.
+
+### CartesianImpedance
+
+Field `stiffness` (`std::vector<double>`) must contain six values.
 
 ### BrakeOpen
 
@@ -568,7 +609,7 @@ Request for `set_brake`. Field `open`, default `false`.
 |-------|------|---------|-------------|
 | `joint_tolerance` | `double` | `0.02` | Joint tolerance (rad) |
 | `pose_position_tolerance` | `double` | `0.02` | Position tolerance (m) |
-| `pose_orientation_tolerance` | `double` | `0.05` | Orientation tolerance, `1 - \|dot(q, q_target)\|` |
+| `pose_orientation_tolerance` | `double` | `0.635` | Orientation tolerance, `1 - \|dot(q, q_target)\|` |
 | `wait_timeout` | `double` | `5.0` | Extra arrival wait (s) |
 
 ### JointMove
@@ -577,6 +618,7 @@ Request for `set_brake`. Field `open`, default `false`.
 |-------|------|---------|-------------|
 | `target` | `std::unique_ptr<DualJoints>` | null | Left and right joint targets |
 | `tolerance` | `double` | `0.0` | Joint tolerance (rad). `0` uses the default |
+| `left_tolerance` / `right_tolerance` | `double` | `0.0` | Per-arm joint L2 (rad). `0` uses `tolerance`. Any side above 0 switches arrival to a per-arm L2 |
 | `mode` / `duration` / `wait_timeout` / `velocity` / `acceleration` / `jerk` | see above | `DEFAULT` / `0.0` | Shared timing fields |
 
 ### JointPath
@@ -585,6 +627,7 @@ Request for `set_brake`. Field `open`, default `false`.
 |-------|------|---------|-------------|
 | `waypoints` | `std::vector<std::unique_ptr<DualJoints>>` | empty | At least 2 waypoints |
 | `tolerance` | `double` | `0.0` | Final joint tolerance |
+| `left_tolerance` / `right_tolerance` | `double` | `0.0` | Same as [`JointMove`](#jointmove) |
 | `mode` / `duration` / `wait_timeout` / `velocity` / `acceleration` / `jerk` | see above | `DEFAULT` / `0.0` | Shared timing fields |
 
 ### PoseMove
@@ -594,6 +637,7 @@ Request for `set_brake`. Field `open`, default `false`.
 | `target` | `std::unique_ptr<DualPose>` | null | Absolute poses for both ends |
 | `end_frame` | `std::string` | `""` | Controlled end |
 | `position_tolerance` / `orientation_tolerance` | `double` | `0.0` | Position (m) and orientation tolerance. `0` uses the default |
+| `left_position_tolerance` / `left_orientation_tolerance` / `right_position_tolerance` / `right_orientation_tolerance` | `double` | `0.0` | Per-arm arrival. `0` uses the shared value. Per-arm orientation is a rotation angle in radians |
 | `mode` / `duration` / `wait_timeout` / `velocity` / `acceleration` / `jerk` | see above | `DEFAULT` / `0.0` | Shared timing fields |
 
 ### PoseRelative
@@ -605,7 +649,7 @@ Fields match [`PoseMove`](#posemove). `target` is an increment from the current 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `waypoints` | `std::vector<std::unique_ptr<DualPose>>` | empty | At least 2 waypoints, each may carry `frame_id` |
-| `end_frame` / `position_tolerance` / `orientation_tolerance` | `std::string` / `double` | `""` / `0.0` | Same as [`PoseMove`](#posemove) |
+| `end_frame` / `position_tolerance` / `orientation_tolerance` | `std::string` / `double` | `""` / `0.0` | Same as [`PoseMove`](#posemove), including per-side tolerances |
 | `mode` / `duration` / `wait_timeout` / `velocity` / `acceleration` / `jerk` | see above | `DEFAULT` / `0.0` | Shared timing fields |
 
 ### PoseArcByPointsMove
@@ -613,7 +657,7 @@ Fields match [`PoseMove`](#posemove). `target` is an increment from the current 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `target` | `std::unique_ptr<DualPoseArcByPoints>` | null | Paired three-point arcs |
-| `end_frame` / `position_tolerance` / `orientation_tolerance` | `std::string` / `double` | `""` / `0.0` | Same as [`PoseMove`](#posemove) |
+| `end_frame` / `position_tolerance` / `orientation_tolerance` | `std::string` / `double` | `""` / `0.0` | Same as [`PoseMove`](#posemove), including per-side tolerances |
 | `mode` / `duration` / `wait_timeout` / `velocity` / `acceleration` / `jerk` | see above | `DEFAULT` / `0.0` | Shared timing fields |
 
 ### PoseArcByCenterMove
@@ -621,7 +665,7 @@ Fields match [`PoseMove`](#posemove). `target` is an increment from the current 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `target` | `std::unique_ptr<DualPoseArcByCenter>` | null | Paired center arcs |
-| `end_frame` / `position_tolerance` / `orientation_tolerance` | `std::string` / `double` | `""` / `0.0` | Same as [`PoseMove`](#posemove) |
+| `end_frame` / `position_tolerance` / `orientation_tolerance` | `std::string` / `double` | `""` / `0.0` | Same as [`PoseMove`](#posemove), including per-side tolerances |
 | `mode` / `duration` / `wait_timeout` / `velocity` / `acceleration` / `jerk` | see above | `DEFAULT` / `0.0` | Shared timing fields |
 
 ## Status, Faults & Concurrency

@@ -1,24 +1,24 @@
 ---
 title: C++ API Reference Overview
 status: draft
-description: An overview of the fabot C++ SDK (fabot::Robot) API reference — 24 slot proxies across 16 capability modules, the skills / strategies / services / environments entries, typed configuration and mock, plus the shared proxy skeleton.
+description: An overview of the fabot C++ SDK (fabot::Robot) API reference — 23 slot proxies across 15 capability modules, the skills / strategies / services / environments entries, typed configuration and mock, plus the shared proxy skeleton.
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-25
 ---
 
 # C++ API Reference Overview
 
 This reference covers every public C++ SDK interface. The entries mirror Python's:
 
-| Entry | Form | Count | Access |
-|-------|------|-------|--------|
-| Capability | A robot-side domain feature unit installed in a slot | 16 modules / 24 slots | `robot.<slot>()` |
-| Skill | A higher-level semantic unit built from several capabilities | 2 | `robot.skills().<name>()` |
-| Strategy | A switchable robot-side behaviour policy | 1 | `robot.strategies().<name>()` |
-| Service | A resident robot process exposing lifecycle and config | 4 | `robot.services().<name>()` |
-| Environment | A config-only runtime domain | 1 | `robot.environments().<name>()` |
+| Entry | Form | Public names | Access |
+|-------|------|--------------|--------|
+| Capability | A robot-side domain feature unit installed in a slot | 15 modules / 23 slots | `robot.<slot>()` |
+| Skill | A higher-level semantic unit built from several capabilities | `camera_sync`, `frame_align`, `voice_aiui`, `joystick_teleop`, `vr_teleop`, `dataset_record` | `robot.skills().<name>()` |
+| Strategy | E-stop recovery configuration | `recovery_strategy` | `robot.strategies().recovery_strategy()` |
+| Service | A resident robot process | `ros2`, `obs_collector`, `host`, `tf`, `urdf`, `ocs2`, `xrt` | `robot.services().<name>()` |
+| Environment | A config-only runtime domain | `environments.ros2` | `robot.environments().ros2()` |
 
-Plus the non-slot robot entry `fabot::Robot` (connection, state, e-stop, logs, metrics, events, frames, config) and typed configuration via `RobotConfig` / `SlotBinding`.
+Plus the non-slot robot entry `fabot::Robot` (connection, `status()`, `info()`, e-stop, logs, metrics, events, `frames()`, `urdf()`, `align()`, `scenarios()`, `strategies()`, config) and typed configuration via `RobotConfig` / `SlotBinding`. The SDK version is the static `fabot::Robot::sdk_version()`; the system version is `robot.info().system_version`.
 
 :::note Relationship to Python
 Both SDKs share one version line and largely the same type and method names. The C++-specific trade-offs (`Result` / `Future`, request objects for motion, frames gaps) are collected in [Differences from Python](../usage/testing/migration.md); read that page before this one.
@@ -32,6 +32,15 @@ Both SDKs share one version line and largely the same type and method names. The
 | Understand `Result` / `Future`, the error model, Operations and Channels | [Core Types](../usage/basics/commands-operations.md) |
 | Look up enums and state / log / metric / self-check structs | [Core Types and Enums](./types.md) |
 | Do coordinate transforms or write frames | [Frames](./frames.md) |
+| Align several data streams by frame | [Frame Alignment FrameAlign](./skills/frame_align.md) |
+| Joystick teleoperation | [joystick_teleop](./skills/joystick_teleop.md) |
+| VR teleoperation | [vr_teleop](./skills/vr_teleop.md) |
+| Record a dataset | [dataset_record](./skills/dataset_record.md) |
+| Start or stop the XRT service | [xrt](./services/xrt.md) |
+| Read the scenario library, preview and apply a deployment | [The Robot Facade · scenarios](./robot.md#scenarios) |
+| Host diagnostics, staged motion settings and apply | [Host Service](./services/host.md) |
+| Query or edit frame edges, tools, calibration and the dynamic stream | [Frame Service Tf](./services/tf.md) |
+| Load the current URDF on demand | [Model Resources Urdf](./services/urdf.md) |
 | Run the full flow without hardware | [Mock](../examples/mock.md) |
 | Find a capability's methods, default timeouts and channels | The module pages below |
 | Configure slot bindings, skill / service switches | [Skills, Services and Typed Configuration](../usage/configuration/services.md) |
@@ -52,7 +61,6 @@ Capabilities are reached through `Robot`'s slot accessors, each returning a refe
 | Motion | `robot.motion()` | `motion` | [Lower Body and Whole-Robot](./motion.md) |
 | Chassis | `robot.chassis()` | `chassis` | [Lower Body and Whole-Robot](./motion.md) |
 | Lift | `robot.lift()` | `lift` | [Lower Body and Whole-Robot](./motion.md) |
-| Teleop | `robot.teleop()` | `teleop` | [Lower Body and Whole-Robot](./motion.md) |
 | Gripper | `robot.left_gripper()` / `robot.right_gripper()` | `gripper` | [End Effectors](./gripper.md) |
 | Hand | `robot.left_hand()` / `robot.right_hand()` | `hand` | [End Effectors](./gripper.md) |
 
@@ -71,6 +79,8 @@ Capabilities are reached through `Robot`'s slot accessors, each returning a refe
 | Light | `robot.light()` | `light` | [Interaction](./screen.md) |
 | Power | `robot.power_1()` / `robot.power_2()` | `power` | [IO and Power](./io.md) |
 | IO | `robot.io()` | `io` | [IO and Power](./io.md) |
+
+The old `teleop` capability slot is gone; see [teleop](./teleop.md). Joystick and VR teleoperation now go through [`joystick_teleop`](./skills/joystick_teleop.md) / [`vr_teleop`](./skills/vr_teleop.md).
 
 ## The shared proxy skeleton
 
@@ -109,6 +119,6 @@ Shared Proxy members are folded into a disclosure, not repeated under every meth
 
 ## Documented SDK baseline
 
-This site documents **fabot-sdk 1.2.0-dev.16**. When a page and your installed package disagree, the installed headers win: `Robot::sdk_version()` and `FABOT_SDK_VERSION` in `<fabot/version.hpp>` report the actual version.
+This site documents **fabot-sdk 1.2.0-dev.19**. When a page and your installed package disagree, the installed headers win: `Robot::sdk_version()` and `FABOT_SDK_VERSION` in `<fabot/version.hpp>` report the actual version.
 
 After adding or changing an interface, run `npm run check:api:cpp` to verify that every heading name in the docs really exists in the generated headers.

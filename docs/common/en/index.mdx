@@ -2,7 +2,7 @@
 title: Fabot SDK Documentation
 status: draft
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-25
 head:
   - - meta
     - httpEquiv: refresh
@@ -20,7 +20,7 @@ The fabot SDK is a client development kit for integrators. It runs inside your a
 
 Both talk to the robot control plane over Zenoh native plus FlatBuffers and **do not depend on ROS**, so they run on any host that meets the dependencies. The software on the robot host that provides the control plane (the **robot system**) normally ships with the robot; its install, configuration and on-site operations have their own pages.
 
-This site documents SDK **1.2.0-dev.16**. When it disagrees with your installation, `fabot.__version__` / `Robot::sdk_version()` wins — see [Version Compatibility](./robot-system/compatibility.md).
+This site documents SDK **1.2.0-dev.19**. When it disagrees with your installation, `fabot.__version__` / `Robot::sdk_version()` wins — see [Version Compatibility](./robot-system/compatibility.md).
 
 ## Pick your language
 
@@ -44,8 +44,8 @@ Whichever language you pick, the capability model is the same:
 
 | Concept | Meaning |
 |---------|---------|
-| **Capability** | A domain feature unit on the robot, installed into a slot. 16 modules across 24 slots: arms, chassis, cameras, voice, IO, and more |
-| **Skill** | A higher-level semantic unit composed from several capabilities: multi-camera time sync, voice transcription and intent |
+| **Capability** | A domain feature unit on the robot, installed into a slot. 15 modules across 23 slots: arms, chassis, cameras, voice, IO, and more |
+| **Skill** | A higher-level semantic unit composed from several capabilities: multi-camera time sync, frame alignment, voice transcription and intent, joystick / VR teleoperation, dataset recording |
 | **Platform service** | A resident robot-side process; the SDK only manages its lifecycle and config |
 | **Robot entries** | Connection, state, e-stop, logs, metrics, events, frames, whole-robot config |
 
@@ -60,11 +60,11 @@ from fabot import Robot
 
 with Robot.connect("127.0.0.1", 7557) as robot:   # on the same host: Robot.connect()
     robot.wait_ready()
-    print(robot.version(), robot.sdk_version)
+    print(robot.info().system_version, robot.sdk_version)
 ```
 
 ```console
-1.2.0-dev.16 1.2.0-dev.16
+1.2.0-dev.19 1.2.0-dev.19
 ```
 
 The C++ equivalent (`connect` returns `Future<Result<Robot>>`):
@@ -76,7 +76,7 @@ if (!result) {
 }
 auto robot = std::move(result.value());
 robot.wait_ready();
-std::cout << robot.version() << ' ' << fabot::Robot::sdk_version() << '\n';
+std::cout << robot.info().system_version << ' ' << fabot::Robot::sdk_version() << '\n';
 ```
 
 No robot at hand? `Robot.mock()` / `Robot::mock()` opens no transport — see [Python Mock](./python/usage/testing/mock.md) and [C++ Mock](./cpp/usage/testing/mock.md).

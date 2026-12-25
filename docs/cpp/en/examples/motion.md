@@ -2,12 +2,12 @@
 title: Motion Example
 status: draft
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-24
 ---
 
 # Motion Example
 
-Whole-body motion regime, joint and pose targets, homing and presets through `robot.motion()`. `MotionMode` is the control regime — not the run state from `robot.state()`.
+Whole-body motion regime, joint and pose targets, homing and presets through `robot.motion()`. `MotionMode` is the control regime — not the run state (`mode` / `health`) on the whole-robot `robot.status()` snapshot.
 
 > This page pairs with the [Python example](../../python/reference/motion.md). The full API table is in [Motion Example](../reference/motion.md).
 
@@ -46,7 +46,25 @@ auto op = robot.motion().move_joint(move);
 ```cpp
 const auto com = robot.motion().get_center_of_mass();
 const auto wbc = robot.motion().get_wbc_state();
-std::cout << "com z=" << com.z << '\n';
+if (com.position) {
+    std::cout << "com z=" << com.position->z << '\n';
+}
+std::cout << wbc.home_joint_reference_enabled << ' ' << wbc.head_midpoint_gaze_active << '\n';
+```
+
+## Control owner, stack, and Home joint reference
+
+```cpp
+const auto owner = robot.motion().get_control_owner();
+const auto stack = robot.motion().get_active_stack();
+const auto caps = robot.motion().get_wbc_capabilities();
+robot.motion().set_home_joint_reference(true);
+
+fabot::types::Pose3d left;
+left.qw = 1.0;
+fabot::types::Pose3d right = left;
+fabot::types::Pose3d body = left;
+robot.motion().servo_pose(left, right, body, "tool_tip");
 ```
 
 ## See also

@@ -3,7 +3,7 @@ title: 灵巧手 Hand
 status: draft
 description: 灵巧手能力参考：左右手同一套 API、各自独立；开合度 0 为关闭配置、1 为打开配置，并按控制器关节顺序排列。17 个 Command、3 个 Operation、3 路通道；运动 Operation 占用资源 hand（queue）。到位等待缺省 10 秒，速度 / 力写入超时 8000 ms。
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-16
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -83,7 +83,7 @@ with Robot.connect() as robot:
 | 入口 | 类型 | 默认超时 | 说明 |
 |------|------|----------|------|
 | [`get_opening`](#get_opening) | <ApiBadge kind="command" /> | `1000 ms` | 读取各关节开合度（`0` 关 / `1` 开） |
-| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | 读取关节位置、速度、力矩（别名 `get_joints`） |
+| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | 读取关节位置、速度、力矩 |
 | [`get_tactile`](#get_tactile) | <ApiBadge kind="command" /> | `1000 ms` | 读取五指触觉阵列 |
 
 ### 限值、阈值与伺服
@@ -132,9 +132,9 @@ get_opening(*, timeout_ms: int = 1000) -> list[float]
 
 #### get_joint
 
-<ApiMetaBar kind="command" timeout="1000 ms" alias="get_joints" />
+<ApiMetaBar kind="command" timeout="1000 ms" />
 
-读取当前关节采样：位置（弧度）、速度、力矩与时间戳。`get_joints` 是同一方法的别名。
+读取当前关节采样：位置（弧度）、速度、力矩与时间戳。
 
 ```python
 get_joint(*, timeout_ms: int = 1000) -> JointState

@@ -3,7 +3,7 @@ title: 躯干 Body
 status: draft
 description: 躯干能力参考：4 自由度关节目标、腰部简并平面位姿（x 前探 / z 升降 / phi 俯仰）、腰部速度伺服与 BodyMode 约束。槽位 robot.body；运动 Operation 占用资源 body（queue），默认时限 60 秒。
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-24
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -19,7 +19,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   importPath="from fabot.capabilities.body import BodyMode, WaistPose, WaistTwist, ArrivalThresholds"
   summary="躯干（腰部）控制：关节目标、简并平面位姿与速度伺服，以及全身控制下的躯干约束模式。6 个运动 Operation 占用资源 body（queue），默认时限 60 秒。"
   traits={[
-    { label: '24 Commands', kind: 'command' },
+    { label: '25 Commands', kind: 'command' },
     { label: '6 Operations', kind: 'operation' },
     { label: '2 Channels', kind: 'channel' },
     { label: '1 坐标系属性', kind: 'property' },
@@ -33,7 +33,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
 ```mermaid
 flowchart LR
     Read["状态、模式与限值\nCommand · 无锁"] --> Ctrl["躯干控制器"]
-    Servo["腰部伺服\nservo_pose / servo_waist_twist\nCommand · 无锁"] --> Ctrl
+    Servo["腰部伺服\nservo_pose / servo_twist / servo_waist_twist\nCommand · 无锁"] --> Ctrl
     Motion["关节与腰部运动\nmove_joint / move_waist / move_pose\nOperation"] --> Queue["资源锁 body（queue，60 s）"]
     Queue --> Ctrl
     Ctrl --> Streams["数据通道\njoint / pose"]
@@ -74,7 +74,7 @@ with Robot.connect() as robot:
 
 | 入口 | 类型 | 默认超时 | 说明 |
 |------|------|----------|------|
-| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | 读取躯干关节采样（别名 `get_joints`） |
+| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | 读取躯干关节采样 |
 | [`get_pose`](#get_pose) | <ApiBadge kind="command" /> | `1000 ms` | 读取躯干位姿 `Pose3d` |
 | [`get_mode`](#get_mode) / [`set_mode`](#set_mode) | <ApiBadge kind="command" /> | `1000 ms` | 读取或切换 `BodyMode` |
 
@@ -91,6 +91,7 @@ with Robot.connect() as robot:
 |------|------|----------|------|
 | [`servo_waist_twist`](#servo_waist_twist) | <ApiBadge kind="command" /> | `1000 ms` | 腰部速度伺服，三个比例都在 [-1, 1] |
 | [`servo_pose`](#servo_pose) | <ApiBadge kind="command" /> | `1000 ms` | 下发一次位姿目标，返回生效位姿 |
+| [`servo_twist`](#servo_twist) | <ApiBadge kind="command" /> | `1000 ms` | 下发一次末端速度伺服目标 |
 
 ### 长时运动、通道与事件
 
@@ -119,7 +120,7 @@ with Robot.connect() as robot:
 
 #### get_joint
 
-<ApiMetaBar kind="command" timeout="1000 ms" alias="get_joints" />
+<ApiMetaBar kind="command" timeout="1000 ms" />
 
 读取躯干关节采样：位置（弧度）、速度、力矩与时间戳。
 
@@ -273,6 +274,7 @@ servo_pose(
     qw: float = 1.0,
     frame_id: str = "",
     stamp_ns: int = 0,
+    end_frame: str = "",
     timeout_ms: int = 1000,
 ) -> Pose3d
 ```
@@ -284,9 +286,37 @@ servo_pose(
 | `qx` / `qy` / `qz` / `qw` | `float` | `0.0` / `0.0` / `0.0` / `1.0` | 姿态四元数 |
 | `frame_id` | `str` | `""` | 参考系；空串为槽位基准 |
 | `stamp_ns` | `int` | `0` | 目标时刻（纳秒）；`0` 表示最新 |
+| `end_frame` | `str` | `""` | 受控末端；空串发送原请求，缺省当前 TCP 或法兰 |
 | `timeout_ms` | `int` | `1000` | 调用超时（毫秒） |
 
 **返回**：[`Pose3d`](./types.md)
+
+#### servo_twist
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+下发一次末端速度伺服目标，返回实际生效速度。
+
+```python
+servo_twist(
+    *,
+    linear: Vector3d,
+    angular: Vector3d,
+    frame_id: str = "",
+    stamp_ns: int = 0,
+    timeout_ms: int = 1000,
+) -> Twist3d
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `linear` | `Vector3d` | <ApiBadge kind="required" /> | 线速度（m/s） |
+| `angular` | `Vector3d` | <ApiBadge kind="required" /> | 角速度（rad/s） |
+| `frame_id` | `str` | `""` | 参考系；空串为槽位基准 |
+| `stamp_ns` | `int` | `0` | 目标时刻（纳秒）；`0` 表示最新 |
+| `timeout_ms` | `int` | `1000` | 调用超时（毫秒） |
+
+**返回**：[`Twist3d`](./types.md)
 
 ### 长时运动操作
 
@@ -569,7 +599,7 @@ with robot.body.joint(qos_profile="latest") as ch:
 
 | 资源 | 策略 | 默认时限 | 占用成员 | 不占资源 |
 |------|------|----------|----------|----------|
-| `body` | `queue` | `60000 ms` | 全部 6 个 `move_*` | 查询、模式、限值、到位阈值、`servo_pose`、`servo_waist_twist` |
+| `body` | `queue` | `60000 ms` | 全部 6 个 `move_*` | 查询、模式、限值、到位阈值、`servo_pose`、`servo_twist`、`servo_waist_twist` |
 
 同一把锁上的运动按提交顺序排队，均可 `cancel()`。
 

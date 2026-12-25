@@ -2,7 +2,7 @@
 title: 第一个程序（Python）
 status: draft
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-25
 ---
 
 # 第一个程序（Python）
@@ -26,24 +26,24 @@ from fabot import Robot
 # 本机使用也可以省略地址：Robot.connect()
 with Robot.connect("127.0.0.1", 7557) as robot:
     robot.wait_ready()
-    print("平台版本:", robot.version())
+    print("系统版本:", robot.info().system_version)
     print("SDK 版本:", robot.sdk_version)
-    state = robot.state()
-    print("运行模式:", state.mode.name, "健康度:", state.health.name)
+    status = robot.status()
+    print("运行模式:", status.mode.name, "健康度:", status.health.name)
 # 退出 with 时自动 close()
 ```
 
 预期输出形如：
 
 ```console
-平台版本: 1.2.0-dev.16
-SDK 版本: 1.2.0-dev.16
+系统版本: 1.2.0-dev.19
+SDK 版本: 1.2.0-dev.19
 运行模式: Idle 健康度: Normal
 ```
 
 `mode` / `health` 的具体取值随现场状态变化；能打印出来就说明连接、槽位解析与整机查询都正常。这一步失败请直接看 [故障排除](../troubleshooting.md)。
 
-用 `Robot.mock()` 跑这段时，`version()` 返回哨兵 `0.0.0`、`mode` / `health` 是 `Unknown`，这是 Mock 的正常表现，不是故障。
+用 `Robot.mock()` 跑这段时，`info().system_version` 是哨兵 `0.0.0`，`status()` 的 `mode` 是 `Idle`、`health` 是 `Normal`。`sdk_version` 仍是本机 SDK 版本。这是 Mock 的正常表现，不是故障。
 
 ## 第二段：探测这台机器人有什么
 
@@ -57,7 +57,7 @@ with Robot.connect("127.0.0.1", 7557) as robot:
         print(f"{slot_id:22s} adapter={proxy.has_adapter!s:5s} lifecycle={lc.lifecycle.name}")
 ```
 
-预期输出是 24 行左右，每行一个槽位。`adapter=True` 且 `lifecycle=Active` 的槽位才适合直接调用；`adapter=False` 说明这台机器人没装该能力，后续调用会失败或超时。
+预期输出是 23 行左右，每行一个槽位。`adapter=True` 且 `lifecycle=Active` 的槽位才适合直接调用；`adapter=False` 说明这台机器人没装该能力，后续调用会失败或超时。
 
 ## 第三段：调用两个能力
 
@@ -97,8 +97,8 @@ with Robot.connect("127.0.0.1", 7557) as robot:
 
 - `Robot.connect(host, port)`：按控制面端点建立连接；本机使用（SDK 与控制面同主机）时省略参数写成 `Robot.connect()`，由默认配置自动发现端点。`with` 确保退出时自动 `close()`。其他连接方式（`from_endpoint` / `from_config` / `mock`）与 `ClientOptions` 见 [连接与 Robot 入口](../usage/basics/connection.md)。
 - `wait_ready()`：阻塞等待**已绑定、已启用且标记为必需**的槽位就绪；未绑定或非必需的槽位会被跳过，不会阻塞也不会报错。单槽位等待上限由 `ClientOptions.resolve_timeout_ms` 控制。这也是第二段要自己探测槽位的原因。
-- `version()` 返回平台版本字符串，`sdk_version` 是本机 SDK 版本；`state()` 返回 `RobotState` 快照，`mode` 是运行模式（`RobotMode`）、`health` 是健康度（`HealthState`），见 [状态、故障与生命周期](../usage/data/status-faults.md)。两者都是 `IntEnum`：直接打印得到数字，取 `.name` 才是 `Idle` / `Normal` 这类名字。
-- `robot.slots` 是槽位 id 到 Proxy 的字典，共 24 项；`has_adapter` 与 `lifecycle()` 是判断「能不能调」的两个最直接入口。完整清单见 [Robot 入口](../reference/robot.md#slots)。
+- `info().system_version` 是机器人系统版本，`sdk_version` 是本机 SDK 版本（属性，不要加括号）；`status()` 返回 `RobotStatus`，同时带运行态和部分槽位状态袋。`mode` 是运行模式（`RobotMode`）、`health` 是健康度（`HealthState`），见 [状态、故障与生命周期](../usage/data/status-faults.md)。两者都是 `IntEnum`：直接打印得到数字，取 `.name` 才是 `Idle` / `Normal` 这类名字。
+- `robot.slots` 是槽位 id 到 Proxy 的字典，共 23 项；`has_adapter` 与 `lifecycle()` 是判断「能不能调」的两个最直接入口。完整清单见 [Robot 入口](../reference/robot.md#slots)。
 - 读写一条线前须先 `acquire`，用完后 `release`（放在 `finally` 里，异常时也能释放）。线由芯片 + 片内线号定位，字段细节见参考页 [面屏 Screen](../reference/screen.md) 与 [IO](../reference/io.md)。
 - 槽位未绑定时能力方法仍会下发，由平台返回失败或超时；`get_config()` / `as_adapter()` 则会抛 `AdapterUnbound`。错误类型与处理见 [错误处理](../usage/diagnostics/errors.md)。
 

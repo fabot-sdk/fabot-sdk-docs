@@ -2,7 +2,7 @@
 title: Installation Overview
 status: draft
 owner: fabot-core
-updated: 2026-11-20
+updated: 2026-12-24
 ---
 
 # Installation Overview
@@ -39,7 +39,8 @@ from fabot import Robot
 
 with Robot.connect("127.0.0.1", 7557) as robot:
     robot.wait_ready()
-    print(robot.version())
+    print(robot.sdk_version)
+    print(robot.info().system_version)
 ```
 
 When the control plane runs on this same host, omit the address: `Robot.connect()` discovers the endpoint from the default configuration.
@@ -48,7 +49,7 @@ Without a robot, use `Robot.mock()` to verify the installation and develop offli
 
 ## Robot system quick start
 
-On the robot host, unpack the release zip of the same version, run the installer, then start and check it:
+On the robot host, unpack the release zip of the same version and run the installer. A new installation enables `fabot.service` with workloads idle; after the checks, start workloads from the current configuration:
 
 ```console
 $ sudo ./fabot-install.sh

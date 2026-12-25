@@ -2,7 +2,7 @@
 title: 安装总览
 status: draft
 owner: fabot-core
-updated: 2026-11-20
+updated: 2026-12-24
 ---
 
 # 安装总览
@@ -39,7 +39,8 @@ from fabot import Robot
 
 with Robot.connect("127.0.0.1", 7557) as robot:
     robot.wait_ready()
-    print(robot.version())
+    print(robot.sdk_version)
+    print(robot.info().system_version)
 ```
 
 控制面就在本机时，也可以省略地址：`Robot.connect()` 按默认配置自动发现端点。
@@ -48,7 +49,7 @@ with Robot.connect("127.0.0.1", 7557) as robot:
 
 ## 机器人系统快速开始
 
-在机器人主机上解压同版本的发行 zip，执行安装脚本，然后启动并体检：
+在机器人主机上解压同版本的发行 zip，执行安装脚本。新装会启用 `fabot.service`，业务空闲；体检后按当前配置启动业务：
 
 ```console
 $ sudo ./fabot-install.sh

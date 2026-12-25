@@ -2,7 +2,7 @@
 title: 双臂示例
 status: draft
 owner: fabot-core
-updated: 2026-11-19
+updated: 2026-12-24
 ---
 
 # 双臂示例
@@ -99,4 +99,15 @@ try:
         print(frame.sequence, frame.payload.left.positions, frame.payload.right.positions)
 finally:
     ch.close()
+```
+
+## 笛卡尔刚度与位姿伺服
+
+```python
+from fabot.types import Pose3d
+
+print(robot.arms.get_cartesian_impedance())
+left_pose = Pose3d(x=0.30, y=0.20, z=0.40, qw=1.0, frame_id="arm_base")
+right_pose = Pose3d(x=0.30, y=-0.20, z=0.40, qw=1.0, frame_id="arm_base")
+robot.arms.servo_pose(left=left_pose, right=right_pose, end_frame="tool_tip")
 ```

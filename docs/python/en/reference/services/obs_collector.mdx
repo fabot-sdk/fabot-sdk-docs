@@ -3,7 +3,7 @@ title: Observability Collector ObsCollector
 status: draft
 description: "Observability collector reference. Quota, rotation, and retention for logs, metrics, events, and freeze snapshots. Entry point robot.services.obs_collector. The process reads config only at start, so stop() and start() after saving."
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-17
 ---
 
 import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
@@ -16,7 +16,7 @@ import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
   domain="—"
   version="0.1.0"
   importPath="from fabot.services.obs_collector import ObsCollectorConfig"
-  summary="Managed process that writes logs, metrics, events, and freeze snapshots to disk. The service identity has an id and a version and no capability domain. There are no business commands, channels, or resource locks."
+  summary="Managed process that writes logs, metrics, events, and freeze snapshots to disk. query_logs reads log history. query_metrics and query_metrics_page read metric history. get_store reads the storage snapshot. There is no data channel or resource lock."
   traits={[
     { label: 'Process control', kind: 'command' },
     { label: 'Config read/write', kind: 'property' },
@@ -25,7 +25,7 @@ import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
 
 ## Core Concepts & Storage Model
 
-`robot.services.obs_collector` is an `ObsCollectorServiceHandle`. It does not expose graph or ingest commands. The handle starts and stops the process and reads or writes `ObsCollectorConfig`.
+`robot.services.obs_collector` is an `ObsCollectorServiceHandle` and inherits `FabotObsCollectorProxy`. Start and stop plus `ObsCollectorConfig` control what lands on disk. `query_logs()` reads log history. `query_metrics()` and `query_metrics_page()` read metric history. `get_store()` reads disk usage and the freeze list. Attributes on those return objects are camelCase.
 
 ```mermaid
 flowchart LR
@@ -36,8 +36,8 @@ flowchart LR
 ```
 
 - **The process reads config only at start.** A successful `set_config()` means the saved config changed. Call `stop()` and then `start()` before the new process uses the new quota.
-- **The control timeout is fixed at 25000 ms** (`CONTROL_TIMEOUT_MS`). `start`, `stop`, and `restart` take no timeout argument.
-- **The data root is not a config field.** Query usage and freeze files with `robot.obs.store()`. See [Logs, Metrics & Observability](../../usage/diagnostics/observability.md).
+- **`start`, `stop`, and `restart` take no timeout argument.**
+- **The data root is not a config field.** Read usage and the freeze list with `get_store()`, log history with `query_logs()`, and metric history with `query_metrics()` and `query_metrics_page()`. Fields are in the sections below.
 - When the queue is full, records are dropped in this order: DEBUG/INFO logs, then metrics, then WARN/ERROR logs. A `queue_capacity` of `0` falls back to `8192` at start.
 
 ## Quick Start
@@ -58,11 +58,15 @@ with Robot.connect() as robot:
 
 | Entry | Kind | Default timeout | Resource | Description |
 |------|------|----------|--------|------|
-| [`start`](#start) | <ApiBadge kind="command" /> | `25000 ms` | — | Start the process and read config |
-| [`stop`](#stop) | <ApiBadge kind="command" /> | `25000 ms` | — | Stop the process |
-| [`restart`](#restart) | <ApiBadge kind="command" /> | `25000 ms` | — | Restart the process |
-| [`state`](#state) | <ApiBadge kind="command" /> | — | — | `ServiceState` |
+| [`start`](#start) | <ApiBadge kind="command" /> | — | — | Start the process and read config |
+| [`stop`](#stop) | <ApiBadge kind="command" /> | — | — | Stop the process |
+| [`restart`](#restart) | <ApiBadge kind="command" /> | — | — | Restart the process |
+| [`status`](#status) | <ApiBadge kind="command" /> | — | — | `ServiceState` |
 | [`is_running`](#is_running) | <ApiBadge kind="command" /> | — | — | Whether it is running |
+| [`query_logs`](#query_logs) | <ApiBadge kind="command" /> | `10000 ms` | — | Log history |
+| [`query_metrics`](#query_metrics) | <ApiBadge kind="command" /> | `10000 ms` | — | Metric history |
+| [`query_metrics_page`](#query_metrics_page) | <ApiBadge kind="command" /> | `10000 ms` | — | Paged metric history |
+| [`get_store`](#get_store) | <ApiBadge kind="command" /> | `10000 ms` | — | Storage snapshot |
 | [`get_config`](#get_config) | <ApiBadge kind="command" /> | — | — | Read config |
 | [`set_config`](#set_config) | <ApiBadge kind="command" /> | — | — | CAS commit |
 | [`edit_config`](#edit_config) | <ApiBadge kind="command" /> | — | — | Read, edit, write |
@@ -71,7 +75,7 @@ with Robot.connect() as robot:
 
 ### start
 
-<ApiMetaBar kind="command" timeout="25000 ms" />
+<ApiMetaBar kind="command" />
 
 ```python
 start() -> None
@@ -79,7 +83,7 @@ start() -> None
 
 ### stop
 
-<ApiMetaBar kind="command" timeout="25000 ms" />
+<ApiMetaBar kind="command" />
 
 ```python
 stop() -> None
@@ -89,18 +93,18 @@ Observability data stops landing on disk while the process is stopped.
 
 ### restart
 
-<ApiMetaBar kind="command" timeout="25000 ms" />
+<ApiMetaBar kind="command" />
 
 ```python
 restart() -> None
 ```
 
-### state
+### status
 
 <ApiMetaBar kind="command" />
 
 ```python
-state() -> ServiceState
+status() -> ServiceState
 ```
 
 When the platform has no row, the snapshot has `service_id` filled and the other fields at their defaults. Fields are listed in the [services overview](./index.md).
@@ -113,7 +117,111 @@ When the platform has no row, the snapshot has `service_id` filled and the other
 is_running() -> bool
 ```
 
-Equal to `state().is_running`.
+Equal to `status().is_running`.
+
+### query_logs
+
+<ApiMetaBar kind="command" timeout="10000 ms" />
+
+```python
+query_logs(*, unit: str = "", slot: str = "", min_level: str = "", limit: int = 200, timeout_ms: int = 10000) -> list[LogRecord]
+```
+
+An empty string skips that filter. `limit` defaults to 200.
+
+**Returns** a list of `LogRecord`. Attributes:
+
+| Attribute | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `tsUs` | `int` | `0` | Time, microseconds |
+| `level` | `str \| None` | `None` | Level |
+| `component` | `str \| None` | `None` | Component |
+| `action` | `str \| None` | `None` | Action |
+| `message` | `str \| None` | `None` | Text |
+| `traceId` | `str \| None` | `None` | Trace id |
+| `nodeId` | `str \| None` | `None` | Node |
+| `instanceId` | `str \| None` | `None` | Instance |
+| `componentId` | `str \| None` | `None` | Component id |
+| `method` | `str \| None` | `None` | Method |
+| `operationId` | `str \| None` | `None` | Operation id |
+| `channelId` | `str \| None` | `None` | Channel id |
+| `errorCategory` | `str \| None` | `None` | Error category |
+| `attrs` | `list \| None` | `None` | Extra key-value pairs |
+| `identity` | object or `None` | `None` | Record identity |
+| `code` | `int` | `0` | Code |
+| `src` | `str \| None` | `None` | Source |
+| `seq` | `int` | `0` | Sequence |
+| `isRaw` | `bool` | `False` | Whether the record is raw |
+
+### query_metrics
+
+<ApiMetaBar kind="command" timeout="10000 ms" />
+
+```python
+query_metrics(*, unit: str = "", name: str = "", limit: int = 200, timeout_ms: int = 10000) -> list[MetricRecord]
+```
+
+Returns the newest matching samples in chronological order. An empty `unit` or `name` skips that filter. `limit` defaults to 200. The collector also caps the encoded reply size.
+
+The annotation says `list[MetricRecord]`. Each runtime element is a table object with camelCase attributes, not the `MetricRecord` dataclass used by `robot.metrics`. The dataclass uses `ts_us` and `metric_type`; these objects use `tsUs` and `type`.
+
+**Returns** a list of those table objects. Attributes:
+
+| Attribute | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `tsUs` | `int` | `0` | Sample time, microseconds |
+| `name` | `str \| None` | `None` | Metric name |
+| `type` | `int` | `0` | `0` unknown, `1` gauge, `2` counter, `3` histogram |
+| `value` | object or `None` | `None` | Sample value |
+| `identity` | object or `None` | `None` | Record identity |
+| `startTsUs` | `int` | `0` | Start of the accumulation window, microseconds |
+| `labels` | `list \| None` | `None` | Labels |
+| `seq` | `int` | `0` | Sequence |
+
+Attributes on `value`: `scalar` (default `0.0`), `count` (default `0`), `sum`, `minimum`, `maximum` (default `0.0`), `bounds`, and `counts` (default `None`). Gauge and counter samples use `scalar`. Histogram samples use `count` / `sum` / `minimum` / `maximum` / `bounds` / `counts`.
+
+Attributes on `identity`: `unit`, `domain`, `module`, and `source`, each defaulting to `None`. Each label has `key` and `value`.
+
+### query_metrics_page
+
+<ApiMetaBar kind="command" timeout="10000 ms" />
+
+```python
+query_metrics_page(*, unit: str = "", name: str = "", limit: int = 500, start_us: int = 0, end_us: int = 0, cursor: str = "", timeout_ms: int = 10000) -> MetricPage
+```
+
+Returns the newest matching samples inside `[start_us, end_us)`. Times are UTC epoch microseconds. A `0` bound is open. `limit` defaults to 500. Pass the returned `nextCursor` back with the same filters to read older samples.
+
+The returned `MetricPage` is also a table object with camelCase attributes.
+
+| Attribute | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `records` | `list \| None` | `None` | This page, in chronological order. Elements match [`query_metrics`](#query_metrics) |
+| `nextCursor` | `str \| None` | `None` | Cursor for the next page. `None` or `""` means there is no older match |
+
+### get_store
+
+<ApiMetaBar kind="command" timeout="10000 ms" />
+
+```python
+get_store(*, timeout_ms: int = 10000) -> ObsStore
+```
+
+**Returns** `ObsStore`:
+
+| Attribute | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `root` | `str \| None` | `None` | Data root |
+| `quotaPercent` | `float` | `0.0` | Quota percent |
+| `quotaBytes` | `int` | `0` | Quota bytes |
+| `usedBytes` | `int` | `0` | Bytes used |
+| `directories` | `list[ObsDirectory] \| None` | `None` | Per-directory usage |
+| `freezes` | `list[ObsFreeze] \| None` | `None` | Freeze files |
+| `freezesTruncated` | `bool` | `False` | Whether the freeze list was truncated |
+
+`ObsDirectory`: `name`, `bytes` (default `0`), `files` (default `0`).
+
+`ObsFreeze`: `file`, `bytes` (default `0`), `modifiedUs` (default `0`), `code` (default `0`), `source`.
 
 ### get_config
 
@@ -154,7 +262,7 @@ There is no data channel.
 
 ## Events
 
-The handle has no `events`. Process-state changes use `robot.events.service_state_changed`. See the [services overview](./index.md).
+`events` has `fault_changed` and `lifecycle_changed`. Process-state changes also use `robot.events.service_state_changed`. See the [services overview](./index.md).
 
 ## Types & Enums
 

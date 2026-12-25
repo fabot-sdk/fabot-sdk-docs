@@ -2,7 +2,7 @@
 title: Motion example
 status: draft
 owner: fabot-core
-updated: 2026-11-19
+updated: 2026-12-24
 ---
 
 # Motion example
@@ -11,7 +11,7 @@ Query and switch the whole-body motion regime, read whole-body control state and
 
 ## Query and switch the motion regime
 
-`get_mode` / `set_mode` are Commands. `MotionMode` is `HOLD` / `OCS2` / `MOVEJ` / `COMPLIANCE`; `COMPLIANCE` has no reachable state on the current control stack, so `set_mode` rejects it.
+`get_mode` / `set_mode` are Commands. `MotionMode` is `HOLD` / `OCS2` / `MOVEJ` / `COMPLIANCE`. `set_mode` accepts all four values and returns the applied regime.
 
 ```python
 from fabot import Robot
@@ -41,9 +41,19 @@ Notes:
 wbc = robot.motion.get_wbc_state()
 print(wbc.body_mode, wbc.head_mode, wbc.arms_mode)
 print(wbc.left_arm_enabled, wbc.right_arm_enabled, wbc.chassis_locked)
+print(wbc.home_joint_reference_enabled, wbc.head_midpoint_gaze_active)
 
 com = robot.motion.get_center_of_mass()
 print(com.position, com.status, com.min_safe_margin)   # status is SupportStatus
+```
+
+Read the control owner, bound stack, and whole-body capability snapshot with the queries below. Toggle the Home joint reference with `set_home_joint_reference`:
+
+```python
+print(robot.motion.get_control_owner())
+print(robot.motion.get_active_stack())
+print(robot.motion.get_wbc_capabilities())
+robot.motion.set_home_joint_reference(True)
 ```
 
 ## Homing
@@ -76,8 +86,8 @@ target = WholeBodyJointTarget(
 )
 robot.motion.move_joint(target, mode=TimingMode.DURATION, duration=3.0).wait(timeout=60.0)
 
-# Whole-body pose servo (short cycle)
-# robot.motion.servo_pose(left_arm=left_pose, right_arm=right_pose, body=body_pose)
+# Whole-body pose servo (short cycle); an empty end_frame sends the original request
+# robot.motion.servo_pose(left_arm=left_pose, right_arm=right_pose, body=body_pose, end_frame="tool_tip")
 ```
 
 ## One shot and streaming

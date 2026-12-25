@@ -1,0 +1,154 @@
+---
+title: 运控服务 Ocs2
+status: draft
+description: C++ 运控服务的启停与启动配置。入口 robot.services().ocs2()。配置域 launch，下一次启动才生效。
+owner: fabot-core
+updated: 2026-12-16
+---
+
+import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
+
+# 运控服务 Ocs2
+
+<ApiHeader
+  id="fabot_ocs2"
+  slots={['robot.services().ocs2()']}
+  domain="—"
+  version="0.1.0"
+  importPath="#include <fabot/services.hpp>"
+  summary="Ocs2ServiceHandle 只做进程启停和 launch 配置读写。set_config 返回 void。"
+  traits={[
+    { label: '进程控制', kind: 'command' },
+    { label: '启动配置', kind: 'property' },
+  ]}
+/>
+
+## 核心概念与工作模型
+
+`robot.services().ocs2()` 的服务 id 是 `fabot_ocs2`。句柄不继承能力代理，没有业务命令，也没有 `events()`。
+
+配置类型是 `fabot::services::ocs2::Ocs2Config`，域只有 `launch`。保存后要 `restart()`，新进程才按新配置拉起运控。`hardware` 的默认值是 `MockComponents`，不是真实硬件。
+
+## 快速上手
+
+```cpp
+#include <fabot/robot.hpp>
+
+int main() {
+    auto conn = fabot::Robot::connect("127.0.0.1", 7557).get();
+    if (!conn) return 1;
+    auto robot = std::move(conn.value());
+    auto& ocs2 = robot.services().ocs2();
+    auto cfg = ocs2.get_config();
+    cfg.launch.hardware = fabot::services::ocs2::LaunchHardware::Real;
+    ocs2.set_config(cfg);
+    ocs2.restart();
+    return 0;
+}
+```
+
+## API 速查索引
+
+| 入口 | 类型 | 说明 |
+|------|------|------|
+| [`start`](#start) / [`stop`](#stop) / [`restart`](#restart) | <ApiBadge kind="command" /> | 进程控制 |
+| [`status`](#status) | <ApiBadge kind="command" /> | `ServiceState` |
+| [`is_running`](#is_running) | <ApiBadge kind="command" /> | 是否在运行 |
+| [`get_config`](#get_config) / [`set_config`](#set_config) / [`edit_config`](#edit_config) | <ApiBadge kind="command" /> | `Ocs2Config` |
+
+## 方法
+
+### start
+
+<ApiMetaBar kind="command" />
+
+```cpp
+void start();
+```
+
+`spawn` 为 `Managed` 时由本服务拉起运控。为 `External` 时，外部工作区必须已经挂上，否则启动失败。`stop()` 只停这个进程。
+
+### stop
+
+<ApiMetaBar kind="command" />
+
+```cpp
+void stop();
+```
+
+### restart
+
+<ApiMetaBar kind="command" />
+
+```cpp
+void restart();
+```
+
+### status
+
+<ApiMetaBar kind="command" />
+
+```cpp
+[[nodiscard]] fabot::client::ServiceState status() const;
+```
+
+### is_running
+
+<ApiMetaBar kind="command" />
+
+```cpp
+[[nodiscard]] bool is_running() const;
+```
+
+### get_config
+
+<ApiMetaBar kind="command" />
+
+```cpp
+[[nodiscard]] fabot::services::ocs2::Ocs2Config get_config() const;
+```
+
+### set_config
+
+<ApiMetaBar kind="command" />
+
+```cpp
+void set_config(const fabot::services::ocs2::Ocs2Config& config) const;
+```
+
+返回 `void`。没有 `only_domains`。
+
+### edit_config
+
+<ApiMetaBar kind="command" />
+
+```cpp
+void edit_config(const std::function<void(fabot::services::ocs2::Ocs2Config&)>& change) const;
+```
+
+## 数据类型与枚举
+
+### LaunchConfig
+
+| 成员 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `version` | `LaunchVersion` | `Latest` | `Latest`、`V1637`（`v1_6_37`）、`V1626`（`v1_6_26`）、`V1Vg`。`Latest` 当前是 `v1_6_37` |
+| `spawn` | `LaunchSpawn` | `Managed` | `Managed` 由本服务启动。`External` 只在外部工作区已挂上时生效 |
+| `vr_route` | `LaunchVrRoute` | `Disabled` | `Disabled` 关闭。`Remapped` 只用于受管启动且版本为 `v1_6_37` 的分体或整机。改完后重启运控 |
+| `entry` | `LaunchEntry` | `Split` | `Split` 分体，`Dual` 只起双臂，`Full` 整机 |
+| `robot` | `LaunchRobot` | `Auto` | `Auto`、`FiveagesW2`、`FiveagesW2r`、`FiveagesS2`、`FiveagesS2r`、`FiveagesWce3`、`M6Ccs`、`M20sCcs`、`Ar5Ccs` |
+| `hardware` | `LaunchHardware` | `MockComponents` | `Real`、`MockComponents`、`Isaac` |
+| `launch_mode` | `LaunchLaunchMode` | `Full` | `Full`、`ControlOnly`、`RvizOnly`。没有桌面时降到 `ControlOnly` |
+| `eef_mode` | `LaunchEefMode` | `Profile` | `Profile` 用本地末端配置。`Override` 用左右末端字段 |
+| `eef_left` | `LaunchEefLeft` | `None` | 只在 `Override` 时使用 |
+| `eef_right` | `LaunchEefRight` | `None` | 与左侧同一组取值 |
+
+左右末端的枚举成员：`None`、`Rg75`、`Epgi180`、`Ag2f90C`、`Ag2f90CSoft`、`Ag2f90D`、`Ag2f120s`、`Ag2f120sD`、`Erg32`、`LinkerhandO6`、`LinkerhandL6`、`LinkerhandO7`、`FreedomV1`、`FreedomV2`、`InspireE2`、`InspireF2`、`Xhand1`、`TheohandStd16a`、`WujiHand2`、`Dh37`、`RuiyanH2`。对应的配置文本是 `none`、`rg75`、`epgi180`、`ag2f90_c`、`ag2f90_c_soft`、`ag2f90_d`、`ag2f120s`、`ag2f120s_d`、`erg32`、`linkerhand_o6`、`linkerhand_l6`、`linkerhand_o7`、`freedom_v1`、`freedom_v2`、`inspire_e2`、`inspire_f2`、`xhand1`、`theohand_std16a`、`wuji_hand2`、`dh_3_7`、`ruiyan_h2`。
+
+`robot` 为 `Auto` 时按机型和 `entry` 选择描述。`Dual` 用裸臂，`Split` 与 `Full` 用整机。具体机型键只用于一次性覆盖。
+
+## 相关
+
+- [平台服务概览](./index.md)
+- [服务配置](../../usage/configuration/services.md)
+- [Python 运控服务](../../../python/reference/services/ocs2.md)

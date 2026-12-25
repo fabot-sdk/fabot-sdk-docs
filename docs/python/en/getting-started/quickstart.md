@@ -2,7 +2,7 @@
 title: Your First Program (Python)
 status: draft
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-25
 ---
 
 # Your First Program (Python)
@@ -26,24 +26,24 @@ from fabot import Robot
 # for local use the address can be omitted entirely: Robot.connect()
 with Robot.connect("127.0.0.1", 7557) as robot:
     robot.wait_ready()
-    print("platform:", robot.version())
+    print("system:", robot.info().system_version)
     print("sdk:", robot.sdk_version)
-    state = robot.state()
-    print("mode:", state.mode.name, "health:", state.health.name)
+    status = robot.status()
+    print("mode:", status.mode.name, "health:", status.health.name)
 # leaving the with block closes the connection
 ```
 
 Expected output looks like:
 
 ```console
-platform: 1.2.0-dev.16
-sdk: 1.2.0-dev.16
+system: 1.2.0-dev.19
+sdk: 1.2.0-dev.19
 mode: Idle health: Normal
 ```
 
 The exact `mode` / `health` values follow the live state; printing them at all proves the connection, slot resolution and robot-wide queries work. If this stage fails, go straight to [Troubleshooting](../troubleshooting.md).
 
-Under `Robot.mock()`, `version()` returns the `0.0.0` sentinel and `mode` / `health` are `Unknown`. That is normal mock behaviour, not a fault.
+Under `Robot.mock()`, `info().system_version` is the `0.0.0` sentinel, and `status()` reports `mode` `Idle` with `health` `Normal`. `sdk_version` is still the installed SDK version. That is normal mock behaviour, not a fault.
 
 ## Stage 2: discover what the robot has
 
@@ -57,7 +57,7 @@ with Robot.connect("127.0.0.1", 7557) as robot:
         print(f"{slot_id:22s} adapter={proxy.has_adapter!s:5s} lifecycle={lc.lifecycle.name}")
 ```
 
-You should see roughly 24 lines, one per slot. Only slots with `adapter=True` and `lifecycle=Active` are safe to use directly; `adapter=False` means this robot does not carry that capability, and later calls will fail or time out.
+You should see roughly 23 lines, one per slot. Only slots with `adapter=True` and `lifecycle=Active` are safe to use directly; `adapter=False` means this robot does not carry that capability, and later calls will fail or time out.
 
 ## Stage 3: call two capabilities
 
@@ -97,8 +97,8 @@ Swap in your robot's address (the examples use the loopback address `127.0.0.1`;
 
 - `Robot.connect(host, port)` opens the connection; for local use (SDK and control plane on the same host) omit the arguments as `Robot.connect()` and the default configuration discovers the endpoint. `with` guarantees `close()` on exit. Other entry points (`from_endpoint` / `from_config` / `mock`) and `ClientOptions` are in [Connection & Robot Entry](../usage/basics/connection.md).
 - `wait_ready()` blocks until slots that are **bound, enabled and marked essential** are ready. Unbound or non-essential slots are skipped silently — neither blocking nor raising. That is exactly why stage 2 probes the slots itself. The per-slot wait bound is `ClientOptions.resolve_timeout_ms`.
-- `version()` returns the platform version string, `sdk_version` the local SDK version; `state()` returns a `RobotState` snapshot where `mode` is `RobotMode` and `health` is `HealthState`, see [Status, Faults & Lifecycle](../usage/data/status-faults.md). Both are `IntEnum`s: printing them yields numbers, and `.name` gives names like `Idle` / `Normal`.
-- `robot.slots` maps slot ids to proxies (24 entries). `has_adapter` and `lifecycle()` are the two most direct "can I call this" checks. Full list in [Robot Entry](../reference/robot.md#slots).
+- `info().system_version` is the robot system version and `sdk_version` is the local SDK version (a property, not a call). `status()` returns a `RobotStatus` that carries the run state and a partial set of slot bags. `mode` is `RobotMode` and `health` is `HealthState`, see [Status, Faults & Lifecycle](../usage/data/status-faults.md). Both are `IntEnum`s: printing them yields numbers, and `.name` gives names like `Idle` / `Normal`.
+- `robot.slots` maps slot ids to proxies (23 entries). `has_adapter` and `lifecycle()` are the two most direct "can I call this" checks. Full list in [Robot Entry](../reference/robot.md#slots).
 - Acquire a line before reading or writing it and `release` it afterwards (inside `finally`, so an exception still releases). A line is located by chip plus line offset; field details are in [Screen](../reference/screen.md) and [IO](../reference/io.md).
 - On an unbound slot capability methods are still dispatched and fail or time out platform-side, while `get_config()` / `as_adapter()` raise `AdapterUnbound`. See [Error Handling](../usage/diagnostics/errors.md).
 

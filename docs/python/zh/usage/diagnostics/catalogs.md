@@ -2,12 +2,12 @@
 title: 文本目录 Catalogs
 status: draft
 owner: fabot-core
-updated: 2026-11-02
+updated: 2026-12-17
 ---
 
 # 文本目录 Catalogs
 
-机器人端上报的错误、故障、日志与指标只带**诊断码**与结构化字段，不带面向人的文案。`Catalogs`（`fabot.catalogs`，可从 `fabot` 顶层导入）把诊断码、日志键与指标名映射成本地化文本，用于日志面板、告警与自建 UI。它是纯展示层工具，不访问机器人。签名细节见 [文本目录 Catalogs](../../reference/catalogs.md)。
+失败调用的错误对象已经带失败原因 `diagnostics.description` 和排查建议 `diagnostics.advice`。故障、日志与指标仍主要靠诊断码和结构化字段。`Catalogs`（`fabot.catalogs`，可从 `fabot` 顶层导入）把这些码和键映射成本地化短句，用于日志面板、告警与自建 UI。它是纯展示层工具，不访问机器人。签名细节见 [文本目录 Catalogs](../../reference/catalogs.md)。整段错误报告（原因、上下文、最后一行建议）用 `format_diagnostic`，见 [错误处理](./errors.md)。
 
 ## 加载与语言
 
@@ -35,7 +35,7 @@ try:
     robot.chassis.servo_twist(vx=0.3, vy=0.0)
 except FabotError as err:
     print(hex(err.code), err.category, err.trace_id)
-    print(catalogs.format_error(err))       # 目录文本；未命中回退到 err.message
+    print(catalogs.format_error(err))       # 原因短句；未命中回退到 err.message，不含 advice
     print(err.localized("zh-CN"))           # 同一逻辑的便捷入口
 ```
 

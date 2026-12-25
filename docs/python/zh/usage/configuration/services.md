@@ -2,40 +2,52 @@
 title: 平台服务管理
 status: draft
 owner: fabot-core
-updated: 2026-11-17
+updated: 2026-12-24
 ---
 
 # 平台服务管理
 
-机器人上的平台服务（service）对 SDK 只暴露**有限的一组平台操作**：启用 / 停止 / 重启、状态查询与配置读写。业务接口不对客户端开放。只有声明为客户端可见的服务才会出现在 `robot.services` 中。
+机器人上的平台服务从 `robot.services` 进入。`host`、`ros2`、`obs_collector`、`ocs2`、`xrt` 可以启停并读写配置。`tf` 与 `urdf` 是机器人侧服务，没有进程启停。独立的 Orbbec 相机服务句柄已经不在 SDK 里。
 
 ## 入口与服务列表
 
-`robot.services` 按短名暴露各客户端可见服务的句柄：
+`robot.services` 是属性。带进程控制的句柄有 `SERVICE_ID` 与 `CONFIG`。
 
 | 属性 | service id | 句柄类型 | 配置类型 |
 |------|-----------|----------|----------|
+| `robot.services.host` | `fabot_hostd` | `HostdServiceHandle` | `HostdConfig` |
 | `robot.services.ros2` | `fabot_ros2` | `Ros2ServiceHandle` | `Ros2Config` |
 | `robot.services.obs_collector` | `fabot_obs_collector` | `ObsCollectorServiceHandle` | `ObsCollectorConfig` |
+| `robot.services.ocs2` | `fabot_ocs2` | `Ocs2ServiceHandle` | `Ocs2Config` |
+| `robot.services.xrt` | `fabot_xrt` | `XrtServiceHandle` | `XrtConfig` |
+| `robot.services.host.orbbec_launch_files` | — | 主机服务方法 | `list[HostOrbbecLaunchFile]` |
+| `robot.services.tf` | — | `TfServiceHandle` | — |
+| `robot.services.urdf` | — | `UrdfServiceHandle` | — |
 
-句柄上的 `SERVICE_ID` / `CONFIG` 类属性分别给出服务 id 与配置类型。
+- `host` 是机器人主机侧的诊断和运控设置暂存入口，见下文「主机服务」。
+- `ros2` 提供节点、话题、服务、动作与参数的查询和调用，见下文「ROS 2 图访问」。
+- `obs_collector` 负责日志、指标、事件和冻帧的落盘，见下文「观测采集服务」。
+- `ocs2` 按 `launch` 在下一次启动时拉起运控。默认 `hardware` 是 `mock_components`。字段见 [ocs2](../../reference/services/ocs2.md)。
+- `xrt` 是按需启停的头显接收服务，给 VR 技能的机载采集用，见下文「头显接收服务」。
+- 相机 launch 文件用 `robot.services.host.orbbec_launch_files()`，见 [Orbbec 相机 launch 文件](../../reference/services/orbbec_sdk_ros2.md)。
+- `tf` 是机器人侧坐标服务，见下文「坐标服务」。客户端读树用 `robot.frames`。
+- `urdf` 读模型清单和资源片段，见下文「模型资源」。整份模型用 `robot.urdf.load()`。
 
-- `ros2` 是 ROS 2 图访问服务，除了常规生命周期 / 配置操作，还提供节点、话题、服务、动作与参数的查询与调用，见下文「ROS 2 图访问」。
-- `obs_collector` 是观测采集服务，负责日志 / 指标 / 事件的落盘与飞行记录器，见下文「观测采集服务」。
+下面的 `start` / `stop` / `status` / 配置读写属于 `host`、`ros2`、`obs_collector`、`ocs2`、`xrt`。`tf` 与 `urdf` 没有这些方法。`orbbec_launch_files` 只是主机服务上的查询。
 
 ## 平台操作
 
 | 操作 | 说明 |
 |------|------|
 | `start()` / `stop()` / `restart()` | 生命周期控制 |
-| `state()` | `ServiceState` 快照 |
-| `is_running()` | 运行中判断（等价于 `state().is_running`） |
+| `status()` | `ServiceState` 快照 |
+| `is_running()` | 运行中判断（等价于 `status().is_running`） |
 | `get_config()` / `set_config(cfg)` | 读取 / CAS 修改服务配置（冲突抛 `ConfigurationConflict`） |
 
 ```python
 svc = robot.services.ros2                # Ros2ServiceHandle
 svc.start()
-print(svc.state(), svc.is_running())
+print(svc.status(), svc.is_running())
 
 cfg = svc.get_config()                  # 强类型配置 dataclass
 svc.set_config(cfg)                     # CAS，冲突抛 ConfigurationConflict
@@ -43,7 +55,7 @@ svc.set_config(cfg)                     # CAS，冲突抛 ConfigurationConflict
 
 ## 生命周期控制
 
-`start()` / `stop()` / `restart()` 是同步调用：向平台下发期望状态，指令失败时抛 `FabotError`（见 [错误处理](../diagnostics/errors.md)）。进程状态迁移是异步的，调用返回后用 `state()` / `is_running()` 确认，或订阅 `service_state_changed` 事件跟踪迁移。
+`start()` / `stop()` / `restart()` 是同步调用：向平台下发期望状态，指令失败时抛 `FabotError`（见 [错误处理](../diagnostics/errors.md)）。进程状态迁移是异步的，调用返回后用 `status()` / `is_running()` 确认，或订阅 `service_state_changed` 事件跟踪迁移。
 
 :::warning
 `stop()` / `restart()` 会影响依赖该服务的功能，请确认影响面后再操作。`ros2` 重启期间经它访问的 ROS 2 图与动作不可用；`obs_collector` 重启期间观测数据停止落盘。
@@ -51,7 +63,7 @@ svc.set_config(cfg)                     # CAS，冲突抛 ConfigurationConflict
 
 ## 状态查询
 
-`state()` 返回 `ServiceState`：
+`status()` 返回 `ServiceState`：
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
@@ -123,7 +135,7 @@ print(svc.list_parameters(node="/controller_manager", include_hidden=False, wait
 svc = robot.services.obs_collector
 cfg = svc.get_config()
 print(cfg.obs.quota_percent, cfg.obs.retention_days.log)
-print(svc.state())
+print(svc.status())
 ```
 
 `ObsCollectorConfig.obs` 的主要字段：
@@ -138,7 +150,37 @@ print(svc.state())
 | `queue_capacity` | 写入队列长度 |
 | `flight_recorder_mb` / `max_frame_kb` | 飞行记录器内存预算与单帧上限 |
 
-要查当前磁盘占用与已有冻结文件，用 `robot.obs.store()`，见 [日志、指标与可观测性](../diagnostics/observability.md)。
+要查磁盘占用和冻帧清单，用 `get_store()`。要查历史日志，用 `query_logs()`。要查历史指标，用 `query_metrics()` 或 `query_metrics_page()`。返回对象的属性是驼峰。字段见 [观测采集](../../reference/services/obs_collector.md)。
+
+```python
+store = svc.get_store()
+logs = svc.query_logs(min_level="WARN", limit=50)
+metrics = svc.query_metrics(limit=50)
+page = svc.query_metrics_page(limit=100)
+```
+
+## 主机服务
+
+`robot.services.host` 是机器人主机侧入口：诊断、相机共享内存探测、运控设置的暂存与提交。进程方法是 `start` / `stop` / `restart` / `status` / `is_running`，配置用 `get_config` / `set_config` / `edit_config`。业务方法见 [host](../../reference/services/host.md)。
+
+## 头显接收服务
+
+`robot.services.xrt` 按需启停头显接收进程，给 VR 技能的机载采集用。句柄上只有启停、状态和 `capture` 配置，没有业务命令。采集概况和诊断在 VR 技能上查询：`get_capture_status()`、`get_capture_diagnostics()`。见 [xrt](../../reference/services/xrt.md) 与 [VR 遥操](../../reference/skills/vr_teleop.md)。
+
+```python
+xrt = robot.services.xrt
+if not xrt.is_running():
+    xrt.start()
+print(xrt.status(), xrt.get_config().capture.stop_timeout_ms)
+```
+
+## 坐标服务
+
+`robot.services.tf` 读写机器人侧坐标：`get_tree`、`lookup_transform`、`set_frame`、`remove_frame`、`set_tool`、`apply_calibration`、`dynamic_stream`。它没有进程启停。客户端的 `robot.frames` 是另一套入口，见 [坐标系](../../reference/frames.md) 与 [tf](../../reference/services/tf.md)。
+
+## 模型资源
+
+`robot.services.urdf` 用 `get_manifest()` 拿清单，用 `read_resource()` 按范围读资源。整份模型走客户端 `robot.urdf.load()`，见 [urdf](../../reference/services/urdf.md)。
 
 ## 运行环境配置
 
@@ -175,6 +217,6 @@ token = robot.events.service_state_changed.subscribe(on_service_state)
 
 ## 相关
 
-- 服务接口参考（方法签名、`ros2` 图访问与动作接口、配置字段）：[平台服务概览](../../index.md)
+- 服务接口参考：[平台服务概览](../../reference/services/index.md)
 - 配置域读写与冲突重试：[配置管理](./configuration.md)
 - 服务状态事件与订阅约定：[事件与数据通道](../data/events-channels.md)

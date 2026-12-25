@@ -2,7 +2,7 @@
 title: 更新日志
 status: draft
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-25
 ---
 
 # 更新日志
@@ -10,6 +10,79 @@ updated: 2026-12-09
 按 SDK 版本倒序列出对外可见的变更。每个版本与同版本号的机器人系统配套；最近一个正式版是 `1.1.0`（已冻结在 `v1.1.0` 分支），`main` 跟进 `1.2.0` 开发线。产品仍在快速迭代，暂不提供跨版本的兼容性承诺，版本号读法与升级步骤见 [版本配套](../robot-system/compatibility.md)。
 
 顶栏版本下拉可切换各版本对应的文档；某个历史版本的更新日志只包含到该版本为止的条目。
+
+## 1.2.0-dev
+
+2026-12-16 · 当前开发线（站点版本 1.2.0-dev.19，尚未冻结）
+
+2026-12-17 追记
+
+### 新增
+
+- 整机信息：`robot.info()` 返回 `RobotInfo`（`system_version`、能力槽位、铭牌、物料、接线、模型资源摘要）。
+- 模型：`robot.urdf.load()` 按需加载当前 URDF（`xml` / `read_asset` / `export_to`）；清单与分块读取见 [`robot.services.urdf`](./reference/services/urdf.md)。
+- 坐标服务：[`robot.services.tf`](./reference/services/tf.md)（查询、改边、工具、标定、动态流）。客户端 `robot.frames` 仍在。
+- 帧对齐：技能 [`robot.skills.frame_align`](./reference/skills/frame_align.md)，以及客户端会话 `robot.align`。
+- 主机服务：[`robot.services.host`](./reference/services/host.md)（诊断、运控设置暂存与应用）。
+- 运控服务：[`robot.services.ocs2`](./reference/services/ocs2.md) 按 launch 配置启动运控，默认硬件是 mock。
+- 相机 launch 文件：独立服务句柄 `orbbec_sdk_ros2` 已不在 SDK 里。改用 [`robot.services.host.orbbec_launch_files`](./reference/services/orbbec_sdk_ros2.md)。
+- 策略：`robot.strategies` 下的 `recovery_strategy`（急停恢复相关配置）。
+- 事件：`robot.events.reset_pressed()`，整机复位按钮长按。
+- 单臂：`get_impedance` / `set_impedance`。`DISABLED` 回到位置控制；`LOW` 与 `HIGH` 都是关节阻抗拖拽，当前控制器读回都是 `HIGH`，且不改刚度。
+- 升降柱：高度点 `get_height_points` / `save_height_point` / `delete_height_point` / `move_height_point`。`HeightPoint` 为 `name` 与 `height`（米）。
+- 坐标系：新增 `set_default_tool`（空工具名表示法兰）与 `tree()`。
+- 相机：`capture_compressed`（JPEG，`max_edge` / `jpeg_quality` / `reuse_ms`），以及 `color_compressed` / `depth_compressed` / `registered_depth_compressed` 三条通道。
+- 连接：`connect` / `from_config` / `from_endpoint` / `from_backend` 可传 `mock_slots`，按槽位混用真机与本地 Mock。`is_mock_slot(slot_id)` 查询某槽是否在本地 Mock。
+- 会话：`events.sdk_connected` / `sdk_disconnected`；`manager.sdk_sessions()` 读在线客户端（含 `client_ip`）。
+- 配置：`configuration.motion` 的 `plan` / `settings` / `stage` / `apply`，`configuration.camera.orbbec_launch_files`。
+- 观测：`obs_collector.query_metrics` 与 `query_metrics_page`。
+- 错误：`ErrorDiagnostics` 增加 `description`（失败原因）与 `advice`（排查建议，跟语言）；可用 `localized()` 与 `with_context()`。
+
+### 变更
+
+- 整机快照：原先的 `state()` 改为 `robot.status()`，返回 `RobotStatus`（含原运行态 `mode` / `health`，以及槽位状态袋）。
+- 版本：原先的 `version()` 去掉。系统版本读 `robot.info().system_version`；SDK 版本用属性 `robot.sdk_version`。
+- 急停：`robot.estop.state()` 改为 `robot.estop.status()`。
+- 日志历史：`robot.logs.history()` 改为 `robot.services.obs_collector.query_logs(...)`。
+- 观测存储：`robot.obs.store()` 改为 `robot.services.obs_collector.get_store()`。
+- 服务状态：句柄上的 `state()` 改名为 `status()`。
+- 底盘：去掉 `get_stations` 别名，只保留 `get_station`。站点 id 改为字符串。
+- 关节读取：去掉 `get_joints` 别名，只用 `get_joint`（臂、双臂、躯干、头、全身、夹爪、灵巧手）。
+- 双臂到位：`set_arrival_thresholds` 的姿态容差默认值改为 `0.635`。关节与位姿运动增加左右分侧容差。
+- 全身运动：`move_joint` / `move_pose` 增加各链分侧容差。未参与本次运动的链，分侧容差不能大于 0。
+- 语音语义：`voice_aiui.get_state()` 改为 `get_status()`。
+- 面屏：去掉 `get_state` 别名，只保留 `get_status`。
+- 相机与多相机同步：`capture` / `capture_synced` 增加 `rpc_timeout_ms`。不传时，调用超时就是请求里的 `timeout_ms`（相机 8000，同步 5000）。
+- 坐标系：`set_frame` / `set_tool` 的 `persist=True` 会写到已连接的机器人。
+- 升降柱：去掉 `get_enable` / `set_enable`。位置命令、`servo_height` 与回零仍会自行完成故障恢复并使能。
+
+### 兼容性
+
+- 上述改名是破坏性变更。对照见 [从 1.1.0 文档迁到当前开发线](./usage/testing/migration.md#从-110-文档迁到当前开发线)。
+
+2026-12-24 追记
+
+### 新增
+
+- 技能：[`robot.skills.joystick_teleop`](./reference/skills/joystick_teleop.md)、[`robot.skills.vr_teleop`](./reference/skills/vr_teleop.md)、[`robot.skills.dataset_record`](./reference/skills/dataset_record.md)。
+- 服务：[`robot.services.xrt`](./reference/services/xrt.md)。
+- 场景库：`robot.scenarios`（`list` / `inventory` / `module_config` / `catalog` / `current` / `get_template` / `create_from_template` / `get` / `save` / `delete` / `preview` / `preview_system` / `preview_restore` / `apply` / `result`），见 [Robot 入口](./reference/robot.md#scenarios)。Mock 连接会失败。
+- 运动：`get_control_owner` / `get_active_stack` / `get_wbc_capabilities` / `set_home_joint_reference`，见 [运动 Motion](./reference/motion.md)。
+
+### 删除
+
+- 能力槽位 `teleop`（`robot.teleop`）。`RobotFaults` 不再有 `teleop` 袋；`mock_slots` 也不再接受 `teleop`。手柄与 VR 遥操作改走上面的技能。旧页见 [遥操作 Teleop](./reference/teleop.md)。
+
+### 变更
+
+- 帧对齐技能：`get_views` 改为 `list_views`，`capture_aligned` 改为 `capture`，去掉 `get_snapshot`，新增 `read_streams`。见 [帧对齐](./reference/skills/frame_align.md)。
+- 客户端会话 `robot.align`：`capture_aligned` 改为 `capture`。见 [Robot 入口](./reference/robot.md#align)。
+- 技能 Proxy 不再提供 `as_adapter`。能力槽位仍有。
+- 升降柱：去掉 `set_height_zero`。见 [升降柱 Lift](./reference/lift.md)。
+
+### 兼容性
+
+- 删除 `teleop` 槽位、帧对齐改名、升降柱去掉 `set_height_zero` 是破坏性变更。对照见 [从 1.1.0 文档迁到当前开发线](./usage/testing/migration.md#从-110-文档迁到当前开发线)。
 
 ## 1.1.0
 

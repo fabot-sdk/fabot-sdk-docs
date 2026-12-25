@@ -2,7 +2,7 @@
 title: Camera Example
 status: draft
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-17
 ---
 
 # Camera Example
@@ -22,6 +22,14 @@ const auto session = cam.open(std::move(profiles));
 std::cout << "session open\n";
 
 const auto frame = cam.capture({fabot::camera::StreamKind::COLOR});
+```
+
+## Grab one JPEG
+
+```cpp
+const auto jpeg = cam.capture_compressed();
+std::cout << jpeg.width << 'x' << jpeg.height
+          << " bytes=" << jpeg.data.size() << '\n';
 ```
 
 ## Read calibration
@@ -64,5 +72,5 @@ cam.close();
 
 ## See also
 
-- [Camera](../reference/camera.md): the twelve channels
+- [Camera](../reference/camera.md): the fifteen channels
 - [Events and Data Channels](../usage/data/events-channels.md): QoS and subscription lifetime

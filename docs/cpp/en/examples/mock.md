@@ -2,7 +2,7 @@
 title: Mock Example
 status: draft
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-25
 ---
 
 # Mock Example
@@ -77,12 +77,28 @@ backend->set_subscribe_handler(
 auto robot2 = fabot::Robot::from_backend(backend);
 ```
 
-## Set version and observability store
+## Set the system version
 
 ```cpp
-backend->set_version("1.2.0-dev.16");
-backend->set_obs_store(store);
+backend->set_version("1.2.0-dev.19");
 ```
+
+`set_version` stores the product version. `robot.info().system_version` then returns that string. The default is `"0.0.0"`.
+
+## Mixing live slots with a local mock
+
+The `connect` overload that takes `MockSlots` returns `MockRobot`. Listed slots use local hooks; every other slot stays on the live robot.
+
+```cpp
+auto future = fabot::Robot::connect(
+    "127.0.0.1", 7557, {}, {}, fabot::MockSlots{"right_gripper"});
+auto robot = std::move(future.get().value());
+robot.right_gripper().on_get_opening([] { return 0.25; });
+const double mocked = robot.right_gripper().get_opening();
+const double live = robot.left_gripper().get_opening();
+```
+
+Calling `on_*` on a slot that was not listed throws `std::logic_error`. Calling a listed slot before its hook is registered throws `SdkError`. The rules are in [Mock](../usage/testing/mock.md).
 
 ## See also
 

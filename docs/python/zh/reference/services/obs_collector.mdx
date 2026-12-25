@@ -3,7 +3,7 @@ title: 观测采集 ObsCollector
 status: draft
 description: 观测采集服务参考。日志、指标、事件与冻帧的配额、轮转和保留。入口 robot.services.obs_collector。进程只在启动时读配置，保存后要 stop() 再 start()。
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-17
 ---
 
 import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
@@ -16,7 +16,7 @@ import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
   domain="—"
   version="0.1.0"
   importPath="from fabot.services.obs_collector import ObsCollectorConfig"
-  summary="托管进程，把日志、指标、事件和冻帧快照落到磁盘。服务身份只有 id 与 version，没有能力域。没有业务命令、通道或资源锁。"
+  summary="托管进程，把日志、指标、事件和冻帧快照落到磁盘。query_logs 读历史日志，query_metrics 与 query_metrics_page 读历史指标，get_store 读存储快照。没有数据通道或资源锁。"
   traits={[
     { label: '进程控制', kind: 'command' },
     { label: '配置读写', kind: 'property' },
@@ -25,7 +25,7 @@ import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
 
 ## 核心概念与工作模型
 
-`robot.services.obs_collector` 是 `ObsCollectorServiceHandle`。它不暴露图查询或采集命令。能做的是启停进程，以及读写 `ObsCollectorConfig`。
+`robot.services.obs_collector` 是 `ObsCollectorServiceHandle`，继承 `FabotObsCollectorProxy`。启停和 `ObsCollectorConfig` 管落盘。历史日志用 `query_logs()`，历史指标用 `query_metrics()` 与 `query_metrics_page()`，磁盘占用和冻帧清单用 `get_store()`。这些返回对象的属性名是驼峰。
 
 ```mermaid
 flowchart LR
@@ -36,8 +36,8 @@ flowchart LR
 ```
 
 - **进程只在启动时读配置。** `set_config()` 成功只表示磁盘上的配置已更新。接着 `stop()` 再 `start()`，新进程才会按新配额落盘。
-- **控制超时固定 25000 ms**，即 `CONTROL_TIMEOUT_MS`。`start` / `stop` / `restart` 没有超时参数。
-- **数据根目录不是配置项。** 占用和冻帧清单用 `robot.obs.store()` 查询，见 [日志、指标与可观测性](../../usage/diagnostics/observability.md)。
+- **`start` / `stop` / `restart` 没有超时参数。**
+- **数据根目录不是配置项。** 占用和冻帧清单用 `get_store()`，历史日志用 `query_logs()`，历史指标用 `query_metrics()` 与 `query_metrics_page()`。字段见下面各节。
 - 队列满时按 DEBUG/INFO 日志、指标、WARN/ERROR 日志的顺序丢弃。`queue_capacity` 配成 `0` 时，启动回退到 `8192`。
 
 ## 快速上手
@@ -58,10 +58,14 @@ with Robot.connect() as robot:
 
 | 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
 |------|------|----------|--------|------|
-| [`start`](#start) | <ApiBadge kind="command" /> | `25000 ms` | — | 启动进程并读配置 |
-| [`stop`](#stop) | <ApiBadge kind="command" /> | `25000 ms` | — | 停止进程 |
-| [`restart`](#restart) | <ApiBadge kind="command" /> | `25000 ms` | — | 重启进程 |
-| [`state`](#state) | <ApiBadge kind="command" /> | — | — | `ServiceState` |
+| [`start`](#start) | <ApiBadge kind="command" /> | — | — | 启动进程并读配置 |
+| [`stop`](#stop) | <ApiBadge kind="command" /> | — | — | 停止进程 |
+| [`restart`](#restart) | <ApiBadge kind="command" /> | — | — | 重启进程 |
+| [`query_logs`](#query_logs) | <ApiBadge kind="command" /> | `10000 ms` | — | 历史日志 |
+| [`query_metrics`](#query_metrics) | <ApiBadge kind="command" /> | `10000 ms` | — | 历史指标 |
+| [`query_metrics_page`](#query_metrics_page) | <ApiBadge kind="command" /> | `10000 ms` | — | 分页历史指标 |
+| [`get_store`](#get_store) | <ApiBadge kind="command" /> | `10000 ms` | — | 存储快照 |
+| [`status`](#status) | <ApiBadge kind="command" /> | — | — | `ServiceState` |
 | [`is_running`](#is_running) | <ApiBadge kind="command" /> | — | — | 是否在运行 |
 | [`get_config`](#get_config) | <ApiBadge kind="command" /> | — | — | 读配置 |
 | [`set_config`](#set_config) | <ApiBadge kind="command" /> | — | — | CAS 提交 |
@@ -71,7 +75,7 @@ with Robot.connect() as robot:
 
 ### start
 
-<ApiMetaBar kind="command" timeout="25000 ms" />
+<ApiMetaBar kind="command" />
 
 ```python
 start() -> None
@@ -79,7 +83,7 @@ start() -> None
 
 ### stop
 
-<ApiMetaBar kind="command" timeout="25000 ms" />
+<ApiMetaBar kind="command" />
 
 ```python
 stop() -> None
@@ -89,18 +93,18 @@ stop() -> None
 
 ### restart
 
-<ApiMetaBar kind="command" timeout="25000 ms" />
+<ApiMetaBar kind="command" />
 
 ```python
 restart() -> None
 ```
 
-### state
+### status
 
 <ApiMetaBar kind="command" />
 
 ```python
-state() -> ServiceState
+status() -> ServiceState
 ```
 
 平台没有该服务的行时，返回 `service_id` 已填、其余为缺省值的快照。字段见 [平台服务概览](./index.md)。
@@ -113,7 +117,111 @@ state() -> ServiceState
 is_running() -> bool
 ```
 
-等于 `state().is_running`。
+等于 `status().is_running`。
+
+### query_logs
+
+<ApiMetaBar kind="command" timeout="10000 ms" />
+
+```python
+query_logs(*, unit: str = "", slot: str = "", min_level: str = "", limit: int = 200, timeout_ms: int = 10000) -> list[LogRecord]
+```
+
+空字符串表示不按该项过滤。`limit` 默认 200。
+
+**返回** `LogRecord` 列表。属性：
+
+| 属性 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `tsUs` | `int` | `0` | 时间，微秒 |
+| `level` | `str \| None` | `None` | 级别 |
+| `component` | `str \| None` | `None` | 组件 |
+| `action` | `str \| None` | `None` | 动作 |
+| `message` | `str \| None` | `None` | 正文 |
+| `traceId` | `str \| None` | `None` | 跟踪 id |
+| `nodeId` | `str \| None` | `None` | 节点 |
+| `instanceId` | `str \| None` | `None` | 实例 |
+| `componentId` | `str \| None` | `None` | 组件 id |
+| `method` | `str \| None` | `None` | 方法 |
+| `operationId` | `str \| None` | `None` | 操作 id |
+| `channelId` | `str \| None` | `None` | 通道 id |
+| `errorCategory` | `str \| None` | `None` | 错误类别 |
+| `attrs` | `list \| None` | `None` | 附加键值 |
+| `identity` | 对象或 `None` | `None` | 记录身份 |
+| `code` | `int` | `0` | 代码 |
+| `src` | `str \| None` | `None` | 来源 |
+| `seq` | `int` | `0` | 序号 |
+| `isRaw` | `bool` | `False` | 是否原始记录 |
+
+### query_metrics
+
+<ApiMetaBar kind="command" timeout="10000 ms" />
+
+```python
+query_metrics(*, unit: str = "", name: str = "", limit: int = 200, timeout_ms: int = 10000) -> list[MetricRecord]
+```
+
+按时间正序返回最新的匹配样本。`unit` 或 `name` 为空字符串时不按该项过滤。`limit` 默认 200。采集器还会限制单次应答的编码大小。
+
+注解写成 `list[MetricRecord]`。运行时每个元素是带驼峰属性的表对象，不是 `robot.metrics` 使用的 `MetricRecord` 数据类。数据类的字段是 `ts_us` 与 `metric_type`；这里要读 `tsUs` 与 `type`。
+
+**返回** 表对象列表。属性：
+
+| 属性 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `tsUs` | `int` | `0` | 采样时刻，微秒 |
+| `name` | `str \| None` | `None` | 指标名 |
+| `type` | `int` | `0` | `0` 未知，`1` gauge，`2` counter，`3` histogram |
+| `value` | 对象或 `None` | `None` | 采样值 |
+| `identity` | 对象或 `None` | `None` | 记录身份 |
+| `startTsUs` | `int` | `0` | 累计窗口起点，微秒 |
+| `labels` | `list \| None` | `None` | 标签 |
+| `seq` | `int` | `0` | 序号 |
+
+`value` 的属性：`scalar`（默认 `0.0`）、`count`（默认 `0`）、`sum`、`minimum`、`maximum`（默认 `0.0`）、`bounds`、`counts`（默认 `None`）。Gauge 和 counter 读 `scalar`；histogram 读 `count` / `sum` / `minimum` / `maximum` / `bounds` / `counts`。
+
+`identity` 的属性：`unit`、`domain`、`module`、`source`，默认都是 `None`。`labels` 的元素有 `key` 与 `value`。
+
+### query_metrics_page
+
+<ApiMetaBar kind="command" timeout="10000 ms" />
+
+```python
+query_metrics_page(*, unit: str = "", name: str = "", limit: int = 500, start_us: int = 0, end_us: int = 0, cursor: str = "", timeout_ms: int = 10000) -> MetricPage
+```
+
+取 `[start_us, end_us)` 内最新的匹配样本，时间是 UTC 纪元微秒。某一侧为 `0` 表示不设该边界。`limit` 默认 500。把返回的 `nextCursor` 和相同的过滤条件再传入，得到更早的样本。
+
+返回的 `MetricPage` 同样是驼峰属性的表对象。
+
+| 属性 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `records` | `list \| None` | `None` | 本页记录，时间正序；元素与 [`query_metrics`](#query_metrics) 相同 |
+| `nextCursor` | `str \| None` | `None` | 下一页游标。`None` 或空字符串表示没有更早的匹配 |
+
+### get_store
+
+<ApiMetaBar kind="command" timeout="10000 ms" />
+
+```python
+get_store(*, timeout_ms: int = 10000) -> ObsStore
+```
+
+**返回** `ObsStore`：
+
+| 属性 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `root` | `str \| None` | `None` | 数据根目录 |
+| `quotaPercent` | `float` | `0.0` | 配额百分比 |
+| `quotaBytes` | `int` | `0` | 配额字节 |
+| `usedBytes` | `int` | `0` | 已用字节 |
+| `directories` | `list[ObsDirectory] \| None` | `None` | 各类目录占用 |
+| `freezes` | `list[ObsFreeze] \| None` | `None` | 冻帧文件 |
+| `freezesTruncated` | `bool` | `False` | 冻帧列表是否被截断 |
+
+`ObsDirectory`：`name`、`bytes`（默认 `0`）、`files`（默认 `0`）。
+
+`ObsFreeze`：`file`、`bytes`（默认 `0`）、`modifiedUs`（默认 `0`）、`code`（默认 `0`）、`source`。
 
 ### get_config
 
@@ -154,7 +262,7 @@ with robot.services.obs_collector.edit_config() as cfg:
 
 ## 事件
 
-句柄上没有 `events`。进程状态迁移走整机事件 `robot.events.service_state_changed`，见 [平台服务概览](./index.md)。
+`events` 上有 `fault_changed` 与 `lifecycle_changed`。进程状态迁移另走整机事件 `robot.events.service_state_changed`，见 [平台服务概览](./index.md)。
 
 ## 数据类型与枚举
 

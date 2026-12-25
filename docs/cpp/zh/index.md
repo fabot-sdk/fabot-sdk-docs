@@ -2,7 +2,7 @@
 title: C++ SDK 文档
 status: draft
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-24
 ---
 
 # C++ SDK 文档
@@ -24,7 +24,7 @@ C++ SDK 以 `fabot-sdk-cpp_<版本>_<架构>.zip` 分发，集成方式是 `find
 |------|------|
 | [常规操作](./usage/index.md) | 连接、命令与长时操作、事件与通道、状态与故障、配置、Mock、从 Python 迁移 |
 | [示例](./examples/index.md) | 按能力分页的完整 C++ 示例 |
-| [API 参考](./reference/index.md) | `fabot::Robot` 门面、核心类型、16 个能力模块、技能与平台服务 |
+| [API 参考](./reference/index.md) | `fabot::Robot` 门面、核心类型、15 个能力模块、技能与平台服务 |
 | [故障排除](./troubleshooting.md) | 连不上、`wait_ready`、Operation 失败、急停恢复等 |
 | [更新日志](./changelog.md) | 各版本 C++ SDK 的对外可见变化 |
 

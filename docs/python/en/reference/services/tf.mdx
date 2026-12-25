@@ -1,0 +1,175 @@
+---
+title: Frame Service Tf
+status: draft
+description: Robot-side frame service. Read the tree, look up a transform, set frames and tools, apply calibration, and subscribe to the dynamic stream. Entry robot.services.tf. The client frame system is robot.frames.
+owner: fabot-core
+updated: 2026-12-16
+---
+
+import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
+
+# Frame Service Tf
+
+<ApiHeader
+  id="fabot_tf"
+  slots={['robot.services.tf']}
+  domain="service"
+  version="0.1.0"
+  importPath="from fabot.services.tf import TfServiceHandle"
+  summary="Robot-side frame service. TfServiceHandle is FabotTfProxy. It has no process control."
+  traits={[
+    { label: 'Frame tree', kind: 'command' },
+    { label: 'Dynamic stream', kind: 'channel' },
+  ]}
+/>
+
+## Concepts
+
+`robot.services.tf` is the frame service on the robot. The client's own frame cache is `robot.frames` (`FrameSystem`); see [Frames](../frames.md). Both talk about frames, through different entries. Methods on this page go to the robot-side service. `robot.frames` is the frame system in this process.
+
+- The handle has no `start()` / `stop()` / `status()`, and no service config type.
+- `lookup_transform` requires the frame names, timestamps, and `timeout_ms`. There are no defaults. `rpc_timeout_ms` defaults to `None`.
+- `persist` (or `remove_persisted`) and `comment` are required. The methods do not fill in the defaults that exist on the request types.
+- Attributes on returned objects are camelCase (`parentFrame`).
+
+## Quick Start
+
+```python
+from fabot import Robot
+
+with Robot.connect() as robot:
+    tf = robot.services.tf
+    tree = tf.get_tree()
+    print(tree.treeGeneration, tree.leftTcpFrame, tree.rightTcpFrame)
+```
+
+## API Index
+
+| Entry | Kind | Default timeout | Description |
+|------|------|----------|------|
+| [`get_tree`](#get_tree) | <ApiBadge kind="command" /> | `3000 ms` | Read the frame tree |
+| [`lookup_transform`](#lookup_transform) | <ApiBadge kind="command" /> | see parameters | Look up one transform |
+| [`set_frame`](#set_frame) | <ApiBadge kind="command" /> | `3000 ms` | Set one edge |
+| [`remove_frame`](#remove_frame) | <ApiBadge kind="command" /> | `3000 ms` | Remove by child frame |
+| [`set_tool`](#set_tool) | <ApiBadge kind="command" /> | `3000 ms` | Set the tool on one side |
+| [`apply_calibration`](#apply_calibration) | <ApiBadge kind="command" /> | `5000 ms` | Write calibration edges |
+| [`dynamic_stream`](#dynamic_stream) | <ApiBadge kind="channel" /> | — | Dynamic frame stream |
+
+## Methods
+
+### get_tree
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+```python
+get_tree(*, timeout_ms: int = 3000) -> FrameTreeSnapshot
+```
+
+**Returns** [`FrameTreeSnapshot`](#frametreesnapshot).
+
+### lookup_transform
+
+<ApiMetaBar kind="command" />
+
+```python
+lookup_transform(*, target_frame: str, source_frame: str, stamp_ns: int, fixed_frame: str, source_stamp_ns: int, timeout_ms: int, rpc_timeout_ms: int | None = None) -> Transform3d
+```
+
+Every argument except `rpc_timeout_ms` is required. `timeout_ms` is stored on the query. `rpc_timeout_ms` of `None` does not replace the client timeout.
+
+**Returns** `Transform3d`: `targetFrame`, `sourceFrame`, `tx`, `ty`, `tz`, `qx`, `qy`, `qz`, `qw` (default `1.0`), `stampNs`.
+
+### set_frame
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+```python
+set_frame(*, edge: FrameEdge, persist: bool, timeout_ms: int = 3000) -> FrameTreeSnapshot
+```
+
+`edge` and `persist` are required. A true `persist` keeps the edge. **Returns** the updated tree.
+
+### remove_frame
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+```python
+remove_frame(*, child_frame: str, remove_persisted: bool, timeout_ms: int = 3000) -> FrameTreeSnapshot
+```
+
+Removes by child frame name. A true `remove_persisted` also drops a persisted edge.
+
+### set_tool
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+```python
+set_tool(*, side: str, tool: str, persist: bool, timeout_ms: int = 3000) -> FrameTreeSnapshot
+```
+
+`side` is which arm, `tool` is the tool name. All three business arguments are required.
+
+### apply_calibration
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+```python
+apply_calibration(*, edges: list[FrameEdge], persist: bool, comment: str, timeout_ms: int = 5000) -> FrameTreeSnapshot
+```
+
+Writes several edges at once. `comment` is required and may be an empty string.
+
+### dynamic_stream
+
+<ApiMetaBar kind="channel" />
+
+```python
+dynamic_stream(qos_profile: str = "latest") -> DynamicStreamChannel
+```
+
+`qos_profile` is `latest`, `realtime`, or `reliable`. The channel is a context manager. `frames()` iterates frames, `next()` takes the next batch, `close()` closes it, and `renew()` extends it. `info` is the current [`FrameTreeSnapshot`](#frametreesnapshot).
+
+Each frame has `channel_id`, `sequence`, `timestamp_us`, and `payload` (`DynamicFrameBatch`). Batch attributes are `treeGeneration`, `clockDomain`, `stampNs`, and `transforms` (`list[Transform3d]`).
+
+## Types
+
+### FrameTreeSnapshot
+
+| Attribute | Type | Default | Description |
+|------|------|------|------|
+| `treeGeneration` | `int` | `1` | Tree generation |
+| `clockDomain` | `str \| None` | `None` | Clock domain |
+| `realtimeOffsetNs` | `int` | `0` | Offset from realtime, nanoseconds |
+| `stampNs` | `int` | `0` | Snapshot time, nanoseconds |
+| `staticEdges` | `list[FrameEdge] \| None` | `None` | Static edges |
+| `dynamicEdges` | `list[FrameEdge] \| None` | `None` | Dynamic edges |
+| `leftTcpFrame` | `str \| None` | `None` | Left tool frame |
+| `rightTcpFrame` | `str \| None` | `None` | Right tool frame |
+
+### FrameEdge
+
+| Attribute | Type | Default | Description |
+|------|------|------|------|
+| `parentFrame` | `str \| None` | `None` | Parent frame |
+| `childFrame` | `str \| None` | `None` | Child frame |
+| `transform` | `Transform3d \| None` | `None` | Parent-to-child transform |
+| `kind` | `int` | `1` | See below |
+| `authority` | `int` | `4` | See below |
+| `publisherId` | `str \| None` | `None` | Publisher |
+| `generation` | `int` | `1` | Edge generation |
+| `ttlMs` | `int` | `0` | Lifetime, milliseconds. `0` does not expire by time |
+| `sessionBound` | `bool` | `False` | Bound to this session |
+
+`kind`: `0` UNKNOWN, `1` STATIC, `2` DYNAMIC.
+
+`authority`: `0` UNKNOWN, `1` SYSTEM_URDF, `2` FACTORY_CALIBRATION, `3` USER_CALIBRATED, `4` RUNTIME_DYNAMIC.
+
+## Events
+
+`events` exposes `fault_changed` and `lifecycle_changed`.
+
+## See Also
+
+- [Frames](../frames.md): client `robot.frames`
+- [Platform Services Overview](./index.md)
+- [C++ Frame Service](../../../cpp/reference/services/tf.md)

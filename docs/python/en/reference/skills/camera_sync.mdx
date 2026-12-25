@@ -3,7 +3,7 @@ title: Multi-camera Sync CameraSync
 status: draft
 description: "CameraSync skill reference: timestamp-aligned multi-camera frame sets, get_sync_groups / capture_synced signatures, two channels, the status bag, and enums. No resource lock."
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-16
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -102,10 +102,10 @@ get_sync_groups(*, timeout_ms: int = 1000) -> SyncGroupList
 
 <ApiMetaBar kind="command" timeout="5000 ms" />
 
-Captures one multi-camera set for a sync group. `timeout_ms` is written into the capture request and is also the call timeout.
+Captures one multi-camera set for a sync group. `timeout_ms` is written into the capture request and, when `rpc_timeout_ms` is omitted, is also the call timeout.
 
 ```python
-capture_synced(*, group_id: str = "", wait_for_fresh: bool = True, timeout_ms: int = 5000, transport_hint: FrameTransportHint = FrameTransportHint.AUTO, client_boot_id: str = "") -> SyncedFrameSet
+capture_synced(*, group_id: str = "", wait_for_fresh: bool = True, timeout_ms: int = 5000, transport_hint: FrameTransportHint = FrameTransportHint.AUTO, client_boot_id: str = "", rpc_timeout_ms: int | None = None) -> SyncedFrameSet
 ```
 
 **Parameters**
@@ -114,9 +114,10 @@ capture_synced(*, group_id: str = "", wait_for_fresh: bool = True, timeout_ms: i
 |------|------|-------------|------|
 | `group_id` | `str` | `""` | Sync group id; empty selects the configured default group |
 | `wait_for_fresh` | `bool` | `True` | `True` waits for a new set; `False` may return the latest set |
-| `timeout_ms` | `int` | `5000` | How long to wait for the set, and the call timeout, in milliseconds |
+| `timeout_ms` | `int` | `5000` | How long to wait for the set, in milliseconds. Also the call timeout when `rpc_timeout_ms` is omitted |
 | `transport_hint` | [`FrameTransportHint`](#frametransporthint) | `AUTO` | Preferred frame transport |
 | `client_boot_id` | `str` | `""` | Client boot id; empty is filled with the local value |
+| `rpc_timeout_ms` | `int \| None` | `None` | RPC timeout. `None` uses `timeout_ms` |
 
 **Returns**: [`SyncedFrameSet`](#syncedframeset)
 
@@ -340,7 +341,7 @@ Failures raise a `FabotError` subclass; a timeout raises `Timeout`. See [Error H
 `robot.skills.camera_sync` has the common skill proxy surface. See [Skills overview](./index.md):
 
 - **Health and lifecycle**: `health()`, `lifecycle()`, `faults()`, `self_check(...)`, `ping(...)`, `status()`, `is_available`
-- **Identity**: `SKILL_ID` (`fabot_camera_sync`), `slot_id`, `handle`, `has_adapter`, `as_adapter(type)`, `events`
+- **Identity**: `SKILL_ID` (`fabot_camera_sync`), `slot_id`, `handle`, `has_adapter`, `events`
 - **Configuration**: `get_config() -> CameraSyncConfig`, `set_config(config) -> CameraSyncConfig`, `edit_config()`. `set_config()` has no `only_domains` parameter; `edit_config()` commits only changed domains. A conflict raises `ConfigurationConflict`
 
 </ApiDetails>

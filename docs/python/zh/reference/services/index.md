@@ -1,47 +1,55 @@
 ---
 title: 平台服务概览
 status: draft
-description: 平台服务参考区总览：入口 robot.services / robot.environments。服务是机器人上的常驻进程，SDK 只暴露有限的平台操作（启停、状态查询与配置读写）；对客户端公开接口的服务有 ros2 与 obs_collector，environments 是运行环境配置（不是进程）。
+description: 平台服务参考区总览。入口 robot.services、robot.environments 与 robot.strategies.recovery_strategy。带进程控制的服务用 status() 读 ServiceState。
 owner: fabot-core
-updated: 2026-11-17
+updated: 2026-12-24
 ---
 
 # 平台服务概览
 
 ## 模块概述
 
-- 入口：`robot.services` / `robot.environments`
-- 服务是机器人上的常驻进程。SDK 只暴露**有限的一组平台操作**：启停、状态查询与配置读写；业务接口不对客户端开放。
-- 对客户端可见、且在 SDK 文档中公开接口的服务有两个：`ros2` 与 `obs_collector`。`environments` 是运行环境**配置**（不是进程），目前只有 `ros2`。
+- 入口：`robot.services`（属性）、`robot.environments`（属性）、`robot.strategies.recovery_strategy`（属性）
+- `host`、`ros2`、`obs_collector`、`ocs2`、`xrt` 是可启停的进程。`tf` 与 `urdf` 是机器人侧服务，没有进程启停。`environments` 只是运行环境配置，目前只有 `ros2`。独立的 Orbbec 相机服务句柄已经不在 SDK 里。
+- `ocs2` 只有启停和配置。`xrt` 只有启停、配置和接收进程退出事件，没有业务命令。`host`、`ros2`、`obs_collector`、`tf`、`urdf` 另外公开业务方法。
 
 | 属性 | service id | 句柄类型 | 配置类型 | 配置域 | 章节 |
 |------|-----------|----------|----------|--------|------|
+| `robot.services.host` | `fabot_hostd` | `HostdServiceHandle` | `HostdConfig` | （无） | [host.md](./host.md) |
 | `robot.services.ros2` | `fabot_ros2` | `Ros2ServiceHandle` | `Ros2Config` | `node` | [ros2.md](./ros2.md) |
 | `robot.services.obs_collector` | `fabot_obs_collector` | `ObsCollectorServiceHandle` | `ObsCollectorConfig` | `obs` | [obs_collector.md](./obs_collector.md) |
+| `robot.services.ocs2` | `fabot_ocs2` | `Ocs2ServiceHandle` | `Ocs2Config` | `launch` | [ocs2.md](./ocs2.md) |
+| `robot.services.xrt` | `fabot_xrt` | `XrtServiceHandle` | `XrtConfig` | `capture` | [xrt.md](./xrt.md) |
+| `robot.services.host.orbbec_launch_files` | — | 主机服务方法 | `list[HostOrbbecLaunchFile]` | — | [orbbec_sdk_ros2.md](./orbbec_sdk_ros2.md) |
+| `robot.services.tf` | — | `TfServiceHandle` | — | — | [tf.md](./tf.md) |
+| `robot.services.urdf` | — | `UrdfServiceHandle` | — | — | [urdf.md](./urdf.md) |
 | `robot.environments.ros2` | `fabot_env_ros2` | `Ros2EnvironmentHandle` | `Ros2EnvironmentConfig` | `communication` | [ros2_environment.md](./ros2_environment.md) |
 
-句柄上的 `SERVICE_ID` / `CONFIG` 分别给出服务 id 与配置类型。`ros2` 额外具有能力 Proxy 式的槽位表面（`handle` / `events` / `health()` / `faults()` / `ping()` 等），`obs_collector` 只有平台操作。
+带进程控制的句柄有 `SERVICE_ID` / `CONFIG`。`host`、`ros2`、`obs_collector`、`xrt`、`tf`、`urdf` 继承对应代理，因此还有 `events` / `health()` / `faults()`。`ocs2` 没有这层代理。
 
-服务语义与操作注意事项见 [平台服务管理](../../usage/configuration/services.md)。
+`ocs2` 按 `launch` 在下一次启动时拉起运控，默认 `hardware` 是 `mock_components`。`xrt` 是按需启停的头显接收服务，给 VR 技能的机载采集用，见 [xrt](./xrt.md)。相机 launch 文件用 `robot.services.host.orbbec_launch_files()`，见 [Orbbec 相机 launch 文件](./orbbec_sdk_ros2.md)。
+
+服务语义见 [平台服务管理](../../usage/configuration/services.md)。
 
 ## API 总览
 
-服务句柄共有的平台操作：
+下面的平台操作属于 `host`、`ros2`、`obs_collector`、`ocs2`、`xrt`。`tf` 与 `urdf` 没有这些方法。
 
 | 名字 | 类型 | 说明 |
 |------|------|------|
-| `start` / `stop` / `restart` | Command | 请求服务进入目标状态；控制调用超时 `CONTROL_TIMEOUT_MS`（当前 25000 ms）。 |
-| `state` | Command | 读进程状态快照 `ServiceState`。 |
-| `is_running` | Command | 是否运行中（等价 `state().is_running`）。 |
+| `start` / `stop` / `restart` | Command | 请求服务进入目标状态。这三个方法没有超时参数。 |
+| `status` | Command | 读进程状态快照 `ServiceState`。 |
+| `is_running` | Command | 是否运行中（等价 `status().is_running`）。 |
 | `get_config` | Command | 读服务配置（强类型 dataclass）。 |
 | `set_config` | Command | CAS 提交配置，冲突抛 `ConfigurationConflict`。 |
 | `edit_config` | 上下文管理器 | 读—改—写，退出时只提交变化的配置域。 |
 
-配置分域：`ros2` 只有 `node`，`obs_collector` 只有 `obs`。各服务的特有方法见对应章节。
+`host` 的 `HostdConfig` 没有配置域。其余域见上表。各服务的特有方法见对应章节。
 
 ## 方法
 
-参数名与默认值以本节签名块为准。字段名用小写下划线写法，生成类型同时接受原样的驼峰别名。
+参数名与默认值以本节签名块为准。配置字段用下划线。命令返回对象的属性是驼峰，例如 `timestampUs`。
 
 ### start / stop / restart
 
@@ -53,18 +61,16 @@ robot.services.<name>.stop() -> None
 robot.services.<name>.restart() -> None
 ```
 
-控制调用是同步的：向平台下发期望状态，指令失败时抛 `FabotError`。进程状态迁移是异步的，调用返回后用 `state()` / `is_running()` 确认，或订阅 `robot.events.service_state_changed`。
-
-句柄上的 `CONTROL_TIMEOUT_MS`（当前为 `25000`）是控制调用的超时：管理器在重启时会先等待依赖单元收敛，默认解析超时不够用。
+控制调用是同步的：向平台下发期望状态，指令失败时抛 `FabotError`。进程状态迁移是异步的，调用返回后用 `status()` / `is_running()` 确认，或订阅 `robot.events.service_state_changed`。`start()` / `stop()` / `restart()` 没有超时参数。
 
 :::warning
 `stop()` / `restart()` 会影响依赖该服务的功能。`ros2` 重启期间所有经它访问的 ROS 2 图与动作都不可用；`obs_collector` 重启期间观测数据停止落盘。
 :::
 
-### state / is_running
+### status / is_running
 
 ```python
-robot.services.<name>.state() -> ServiceState
+robot.services.<name>.status() -> ServiceState
 robot.services.<name>.is_running() -> bool
 ```
 
@@ -81,7 +87,7 @@ robot.services.<name>.is_running() -> bool
 
 两个便捷属性：`is_running`（`state` 为 `Starting` 或 `Ready`）与 `is_ready`（`state` 为 `Ready`）。
 
-平台没有该服务的行时，`state()` 返回 `service_id` 已填、其余为缺省值的快照，不会抛错。
+平台没有该服务的行时，`status()` 返回 `service_id` 已填、其余为缺省值的快照，不会抛错。
 
 ### get_config / set_config / edit_config
 
@@ -123,7 +129,7 @@ except ConfigurationConflict:
 
 ## 通道
 
-两个服务中只有 `ros2` 有数据通道（`messages()`），见 [ros2.md](./ros2.md) 的「通道」一节。
+`ros2` 有 `messages()`，`tf` 有 `dynamic_stream()`。其余服务没有数据通道。
 
 ## 事件
 
@@ -137,7 +143,7 @@ def on_service_state(event):
 token = robot.events.service_state_changed.subscribe(on_service_state)
 ```
 
-`robot.services.ros2` 另有槽位级事件入口 `robot.services.ros2.events`（`fault_changed` / `lifecycle_changed`，以及通配 `subscribe()`）。`obs_collector` 没有 `events`。
+`host`、`ros2`、`obs_collector`、`xrt`、`tf`、`urdf` 的 `events` 上有 `fault_changed` / `lifecycle_changed`。`xrt` 另外有接收进程退出事件 `arm_teleop_launch_exited`。`ocs2` 没有 `events`。
 
 回调在 SDK I/O 线程执行，须保持轻量、禁止调用阻塞 API；禁止在回调内调用 `start()` 等阻塞 API。
 
@@ -147,7 +153,7 @@ token = robot.events.service_state_changed.subscribe(on_service_state)
 
 ## 状态
 
-服务进程状态用 `state()`（`ServiceState`，字段见上）。`robot.services.ros2` 另有 `health()`（`SlotHealth`）与 `lifecycle()`（`CapabilityLifecycleSnapshot`）。
+带进程控制的服务用 `status()`（`ServiceState`，字段见上）。继承代理的句柄另有 `health()` 与 `lifecycle()`。`tf` 与 `urdf` 没有 `status()`。
 
 各服务配置类的字段与默认值见对应章节。
 
@@ -159,6 +165,37 @@ token = robot.events.service_state_changed.subscribe(on_service_state)
 |------|------|------|--------|
 | `ros2` | `goal` | `queue` | `send_goal` |
 | `obs_collector` | — | — | 无 Operation |
+
+## 策略
+
+`robot.strategies` 与 `recovery_strategy` 都是属性，不是方法：
+
+```python
+recovery = robot.strategies.recovery_strategy
+cfg = recovery.get_config()
+```
+
+`RecoveryStrategy` 就是 `FabotRecoveryStrategyProxy`。配置类型 `RecoveryStrategyConfig`，`STRATEGY_ID` 为 `fabot_recovery_strategy`，域只有 `recovery`。主要入口是 `get_config()` / `set_config(config)` / `edit_config()`。
+
+`recovery` 的字段：
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `waist_power.mode` | `auto` / `can` / `skip` | `auto` | 腰部电机上电探测模式 |
+| `waist_power.interface` | `str` | `""` | CAN 接口名。空字符串表示自动读取 |
+| `waist_power.probe_kind` | `read_sdo` / `passive` | `read_sdo` | 探测方式 |
+| `waist_power.node_ids` | `list[float]` | `[1.0, 2.0]` | 参与检测的 CANopen 节点号 |
+| `waist_power.timeout_ms` | `int` | `10000` | 等到上电就绪的最长时间，毫秒 |
+| `waist_power.settle_ms` | `int` | `200` | 上电完成后的稳定等待，毫秒 |
+| `ocs2.service_id` | `str` | `fabot_ocs2` | 要自愈的运控服务 id |
+| `ocs2.restore_on_release` | `bool` | `True` | 急停松开且腰部上电就绪后，是否拉起已崩溃的运控 |
+| `ocs2.ready_timeout_ms` | `int` | `15000` | 拉起后等待就绪的最长时间，毫秒 |
+| `hardware_estop.enabled` | `bool` | `True` | 是否把底盘硬件急停同步进平台急停锁存 |
+| `hardware_estop.chassis_slot` | `str` | `chassis` | 发出硬件急停事件的底盘槽位 |
+| `hardware_estop.source_id` | `str` | `fabot_recovery_strategy.hardware_estop` | 写入锁存的源。清除时只撤回这一源 |
+| `hold_slots` | `list[str]` | `body`、`left_arm`、`right_arm`、`arms`、`head`、`motion` | 恢复就绪前保持挂起的槽位 |
+
+枚举取值以 `RecoveryStrategyConfig.field_options()` 为准。
 
 ## 相关
 

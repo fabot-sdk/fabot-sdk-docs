@@ -2,7 +2,7 @@
 title: Mock 示例
 status: draft
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-25
 ---
 
 # Mock 示例
@@ -77,12 +77,28 @@ backend->set_subscribe_handler(
 auto robot2 = fabot::Robot::from_backend(backend);
 ```
 
-## 设置版本与观测存储
+## 设置系统版本
 
 ```cpp
-backend->set_version("1.2.0-dev.16");
-backend->set_obs_store(store);
+backend->set_version("1.2.0-dev.19");
 ```
+
+`set_version` 写入产品版本，随后 `robot.info().system_version` 为该字符串。默认是 `"0.0.0"`。
+
+## 按槽位混用
+
+`connect` 的 `MockSlots` 重载返回 `MockRobot`。列出的槽位走本地钩子，其余槽位仍连真机。
+
+```cpp
+auto future = fabot::Robot::connect(
+    "127.0.0.1", 7557, {}, {}, fabot::MockSlots{"right_gripper"});
+auto robot = std::move(future.get().value());
+robot.right_gripper().on_get_opening([] { return 0.25; });
+const double mocked = robot.right_gripper().get_opening();
+const double live = robot.left_gripper().get_opening();
+```
+
+未列出的槽位调用 `on_*` 会抛 `std::logic_error`。列出的槽位在注册钩子之前调用会抛 `SdkError`。语义见 [Mock](../usage/testing/mock.md)。
 
 ## 相关
 

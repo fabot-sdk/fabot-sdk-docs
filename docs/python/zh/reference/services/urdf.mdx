@@ -1,0 +1,105 @@
+---
+title: 模型服务 Urdf
+status: draft
+description: 机器人侧 URDF 服务。读取模型清单和按范围读取资源。整份模型用 robot.urdf.load()。入口 robot.services.urdf。
+owner: fabot-core
+updated: 2026-12-16
+---
+
+import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
+
+# 模型服务 Urdf
+
+<ApiHeader
+  id="fabot_urdf"
+  slots={['robot.services.urdf']}
+  domain="service"
+  version="0.1.0"
+  importPath="from fabot.services.urdf import UrdfServiceHandle"
+  summary="机器人侧模型服务。UrdfServiceHandle 就是 FabotUrdfProxy。公开 get_manifest 与 read_resource，没有进程启停。"
+  traits={[
+    { label: '模型清单', kind: 'command' },
+    { label: '按范围读资源', kind: 'command' },
+  ]}
+/>
+
+## 核心概念与工作模型
+
+`robot.services.urdf` 是机器人侧的模型服务，一次拿清单，再按字节范围读 XML 或网格。它没有 `start()` / `stop()` / `status()`，也没有服务配置。
+
+要整份模型时用客户端入口 `robot.urdf`（`UrdfClient`），不要自己拼范围。`robot.urdf` 是属性，调用是 `robot.urdf.load()`。见 [Robot](../robot.md)。
+
+`load()` 先 `get_manifest()`，再把 XML 读进来。网格等资源要等 `read_asset()` 或 `export_to()` 才传输。`UrdfModel` 上可以直接用的是 `xml`、`hash`、`asset_paths`、`read_asset(uri)` 和 `export_to(path)`。
+
+返回对象的属性名是驼峰（`xmlHash`、`sizeBytes`）。
+
+## 快速上手
+
+```python
+from fabot import Robot
+
+with Robot.connect() as robot:
+    manifest = robot.services.urdf.get_manifest()
+    print(manifest.snapshot, manifest.xmlBytes, len(manifest.assets or []))
+    model = robot.urdf.load()
+    print(model.hash)
+```
+
+## API 速查索引
+
+| 入口 | 类型 | 默认超时 | 说明 |
+|------|------|----------|------|
+| [`get_manifest`](#get_manifest) | <ApiBadge kind="command" /> | `3000 ms` | 模型清单 |
+| [`read_resource`](#read_resource) | <ApiBadge kind="command" /> | `3000 ms` | 按范围读字节 |
+
+## 方法
+
+### get_manifest
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+```python
+get_manifest(*, timeout_ms: int = 3000) -> ModelManifest
+```
+
+**返回** [`ModelManifest`](#modelmanifest)。`snapshot` 同时绑定 XML 和全部资源摘要，单独的 XML 摘要不能代替它。
+
+### read_resource
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+```python
+read_resource(*, snapshot: str, uri: str, offset: int, length: int, timeout_ms: int = 3000) -> list[int]
+```
+
+四个业务参数都必填。`uri` 相对 `robot.urdf`。`offset` 与 `length` 是字节范围。**返回** 该范围的字节，每个元素是 `0`–`255` 的整数。没有路径或摘要的资源表示缺失。
+
+## 数据类型与枚举
+
+### ModelManifest
+
+| 属性 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `snapshot` | `str \| None` | `None` | 这一版模型的快照 id |
+| `xmlHash` | `str \| None` | `None` | XML 摘要 |
+| `xmlBytes` | `int` | `0` | XML 字节数 |
+| `assets` | `list[ModelResource] \| None` | `None` | 资源清单 |
+
+### ModelResource
+
+| 属性 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `uri` | `str \| None` | `None` | 相对 `robot.urdf` 的路径 |
+| `path` | `str \| None` | `None` | 机器人上的路径；缺失时为空 |
+| `sha256` | `str \| None` | `None` | 摘要；缺失时为空 |
+| `sizeBytes` | `int` | `0` | 字节数 |
+
+## 事件
+
+`events` 上有 `fault_changed` 与 `lifecycle_changed`。
+
+## 相关
+
+- [Robot](../robot.md)：`robot.urdf.load()`
+- [平台服务概览](./index.md)
+- [C++ 模型服务](../../../cpp/reference/services/urdf.md)

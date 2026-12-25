@@ -1,0 +1,43 @@
+---
+title: Orbbec 相机 launch 文件
+status: draft
+description: 独立的 Orbbec ROS 相机服务句柄已经不在 SDK 里。绑定相机槽位前，用 robot.services.host.orbbec_launch_files 或 robot.configuration.camera.orbbec_launch_files 列出 launch 文件。
+owner: fabot-core
+updated: 2026-12-17
+---
+
+import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
+
+# Orbbec 相机 launch 文件
+
+<ApiHeader
+  id="host_orbbec_launch_files"
+  slots={['robot.services.host']}
+  domain="perception"
+  version="1.2.0"
+  importPath="from fabot.services.hostd import HostOrbbecLaunchFile"
+  summary="SDK 不再提供 robot.services.orbbec_sdk_ros2。绑定相机槽位之前，向主机服务查询可用的 Orbbec launch 文件。"
+  traits={[
+    { label: '1 Command', kind: 'command' },
+    { label: '无进程启停', kind: 'neutral' },
+  ]}
+/>
+
+`robot.services` 上没有 `orbbec_sdk_ros2`。相机 launch 文件由主机服务列出，整机配置入口是同一调用。
+
+```python
+files = robot.services.host.orbbec_launch_files()
+# 等价：robot.configuration.camera.orbbec_launch_files()
+for item in files:
+    print(item.path, item.cameraName)
+```
+
+### orbbec_launch_files
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+```python
+robot.services.host.orbbec_launch_files(*, timeout_ms: int = 5000) -> list[HostOrbbecLaunchFile]
+```
+
+每一项有 `path` 和 `cameraName`。空列表表示当前主机上看不到 launch 文件。

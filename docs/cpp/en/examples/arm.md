@@ -2,7 +2,7 @@
 title: Arm Example
 status: draft
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-24
 ---
 
 # Arm Example
@@ -65,6 +65,30 @@ robot.right_arm().set_compliance_mask(std::vector<double>{1.0, 1.0, 0.0, 0.0, 0.
 robot.right_arm().set_compliance_linear_limit(0.02);
 ```
 
+Left and right arms share the mask, force setpoint, stroke limits, zeroing, and surface-tracking settings. Older controllers return `NotSupported` for the new APIs below.
+
+```cpp
+const auto status = robot.left_arm().get_compliance_status();
+robot.left_arm().set_surface_tracking(false, 0.0);
+const auto stiffness = robot.left_arm().get_cartesian_impedance();
+
+fabot::types::Pose3d start;
+start.x = 0.30; start.y = 0.10; start.z = 0.40; start.qw = 1.0; start.frame_id = "arm_base";
+fabot::types::Pose3d end = start;
+end.x = 0.32;
+fabot::types::Point3d mid;
+mid.x = 0.31; mid.y = 0.12; mid.z = 0.40;
+
+fabot::arm::CompliancePathMove path;
+path.waypoints.push_back(std::make_unique<fabot::types::Pose3d>(start));
+path.waypoints.push_back(std::make_unique<fabot::types::Pose3d>(end));
+path.kinds = {fabot::arm::CompliancePathKind::LINE, fabot::arm::CompliancePathKind::ARC};
+path.via.push_back(std::make_unique<fabot::types::Point3d>(mid));
+auto op = robot.left_arm().move_compliance_path(path);
+
+auto applied = robot.left_arm().servo_pose(start, "tool_tip");
+```
+
 ## Subscribe to the joint stream
 
 ```cpp
@@ -76,6 +100,17 @@ auto sub = channel.on_frame([](fabot::arm::JointChannelEvent event) {
 });
 // dropping sub unsubscribes; close explicitly before leaving
 channel.close();
+```
+
+## Admittance drag
+
+The call affects this arm only. `DISABLED` restores position control. `LOW` and `HIGH` select joint-impedance drag; on the current controller both read back as `HIGH`.
+
+```cpp
+using fabot::arms::ImpedanceMode;
+auto mode = robot.left_arm().get_impedance();
+robot.left_arm().set_impedance(ImpedanceMode::LOW);
+robot.left_arm().set_impedance(ImpedanceMode::DISABLED);
 ```
 
 ## See also

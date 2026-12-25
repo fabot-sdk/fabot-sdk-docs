@@ -3,7 +3,7 @@ title: 底盘 Chassis
 status: draft
 description: "C++ 底盘能力参考：ChassisProxy 的 24 个 Command（便捷 / request 双重载）、3 个导航 Operation（便捷参数与 request 都有）、3 路通道，以及 MANUAL / AUTONOMOUS 与 chassis 资源队列（默认时限 180 秒）。"
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-16
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -42,7 +42,7 @@ flowchart LR
   - `ChassisMode::MANUAL` 允许 `servo_twist` 与车体相对移动（`move_pose_relative`）。`servo_twist` 只在 `MANUAL` 下允许。
   - `ChassisMode::AUTONOMOUS` 允许地图导航（`move_pose`、`move_station`）。
   - `NavigationMode` 只选择规划方式，不改变 `ChassisMode`。
-- **坐标系与单位**：位置为米，航向为弧度，线速度 m/s，角速度 rad/s，线加速度 m/s²，角加速度 rad/s²。`frame_id` 空串表示槽位缺省基准。本代理没有 `base_frame` / `map_frame` / `odom_frame` 属性，坐标系名写在 `Pose2d` / `Twist2d` 上。
+- **坐标系与单位**：位置为米，航向为弧度，线速度 m/s，角速度 rad/s，线加速度 m/s²，角加速度 rad/s²。`frame_id` 空串表示槽位缺省基准。`base_frame()`、`map_frame()`、`odom_frame()` 分别返回 `base_link`、`map`、`odom`。位姿上的坐标系名仍写在 `Pose2d` / `Twist2d`。
 - **超时**：Command 超时是 `std::chrono::milliseconds`。Operation 默认时限是 180 秒。`wait_timeout` 是导航等待预算，单位秒，`0` 沿用缺省。
 - **阶段与刹停**：`ChassisStage` 只读，没有 setter。`set_pause(true)` 不销毁句柄。`stop()` 是平台刹停，不取消在途 Operation。
 - **重载**：每个 Command 都有便捷重载（返回 `double` / `bool` / 枚举 / `std::vector`）和 request 重载（返回 `Float64`、`Mode`、`Parking` 等包装体）。三个导航 Operation **除 request 外还有便捷参数重载**。句柄只有 `id()` / `get()` / `cancel()` / `on_event()`，没有阻塞等待方法。指针字段用 `std::unique_ptr`，使用前判空。
@@ -125,7 +125,7 @@ int main() {
 | [`stop`](#stop) | <ApiBadge kind="command" /> | `5000 ms` | — | 平台刹停，不取消句柄 |
 | [`move_pose`](#move_pose) | <ApiBadge kind="operation" /> | `180 s` | `chassis` | 地图系绝对位姿 |
 | [`move_pose_relative`](#move_pose_relative) | <ApiBadge kind="operation" /> | `180 s` | `chassis` | 车体系相对位移 |
-| [`move_station`](#move_station) | <ApiBadge kind="operation" /> | `180 s` | `chassis` | 站点导航，`station_id` 为 `int32_t` |
+| [`move_station`](#move_station) | <ApiBadge kind="operation" /> | `180 s` | `chassis` | 站点导航，`station_id` 为 `std::string` |
 | [`pose`](#pose) / [`twist`](#twist) / [`stage`](#stage) | <ApiBadge kind="channel" /> | — | — | 位姿、速度、阶段流 |
 | [`fault_changed`](#事件) / [`lifecycle_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 故障集合与生命周期 |
 
@@ -452,11 +452,11 @@ std::unique_ptr<OperationSubscription> on_event(std::function<void(<Op>Event)> c
 
 <ApiMetaBar kind="operation" timeout="180 s" resource="chassis · queue" cancellable overloads="双重载" />
 
-导航到站点。`station_id` 是 `std::int32_t`，取自 `get_station()` 的 `StationInfo::id`。请求体为 [`StationMove`](#stationmove)。
+导航到站点。`station_id` 是 `std::string`，取自 `get_station()` 的 `StationInfo::id`。请求体为 [`StationMove`](#stationmove)。
 
 ```cpp
 [[nodiscard]] MoveStationOperation move_station(
-    std::int32_t station_id,
+    const std::string& station_id,
     ::fabot::chassis::NavigationMode mode = ::fabot::chassis::NavigationMode::AUTONOMOUS,
     double wait_timeout = 0.0) const;
 [[nodiscard]] MoveStationOperation move_station(
@@ -565,7 +565,7 @@ ch.close();
 
 | 字段 | 类型 | 默认 | 说明 |
 |------|------|------|------|
-| `id` | `int32_t` | `0` | 站点 id |
+| `id` | `std::string` | `""` | 站点 id |
 | `name` | `std::string` | `""` | 站点名称 |
 | `pose` | `std::unique_ptr<fabot::types::Pose2d>` | `nullptr` | 站点位姿；空指针表示未提供 |
 
@@ -605,7 +605,7 @@ ch.close();
 
 | 字段 | 类型 | 默认 | 说明 |
 |------|------|------|------|
-| `station_id` | `int32_t` | `0` | 站点 id |
+| `station_id` | `std::string` | `""` | 站点 id |
 | `mode` | `NavigationMode` | `AUTONOMOUS` | 规划方式 |
 | `wait_timeout` | `double` | `0.0` | 等待预算，秒 |
 

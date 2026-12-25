@@ -2,7 +2,7 @@
 title: 错误处理
 status: draft
 owner: fabot-core
-updated: 2026-11-16
+updated: 2026-12-17
 ---
 
 # 错误处理
@@ -20,8 +20,41 @@ SDK 的所有调用失败都以 `FabotError` 及其子类抛出。本文说明�
 | `message` | `str` | 本地技术描述，只在本机生成，不随协议传输 |
 | `retryable` | `bool` | 是否可安全重试；由错误的具体类型推导 |
 | `trace_id` | `str` | 链路追踪 id，用于与机器人端日志对照 |
+| `diagnostics.description` | `str` | 失败原因。服务端拒绝，或诊断码命中目录时，按当前语言写入 |
+| `diagnostics.advice` | `str` | 排查建议。写入条件与语言同上 |
 
 `retryable` 为 `True` 的具体类型是 `Timeout`、`ResourceConflict`、`TransportError`、`Unavailable`。`message` 只在本地有意义：机器人端返回的错误带的是诊断码，文案由 [文本目录 Catalogs](./catalogs.md) 渲染，所以不要按 `message` 文本分支判断。
+
+## 失败原因与排查建议
+
+`description` 和 `advice` 在 `err.diagnostics` 上。服务端拒绝（`diagnostics.manager_status` 非空），或诊断码在目录里有条目时，`description` 是失败原因，`advice` 是排查建议。目录没有这条码时，中文原因是「未知诊断码」，建议是「请根据以上关联 ID 检查 Manager 和组件日志」。语言跟当前 locale：进程语言来自 `FABOT_LANG` 或 `fabot.set_language`；`zh` 与 `zh-CN` 为中文，其余为英文。
+
+```python
+from fabot import FabotError, format_diagnostic
+
+try:
+    robot.chassis.servo_twist(vx=0.3, vy=0.0, timeout_ms=500)
+except FabotError as err:
+    print(err.diagnostics.description)    # 失败原因
+    print(err.diagnostics.advice)         # 排查建议
+    print(err.summary())                  # 0xXXXXXXXX trace_id
+    print(format_diagnostic(err, "en"))   # 指定语言的完整报告，不改 err
+```
+
+`str(err)` 就是这份完整报告，标签与值之间是两个空格，顺序为：
+
+1. 首行 `0xXXXXXXXX`。诊断码命中目录、且这次不是服务端拒绝时，同一行再跟上 fault id 和目录中的名称。
+2. 失败原因（`diagnostics.description`）。
+3. 有值的调用上下文，依次为：来源、失败阶段、调用、槽位、组件、实例、节点、具体原因、字段路径、期望值、实际值、资源、依赖、传输、端点、操作 ID、通道 ID、Trace ID、操作 Trace ID、请求 ID、Manager 状态、首个失败、详细信息，以及各超时（数值后带 ` ms`）。来源、失败阶段、具体原因显示成当前语言的标签。空字段不出现。
+4. 最后一行是排查建议（`diagnostics.advice`）。
+
+`err.localized(locale)` 与 `Catalogs.format_error` 相同，只返回目录里的失败原因短句，不含上下文，也不含排查建议。程序里仍用 `code` 或具体类型分支，不要比较 `description`、`advice` 或 `message` 的文本。
+
+`with_context(**context)` 补调用方掌握的事实：还空着的字段会被填上，已经记下的更具体观察保持不变；`origin` 例外，传入的非空值会覆盖。返回自身，并按当前语言重新渲染，`description` 与 `advice` 跟着更新。
+
+`summary()` 固定为 `0xXXXXXXXX`；有 `trace_id` 时再加一个空格和该 id。`retryable` 仍由具体类型推导，不随协议传递。
+
+属性上的 `description` / `advice` 对应当前对象最近一次渲染的语言（构造、`str(err)`、`with_context`）。`format_diagnostic(err, locale)` 只返回那个语言的文本，不改这条错误，也不改进程语言。
 
 ## 错误分类
 
@@ -84,6 +117,7 @@ snapshot = op.get(timeout=30.0)
 if snapshot.state == OperationState.Failed:
     err = snapshot.error            # FabotError：失败原因
     print(hex(err.code), err.message, err.trace_id)
+    print(err.diagnostics.description, err.diagnostics.advice)
 ```
 
 `op.wait()` 是另一种写法：内部等到终态，失败时直接抛错（`Failed` 抛 `FabotError`、`Canceled` 抛 `Canceled`、`Timeout` 抛 `Timeout`），成功时返回 `result`。

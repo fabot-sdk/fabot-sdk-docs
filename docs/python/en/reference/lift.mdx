@@ -1,9 +1,9 @@
 ---
 title: Lift
 status: draft
-description: "Lift capability reference: height and enable, velocity/acceleration/jerk limits, default duration, absolute and relative moves, homing, and setting the current position as zero. Slot robot.lift; heights are metres. The three motion Operations take resource lift (queue) with a 60 s server deadline; Commands use their own timeout_ms and do not enter that queue."
+description: "Lift capability reference: height, velocity/acceleration/jerk limits, default duration, absolute and relative moves, homing, and named height points. Slot robot.lift; heights are metres. The four motion Operations take resource lift (queue) with a 60 s server deadline; Commands use their own timeout_ms and do not enter that queue."
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-24
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -17,10 +17,10 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   version="1.0.0"
   resource="lift (queue)"
   importPath="from fabot.capabilities.lift import HeightMove, HomeMove, LiftEvent, LiftState, Status"
-  summary="Drive the lift axis: read height and enable, set velocity, acceleration, jerk, and the default duration, run absolute or relative height moves and homing, and mark the current position as zero."
+  summary="Drive the lift axis: read height, set velocity, acceleration, jerk, and the default duration, run absolute or relative height moves and homing, and save or recall named height points."
   traits={[
     { label: '14 Commands', kind: 'command' },
-    { label: '3 Operations', kind: 'operation' },
+    { label: '4 Operations', kind: 'operation' },
     { label: '1 Channel', kind: 'channel' },
     { label: 'status() available', kind: 'property' },
   ]}
@@ -28,21 +28,21 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
 
 ## Core Concepts & Working Model
 
-The lift is a single vertical axis. Reads and short writes go straight to the controller. The three height moves share one `lift` lock and run in submission order.
+The lift is a single vertical axis. Reads and short writes go straight to the controller. The four height moves share one `lift` lock and run in submission order.
 
 ```mermaid
 flowchart LR
     Read["Reads and limits\nCommand · no lock"] --> Ctrl["Lift controller"]
-    Servo["servo_height / stop / set_height_zero\nCommand · no lock"] --> Ctrl
-    Motion["move_height / move_height_relative / move_home\nOperation"] --> Queue["Resource lift (queue)"]
+    Servo["servo_height / stop\nCommand · no lock"] --> Ctrl
+    Motion["move_height / move_height_relative / move_home / move_height_point\nOperation"] --> Queue["Resource lift (queue)"]
     Queue --> Ctrl
     Ctrl --> Stream["height channel\nLiftState"]
     Ctrl --> Ev["lift_state_changed"]
 ```
 
 - **Units**: height in **metres (m)**, velocity in **m/s**, acceleration in **m/s²**, jerk in **m/s³**. Move durations and `wait_timeout` are **seconds**. A Command's `timeout_ms` is milliseconds and is not the Operation deadline.
-- **Two clocks**: `timeout_ms` bounds one RPC. The three motion Operations return a handle immediately. Their server deadline `default_timeout_ms` is **60000 ms**; when it elapses the server moves the task to a terminal state. How long the client keeps waiting is a separate `wait()` / `get()` timeout.
-- **Enable**: a position command and [`move_home`](#move_home) recover faults and enable the drive on their own. Call [`set_enable(True)`](#set_enable) only when you need to enable by hand. `set_enable(False)` releases torque and does not move the axis. On `not_enabled`, check the link and the e-stop before forcing enable.
+- **Two clocks**: `timeout_ms` bounds one RPC. The four motion Operations return a handle immediately. Their server deadline `default_timeout_ms` is **60000 ms**; when it elapses the server moves the task to a terminal state. How long the client keeps waiting is a separate `wait()` / `get()` timeout.
+- **Enable**: there is no separate enable API. A position command, [`servo_height`](#servo_height), and [`move_home`](#move_home) each recover faults and enable the drive.
 - **Homing**: after [`move_home`](#move_home) succeeds, [`LiftState.homed`](#liftstate) is true. Absolute targets require that flag when `require_homed` is set. The flag is stored in `home.yaml` on the robot and survives power loss. It is cleared only after encoder faults `0x7321`–`0x7328`. The template stroke is `0`–`0.30` m.
 - **Timing** ([`TimingMode`](./types.md)):
   - `TimingMode.DEFAULT` (integer `0`) uses the slot limits and [`get_default_duration()`](#motion-limits-and-default-duration).
@@ -83,12 +83,11 @@ with Robot.connect() as robot:
 
 ## API Quick Index
 
-### State, Enable, and Limits
+### State and Limits
 
 | Entry | Kind | Default timeout | Description |
 |-------|------|-----------------|-------------|
 | [`get_height`](#get_height) | <ApiBadge kind="command" /> | `1000 ms` | Read [`LiftState`](#liftstate), including the fault code and sample time |
-| [`get_enable`](#get_enable) / [`set_enable`](#set_enable) | <ApiBadge kind="command" /> | `1000 / 3000 ms` | Read or set enable; the proxy returns a `bool` |
 | [Motion limits and default duration (8 commands)](#motion-limits-and-default-duration) | <ApiBadge kind="command" /> | `1000 ms` | Velocity, acceleration, and jerk caps, plus the `TimingMode.DEFAULT` duration |
 
 ### Servo, Stop, and Height Moves
@@ -97,7 +96,10 @@ with Robot.connect() as robot:
 |-------|------|--------------------|----------|-------------|
 | [`servo_height`](#servo_height) | <ApiBadge kind="command" /> | `timeout_ms=1000` | — | Send one height target and return the applied value |
 | [`stop`](#stop) | <ApiBadge kind="command" /> | `timeout_ms=2000` | — | Stop motion and return an [`Outcome`](./types.md) |
-| [`set_height_zero`](#set_height_zero) | <ApiBadge kind="command" /> | `timeout_ms=2000` | — | Mark the current position as zero |
+| [`get_height_points`](#get_height_points) | <ApiBadge kind="command" /> | `timeout_ms=1000` | — | Read the saved height points |
+| [`save_height_point`](#save_height_point) | <ApiBadge kind="command" /> | `timeout_ms=2000` | — | Store the current height under a name |
+| [`delete_height_point`](#delete_height_point) | <ApiBadge kind="command" /> | `timeout_ms=2000` | — | Delete by name; returns [`Outcome`](./types.md) |
+| [`move_height_point`](#move_height_point) | <ApiBadge kind="operation" /> | `default_timeout_ms=60000` | `lift` | Move to a saved height point |
 | [`move_height`](#move_height) | <ApiBadge kind="operation" /> | `default_timeout_ms=60000` | `lift` | Absolute height |
 | [`move_height_relative`](#move_height_relative) | <ApiBadge kind="operation" /> | `default_timeout_ms=60000` | `lift` | Offset from the current height; up is positive |
 | [`move_home`](#move_home) | <ApiBadge kind="operation" /> | `default_timeout_ms=60000` | `lift` | Home the axis |
@@ -116,7 +118,7 @@ Every Command accepts `timeout_ms` to override that call. Operations do not take
 
 > Names and defaults in the signature blocks are authoritative. Parameters after `*` are keyword-only. The proxy unwraps `Float64` to `float`. Setters return the value the controller actually applied.
 
-### State and Enable
+### State
 
 #### get_height
 
@@ -129,35 +131,6 @@ get_height(*, timeout_ms: int = 1000) -> LiftState
 ```
 
 **Returns**: [`LiftState`](#liftstate)
-
-#### get_enable
-
-<ApiMetaBar kind="command" timeout="1000 ms" />
-
-Read the enable bit. The `Enable` response is unwrapped to `bool`.
-
-```python
-get_enable(*, timeout_ms: int = 1000) -> bool
-```
-
-#### set_enable
-
-<ApiMetaBar kind="command" timeout="3000 ms" />
-
-Set enable. `True` enables by hand; `False` releases torque. The call does not move the axis and returns the enable bit that was applied.
-
-```python
-set_enable(enabled: bool, *, timeout_ms: int = 3000) -> bool
-```
-
-| Parameter | Type | Required / default | Description |
-|-----------|------|--------------------|-------------|
-| `enabled` | `bool` | <ApiBadge kind="required" /> | Requested enable state |
-| `timeout_ms` | `int` | `3000` | RPC timeout (milliseconds) |
-
-:::note Enable is usually automatic
-A position command or `move_home` recovers faults and enables the drive. Application code normally does not call `set_enable(True)`.
-:::
 
 ### Motion Limits and Default Duration
 
@@ -180,7 +153,7 @@ applied = robot.lift.set_velocity_limit(0.05)
 seconds = robot.lift.get_default_duration()
 ```
 
-### Servo, Stop, and Zero
+### Servo and Stop
 
 #### servo_height
 
@@ -213,23 +186,61 @@ stop(*, timeout_ms: int = 2000) -> Outcome
 
 **Returns**: [`Outcome`](./types.md)
 
-#### set_height_zero
+### Height Points
+
+A height point is a height in metres on the column stroke after homing, stored under a name. The name is trimmed UTF-8, 1–64 bytes, with no control characters. At most 8 points are kept; saving the same name overwrites that point. A successful `move_home`, or an encoder fault, clears them. Save records the current height and does not take a separate target.
+
+#### get_height_points
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+Read the saved height points. The proxy unwraps `HeightPointList.points` into a list.
+
+```python
+get_height_points(*, timeout_ms: int = 1000) -> list[HeightPoint]
+```
+
+**Returns**: [`list[HeightPoint]`](#heightpoint)
+
+#### save_height_point
 
 <ApiMetaBar kind="command" timeout="2000 ms" />
 
-Mark the current position as zero. This is a calibration: existing height readings shift together. It does not take the `lift` lock.
+Store the current height under `name` and return the stored point.
 
 ```python
-set_height_zero(*, timeout_ms: int = 2000) -> Outcome
+save_height_point(*, name: str, timeout_ms: int = 2000) -> HeightPoint
 ```
 
-**Returns**: [`Outcome`](./types.md)
+| Parameter | Type | Required / default | Description |
+|-----------|------|--------------------|-------------|
+| `name` | `str` | <ApiBadge kind="required" /> | Point name |
+| `timeout_ms` | `int` | `2000` | RPC timeout in milliseconds |
+
+**Returns**: [`HeightPoint`](#heightpoint)
+
+#### delete_height_point
+
+<ApiMetaBar kind="command" timeout="2000 ms" />
+
+Delete one height point by name.
+
+```python
+delete_height_point(*, name: str, timeout_ms: int = 2000) -> Outcome
+```
+
+| Parameter | Type | Required / default | Description |
+|-----------|------|--------------------|-------------|
+| `name` | `str` | <ApiBadge kind="required" /> | Point name |
+| `timeout_ms` | `int` | `2000` | RPC timeout in milliseconds |
+
+**Returns**: [`Outcome`](./types.md) (`success` / `status_message`)
 
 ### Height Motion Operations
 
-All three calls return an Operation handle immediately, take resource `lift` with policy `queue`, are cancellable, and have a server deadline of **60 seconds**. The handle exposes `id` / `get()` / `wait()` / `cancel()` / `events()`, and it works as an iterator and as a `with` context manager. Feedback is [`Progress`](./types.md). The terminal result is an [`Outcome`](./types.md).
+`move_height`, `move_height_relative`, `move_home`, and `move_height_point` each return an Operation handle immediately, take resource `lift` with policy `queue`, are cancellable, and have a server deadline of **60 seconds**. The handle exposes `id` / `get()` / `wait()` / `cancel()` / `events()`, and it works as an iterator and as a `with` context manager. Feedback is [`Progress`](./types.md). The terminal result is an [`Outcome`](./types.md). The first three take the timing parameters below. `move_height_point` takes only a name and uses the latched velocity, acceleration, and the default arrival tolerance and wait budget.
 
-:::note Timing parameters shared by all three Operations
+:::note Timing parameters shared by `move_height`, `move_height_relative`, and `move_home`
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `mode` | `TimingMode` | `TimingMode.DEFAULT` | `DEFAULT` uses the slot defaults; `DURATION` uses `duration`; `VELOCITY` solves from the velocity constraint |
@@ -309,6 +320,22 @@ move_home(
 ```
 
 **Returns**: `MoveHomeOperation`. Request fields are [`HomeMove`](#homemove).
+
+#### move_height_point
+
+<ApiMetaBar kind="operation" resource="lift · queue" cancellable />
+
+Move to a saved height point. There is no `timeout_ms` and no velocity or tolerance argument. The call uses the latched velocity, acceleration, and the default arrival tolerance and wait budget.
+
+```python
+move_height_point(*, name: str) -> MoveHeightPointOperation
+```
+
+| Parameter | Type | Required / default | Description |
+|-----------|------|--------------------|-------------|
+| `name` | `str` | <ApiBadge kind="required" /> | Name of a saved point |
+
+**Returns**: `MoveHeightPointOperation`. The request type is [`HeightPointName`](#heightpointname).
 
 ## Channels
 
@@ -409,6 +436,23 @@ Request for `move_home`. Same timing fields as [`HeightMove`](#heightmove), with
 |-------|------|---------|-------------|
 | `tolerance` / `wait_timeout` / `mode` / `velocity` / `acceleration` / `jerk` / `duration` | same as [`HeightMove`](#heightmove) | same | Homing has no target height |
 
+### HeightPoint
+
+A stored height point.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `name` | `str \| None` | `None` | Point name |
+| `height` | `float` | `0.0` | Height in metres, on the column stroke after the current homing |
+
+### HeightPointName
+
+The name shared by `save_height_point`, `delete_height_point`, and `move_height_point`. `name` is required.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `name` | `str \| None` | `None` | Point name |
+
 ### Status
 
 Lightweight bag from `robot.lift.status()`, also aggregated at `robot.status().lift`. It has no `fault_code` and no `stamp_ns`.
@@ -433,7 +477,7 @@ Lightweight bag from `robot.lift.status()`, also aggregated at `robot.status().l
 
 | Resource | Policy | Holders | Lock-free |
 |----------|--------|---------|-----------|
-| `lift` | `queue` | `move_height`, `move_height_relative`, `move_home` | Every Command, including `servo_height`, `stop`, `set_height_zero`, and the limit accessors |
+| `lift` | `queue` | `move_height`, `move_height_relative`, `move_home`, `move_height_point` | Every Command, including `servo_height`, `stop`, and the limit accessors |
 
 Only one height Operation runs at a time; later Operations wait. `stop()` is outside this lock and can interrupt the running move.
 

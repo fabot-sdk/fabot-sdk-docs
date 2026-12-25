@@ -2,12 +2,37 @@
 title: 从 1.0.x 迁移到 1.1.0
 status: draft
 owner: fabot-core
-updated: 2026-11-19
+updated: 2026-12-25
 ---
 
 # 从 1.0.x 迁移到 1.1.0
 
 1.1.0 是一次破坏性更新：状态模型、故障结构、方法名与配置接口都变了。本页给出旧→新对照、典型改造与一份可以直接在代码里搜的检查清单。版本号语义与升级步骤见 [版本配套](../../../robot-system/compatibility.md)。
+
+## 从 1.1.0 文档迁到当前开发线
+
+当前开发线（站点版本 1.2.0-dev.19）相对 1.1.0 文档又改了一批名字。下表是破坏性改名；新增的 `info` / `urdf` / `align` / `frame_align` / `host` / `tf` 等见 [更新日志](../../changelog.md)。下文「从 1.0.x 到 1.1.0」的示例仍使用 1.1.0 的名字，接到当前开发线时按本表再改一次。
+
+| 1.1.0 文档 | 当前开发线 |
+|------------|------------|
+| `robot.state()` | `robot.status()`，返回 `RobotStatus`（含原 `mode` / `health`，以及槽位状态袋） |
+| `robot.version()` | 已删除。系统版本用 `robot.info().system_version`；SDK 版本用属性 `robot.sdk_version` |
+| `robot.estop.state()` | `robot.estop.status()` |
+| `robot.logs.history(...)` | `robot.services.obs_collector.query_logs(...)` |
+| `robot.obs.store()` | `robot.services.obs_collector.get_store()` |
+| 服务句柄 `.state()` | `.status()` |
+| `get_stations()` | 已删除，只用 `get_station()`。站点 id 改为字符串 |
+| `get_joints()` | 已删除，只用 `get_joint()` |
+| `robot.skills.voice_aiui.get_state()` | `get_status()` |
+| 面屏 `get_state()` | 已删除，只用 `get_status()` |
+| 升降柱 `get_enable()` / `set_enable()` | 已删除 |
+| `robot.teleop` | 已删除。改用 [`robot.skills.joystick_teleop`](../../reference/skills/joystick_teleop.md) / [`robot.skills.vr_teleop`](../../reference/skills/vr_teleop.md)。说明见 [teleop](../../reference/teleop.md) |
+| `robot.skills.frame_align.get_views()` | `list_views()` |
+| `robot.skills.frame_align.capture_aligned()` | `capture()` |
+| `robot.skills.frame_align.get_snapshot()` | 已删除。预览用客户端会话 `robot.align.snapshot()` |
+| `robot.align.capture_aligned()` | `robot.align.capture()` |
+| `robot.align.get_snapshot()` | 已删除，只用 `snapshot()` |
+| 升降柱 `set_height_zero()` | 已删除 |
 
 ## 30 秒判断要不要迁移
 

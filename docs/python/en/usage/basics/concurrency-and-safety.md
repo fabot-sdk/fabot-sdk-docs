@@ -2,7 +2,7 @@
 title: Concurrency, Threading and Safety
 status: draft
 owner: fabot-core
-updated: 2026-11-16
+updated: 2026-12-24
 ---
 
 # Concurrency, Threading and Safety
@@ -79,7 +79,7 @@ def consumer():
 
 - The target does not expire. To stop motion you must call the capability's `stop()` (chassis, lift), or send zero velocity and confirm it took effect.
 - The SDK makes no "auto-brake on disconnect" promise. Leave safe shutdown to the robot-side watchdog and hardware e-stop; never rely on the client process staying alive.
-- `robot.estop` is a **software e-stop**: it is latched, drives `robot.state().mode` to `Estopped`, and needs an explicit `release()`. It is not a substitute for a hardware e-stop circuit.
+- `robot.estop` is a **software e-stop**: it is latched, drives `robot.status().mode` to `Estopped`, and needs an explicit `release()`. It is not a substitute for a hardware e-stop circuit.
 
 :::warning The client is not a safety circuit
 The SDK runs inside your application process. Crashes, power loss and network drops can happen at any moment. Any situation where a person can reach the motion envelope must be backed by the robot-side hardware e-stop and safety watchdog.
@@ -94,7 +94,6 @@ The SDK runs inside your application process. Crashes, power loss and network dr
 | `servo_twist` / `servo_pose` / `servo_height` | Conditional | A retry sends the target again; after a timeout, read state first to see whether the previous call landed |
 | Motion Operation submission (`move_*`) | No | A retry can create a second task; inspect the existing handle first |
 | `stop()` | Yes | Repeated calls add nothing |
-| `set_height_zero` | No | Every call redefines the current position as zero |
 
 `retryable` only says the error class may succeed later — it does not mean the call can be replayed. Decide in this order: error type, then whether this call is idempotent, then whether to retry.
 

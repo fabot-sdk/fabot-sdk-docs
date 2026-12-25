@@ -1,0 +1,182 @@
+---
+title: Headset Receiver Service Xrt
+status: draft
+description: On-demand headset receiver service for onboard capture used by the VR skill. Entry robot.services.xrt. Config domain capture. Capture status is queried on the VR skill.
+owner: fabot-core
+updated: 2026-12-24
+---
+
+import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
+
+# Headset Receiver Service Xrt
+
+<ApiHeader
+  id="fabot_xrt"
+  slots={['robot.services.xrt']}
+  domain="service"
+  version="0.1.0"
+  importPath="from fabot.services.xrt import XrtConfig, CaptureConfig"
+  summary="XrtServiceHandle extends FabotXrtProxy. It starts and stops the process, reads and writes the capture config, and publishes the receiver-exit event. It has no business commands."
+  traits={[
+    { label: 'Process control', kind: 'command' },
+    { label: 'Capture config', kind: 'property' },
+  ]}
+/>
+
+## Concepts
+
+`robot.services.xrt` is an `XrtServiceHandle`. The service id is `fabot_xrt`. It is the on-demand headset receiver used for onboard capture by the VR skill. For a PICO direct session, read `status()`, call `start()` when needed, and wait until the service is ready before opening the VR session.
+
+- The handle offers `start()` / `stop()` / `restart()` / `status()` / `is_running()`, plus `get_config()` / `set_config()` / `edit_config()`.
+- The proxy currently has no business commands. Capture overview and diagnostics live on the VR skill: `get_capture_status()` and `get_capture_diagnostics()`. See [VR teleop](../skills/vr_teleop.md).
+- A PC or custom program that uses the skill's `push_frame` path does not need this service.
+- The only config domain is `capture`. `stop_timeout_ms` is how long to wait after asking the receiver process to exit.
+- The handle extends the proxy, so it also has `events` / `health()` / `faults()`. `has_adapter` reports binding. Adapter conversion lives on capability slots.
+
+## Quick Start
+
+```python
+from fabot import Robot
+
+with Robot.connect() as robot:
+    xrt = robot.services.xrt
+    if not xrt.is_running():
+        xrt.start()
+    print(xrt.status().is_ready)
+    cfg = xrt.get_config()
+    print(cfg.capture.stop_timeout_ms)
+```
+
+## API Index
+
+| Entry | Kind | Description |
+|------|------|------|
+| [`start`](#start) / [`stop`](#stop) / [`restart`](#restart) | <ApiBadge kind="command" /> | Process control |
+| [`status`](#status) | <ApiBadge kind="command" /> | `ServiceState` |
+| [`is_running`](#is_running) | <ApiBadge kind="command" /> | Whether it is running |
+| [`get_config`](#get_config) / [`set_config`](#set_config) / [`edit_config`](#edit_config) | <ApiBadge kind="command" /> | `XrtConfig` |
+
+## Methods
+
+### start
+
+<ApiMetaBar kind="command" />
+
+```python
+start() -> None
+```
+
+Asks the headset receiver process to start. The process may not be ready when this returns. Confirm with `status()` / `is_running()`.
+
+### stop
+
+<ApiMetaBar kind="command" />
+
+```python
+stop() -> None
+```
+
+Asks the receiver process to stop. The wait is `capture.stop_timeout_ms`.
+
+### restart
+
+<ApiMetaBar kind="command" />
+
+```python
+restart() -> None
+```
+
+### status
+
+<ApiMetaBar kind="command" />
+
+```python
+status() -> ServiceState
+```
+
+Fields are on the [services overview](./index.md#status--is_running).
+
+### is_running
+
+<ApiMetaBar kind="command" />
+
+```python
+is_running() -> bool
+```
+
+Equal to `status().is_running`.
+
+### get_config
+
+<ApiMetaBar kind="command" />
+
+```python
+get_config() -> XrtConfig
+```
+
+### set_config
+
+<ApiMetaBar kind="command" />
+
+```python
+set_config(config: XrtConfig, *, only_domains=None) -> XrtConfig
+```
+
+The only domain is `capture`. A conflict raises `ConfigurationConflict`. On success the freshly read config is returned.
+
+### edit_config
+
+<ApiMetaBar kind="command" />
+
+```python
+edit_config()
+```
+
+```python
+with robot.services.xrt.edit_config() as cfg:
+    cfg.capture.stop_timeout_ms = 200
+```
+
+## Types
+
+### XrtConfig
+
+`SERVICE_ID` is `fabot_xrt`. The only field is `capture` (`CaptureConfig`).
+
+### CaptureConfig
+
+| Field | Type | Default | Description |
+|------|------|------|------|
+| `stop_timeout_ms` | `int` | `100` | Milliseconds to wait after asking the receiver process to exit. The help text gives a range of `10` to `1000`. After that the process is reclaimed |
+
+Read current help and labels from `XrtConfig.field_help()`.
+
+## Channels
+
+No data channel.
+
+## Events
+
+`events` exposes the receiver-exit event `arm_teleop_launch_exited`, plus `fault_changed` and `lifecycle_changed`. Process transitions also arrive on `robot.events.service_state_changed`. See the [services overview](./index.md).
+
+```python
+def on_receiver_exited(event):
+    payload = event.arm_teleop_launch_exited
+    print(payload.exitStatus, payload.generation)
+
+token = robot.services.xrt.events.arm_teleop_launch_exited.subscribe(on_receiver_exited)
+```
+
+| Attribute | Type | Description |
+|------|------|------|
+| `exitStatus` | `str \| None` | Exit status text |
+| `generation` | `int` | Generation of this receiver process |
+
+Callbacks run on the SDK I/O thread: keep them short and never call blocking APIs such as `start()`.
+
+## See Also
+
+- [Platform Services Overview](./index.md)
+- [Platform Services](../../usage/configuration/services.md)
+- [VR teleop](../skills/vr_teleop.md)
+- [C++ Headset Receiver Service](../../../cpp/reference/services/xrt.md)

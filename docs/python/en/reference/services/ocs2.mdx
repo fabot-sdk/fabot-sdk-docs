@@ -1,0 +1,167 @@
+---
+title: Motion Service Ocs2
+status: draft
+description: Start, stop, and launch configuration for the motion service. Entry robot.services.ocs2. The launch domain takes effect on the next start.
+owner: fabot-core
+updated: 2026-12-16
+---
+
+import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
+
+# Motion Service Ocs2
+
+<ApiHeader
+  id="fabot_ocs2"
+  slots={['robot.services.ocs2']}
+  domain="—"
+  version="0.1.0"
+  importPath="from fabot.services.ocs2 import Ocs2Config, LaunchConfig"
+  summary="Ocs2ServiceHandle only starts and stops the process and reads or writes the launch config. It has no graph or motion commands."
+  traits={[
+    { label: 'Process control', kind: 'command' },
+    { label: 'Launch config', kind: 'property' },
+  ]}
+/>
+
+## Concepts
+
+`robot.services.ocs2` is an `Ocs2ServiceHandle`. The service id is `fabot_ocs2`. The handle only offers process control, `status()`, and config access. It does not extend a capability proxy and has no `events`.
+
+The only config domain is `launch`. It describes the next motion start: version, who launches it, control mode, robot, hardware, graphics, and end effectors. A successful `set_config()` only saves the config. The new process after `restart()` is what launches with it.
+
+The values below are the current enums. Call `Ocs2Config.field_options()` for the list that shipped with the SDK you have installed.
+
+## Quick Start
+
+```python
+from fabot import Robot
+from fabot.services.ocs2 import LaunchHardware
+
+with Robot.connect() as robot:
+    ocs2 = robot.services.ocs2
+    cfg = ocs2.get_config()
+    cfg.launch.hardware = LaunchHardware.Real
+    ocs2.set_config(cfg)
+    ocs2.restart()
+```
+
+## API Index
+
+| Entry | Kind | Description |
+|------|------|------|
+| [`start`](#start) / [`stop`](#stop) / [`restart`](#restart) | <ApiBadge kind="command" /> | Process control |
+| [`status`](#status) | <ApiBadge kind="command" /> | `ServiceState` |
+| [`is_running`](#is_running) | <ApiBadge kind="command" /> | Whether it is running |
+| [`get_config`](#get_config) / [`set_config`](#set_config) / [`edit_config`](#edit_config) | <ApiBadge kind="command" /> | `Ocs2Config` |
+
+## Methods
+
+### start
+
+<ApiMetaBar kind="command" />
+
+```python
+start() -> None
+```
+
+With `launch.spawn` set to `managed`, this service launches the motion stack. With `external`, the stack must already be running outside this process and the workspace must already be linked. This process only stays alive so adapters can connect over ROS. Start fails when that link is missing. `stop()` stops only this process.
+
+### stop
+
+<ApiMetaBar kind="command" />
+
+```python
+stop() -> None
+```
+
+### restart
+
+<ApiMetaBar kind="command" />
+
+```python
+restart() -> None
+```
+
+### status
+
+<ApiMetaBar kind="command" />
+
+```python
+status() -> ServiceState
+```
+
+Fields are on the [services overview](./index.md#status--is_running).
+
+### is_running
+
+<ApiMetaBar kind="command" />
+
+```python
+is_running() -> bool
+```
+
+Equal to `status().is_running`.
+
+### get_config
+
+<ApiMetaBar kind="command" />
+
+```python
+get_config() -> Ocs2Config
+```
+
+### set_config
+
+<ApiMetaBar kind="command" />
+
+```python
+set_config(config: Ocs2Config, *, only_domains=None) -> Ocs2Config
+```
+
+The only domain is `launch`. A conflict raises `ConfigurationConflict`.
+
+### edit_config
+
+<ApiMetaBar kind="command" />
+
+```python
+edit_config()
+```
+
+```python
+with robot.services.ocs2.edit_config() as cfg:
+    cfg.launch.entry = "full"
+```
+
+## Types
+
+### Ocs2Config
+
+`SERVICE_ID` is `fabot_ocs2`. The only field is `launch` (`LaunchConfig`).
+
+### LaunchConfig
+
+| Field | Type | Default | Description |
+|------|------|------|------|
+| `version` | `LaunchVersion` | `latest` | Which generation of launch arguments to run. `latest` is currently `v1_6_37`. `v1_6_37`, `v1_6_26`, and `v1_vg` are also valid. An unknown token fails the launch |
+| `spawn` | `LaunchSpawn` | `managed` | `managed`: this service launches the stack. `external`: valid only when an external workspace is linked. This process does not launch controllers |
+| `vr_route` | `LaunchVrRoute` | `disabled` | `disabled` turns the route off. `remapped` is only for a managed `v1_6_37` split or full launch. Restart motion after changing it |
+| `entry` | `LaunchEntry` | `split` | `split` for a split body, `dual` for arms only, `full` for the whole machine |
+| `robot` | `LaunchRobot` | `auto` | Machine key. `auto` follows the selected model and `entry`. `dual` uses the bare arm; `split` and `full` use the whole machine. Set an explicit key only for a one-off override |
+| `hardware` | `LaunchHardware` | `mock_components` | `real` uses the hardware plugins. `mock_components` and `isaac` are for hardware-free bring-up. End-effector buses are not this field |
+| `launch_mode` | `LaunchLaunchMode` | `full` | `full` adds no extra limit. `control_only` starts the control stack only. `rviz_only` opens visualisation only. Without a usable desktop the launch drops to `control_only` |
+| `eef_mode` | `LaunchEefMode` | `profile` | `profile`: end effectors come from the robot's local config. `override`: use `eef_left` / `eef_right` |
+| `eef_left` | `LaunchEefLeft` | `none` | Left end effector. Used only when `eef_mode` is `override`. `none` means no gripper |
+| `eef_right` | `LaunchEefRight` | `none` | Right end effector, same rule as the left side |
+
+`robot` values: `auto`, `fiveages_w2`, `fiveages_w2r`, `fiveages_s2`, `fiveages_s2r`, `fiveages_wce3`, `m6_ccs`, `m20s_ccs`, `ar5_ccs`.
+
+`eef_left` and `eef_right` values: `none`, `rg75`, `epgi180`, `ag2f90_c`, `ag2f90_c_soft`, `ag2f90_d`, `ag2f120s`, `ag2f120s_d`, `erg32`, `linkerhand_o6`, `linkerhand_l6`, `linkerhand_o7`, `freedom_v1`, `freedom_v2`, `inspire_e2`, `inspire_f2`, `xhand1`, `theohand_std16a`, `wuji_hand2`, `dh_3_7`, `ruiyan_h2`.
+
+Quote `none` in YAML. Unquoted, it is read as null.
+
+## See Also
+
+- [Platform Services Overview](./index.md)
+- [Platform Services](../../usage/configuration/services.md)
+- [C++ Motion Service](../../../cpp/reference/services/ocs2.md)

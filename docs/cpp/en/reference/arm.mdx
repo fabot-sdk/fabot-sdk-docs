@@ -1,9 +1,9 @@
 ---
 title: Arm
 status: draft
-description: "C++ single-arm capability reference: all 36 dual-overload Commands on ArmProxy, 7 request-based motion Operations and request structs, 4 typed Channels, ArrivalThresholds, FSM preconditions, and arm resource queuing."
+description: "C++ single-arm capability reference: all 42 dual-overload Commands on ArmProxy, 8 request-based motion Operations and request structs, 5 typed Channels, ArrivalThresholds, FSM preconditions, and arm resource queuing."
 owner: fabot-core
-updated: 2026-12-11
+updated: 2026-12-24
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -17,11 +17,11 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   version="1.1.0"
   resource="arm (queue)"
   importPath="#include <fabot/capabilities/arm/arm_proxy.hpp>"
-  summary="fabot::arm::ArmProxy exposes complete single-arm control: all 36 Commands ship with both convenience and request-struct overloads, 7 motion Operations take typed request objects, and 4 typed Channels deliver frames via callbacks."
+  summary="fabot::arm::ArmProxy exposes complete single-arm control: all 42 Commands ship with both convenience and request-struct overloads, 8 motion Operations take typed request objects, and 5 typed Channels deliver frames via callbacks."
   traits={[
-    { label: '36 Commands · Dual Overloads', kind: 'command' },
-    { label: '7 Operations · Request Objects', kind: 'operation' },
-    { label: '4 Channels', kind: 'channel' },
+    { label: '42 Commands · Dual Overloads', kind: 'command' },
+    { label: '8 Operations · Request Objects', kind: 'operation' },
+    { label: '5 Channels', kind: 'channel' },
   ]}
 />
 
@@ -33,22 +33,23 @@ Arm calls span three execution layers. `robot.left_arm()` and `robot.right_arm()
 flowchart LR
     Read["State & Parameter Access\nCommand (dual overloads) · lock-free"] --> Ctrl["Single-Arm Controller"]
     Servo["Real-time Servo\nservo_pose / servo_twist\nCommand · lock-free"] --> Ctrl
-    Motion["Trajectory Motion\nmove_joint / move_pose*\nOperation (Request struct)"] --> Queue["Resource lock arm (queue)"]
+    Motion["Trajectory Motion\nmove_joint / move_pose* / move_compliance_path\nOperation (Request struct)"] --> Queue["Resource lock arm (queue)"]
     Queue --> Ctrl
-    Ctrl --> Streams["Typed Channels\njoint / pose / wrench / filtered_wrench"]
+    Ctrl --> Streams["Typed Channels\njoint / pose / wrench / filtered_wrench / compliance_status"]
 ```
 
 - **Frames & SI units**:
-  - Empty `Pose3d::frame_id` defaults to `arm_base`; empty `end_frame` defaults to the active tool TCP or flange.
+  - Empty `Pose3d::frame_id` defaults to `arm_base`; empty `end_frame` defaults to the active tool TCP or flange. `servo_pose(pose, {})` still treats `{}` as the timeout; when an end frame is given, the timeout comes after it.
   - All physical quantities use SI units (`m`, `rad`, `m/s`, `rad/s`, `N`, `N·m`). Command timeouts use `std::chrono::milliseconds`; motion durations (`duration` / `wait_timeout`) are seconds (`double`).
   - `pose_orientation_tolerance` is `1 - |dot(q, q_target)|` (**not radians**). Arrival requires two consecutive samples inside tolerance.
 - **Controller FSM rules**:
   - `move_joint` / `move_joint_path` auto-switch into `MOVEJ` through `HOLD`.
   - `move_pose` / `move_pose_relative` / `move_pose_path` accept `OCS2` or `COMPLIANCE` and auto-switch into `OCS2` from other states (never auto-entering `COMPLIANCE`).
   - `set_brake` **never switches the FSM**: the controller must already be in `HOLD`, otherwise it fails with `fsm_state_unexpected`.
+- **Compliance and Cartesian stiffness**: left and right arms share the compliance mask, force setpoint, stroke limits, zeroing, and surface-tracking settings. A Cartesian stiffness write requires `HOLD`; the first three axes are in `(0, 3000]` and the last three in `(0, 300]`. Older controllers return `NotSupported` for the new APIs.
 - **C++ design notes vs Python**:
   - **Dual Command overloads**: Every Command offers a convenience overload returning unwrapped primitives (`double` / `bool` / `std::vector<double>`) and a request-struct overload returning wire wrappers (`Float64` / `BrakeState`).
-  - **Request-only Operations**: All 7 `move_*` methods accept a single `const <Request>&` (`JointMove`, `PoseMove`, etc.) and return typed handles with `id()`, `get()`, `cancel()`, and callback-based `on_event(...)`.
+  - **Request-only Operations**: All 8 `move_*` methods accept a single `const <Request>&` (`JointMove`, `PoseMove`, `CompliancePathMove`, etc.) and return typed handles with `id()`, `get()`, `cancel()`, and callback-based `on_event(...)`.
   - **Callback-driven Channels**: Channels deliver `std::variant<Frame, OperationError>` via `on_frame(cb)`, with `renew()` and `close()`.
 
 ## Quick Start
@@ -103,7 +104,7 @@ int main() {
 
 | Entry | Kind | Default timeout | Summary |
 |-------|------|-----------------|---------|
-| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | Read joint state `JointState` (alias `get_joints`) |
+| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | Read joint state `JointState` |
 | [`get_pose`](#get_pose) | <ApiBadge kind="command" /> | `1000 ms` | Read end-effector pose `Pose3d` |
 | [`get_wrench`](#get_wrench) | <ApiBadge kind="command" /> | `1000 ms` | Read raw 6-axis wrench `Wrench3d` |
 | [`get_filtered_wrench`](#get_filtered_wrench) | <ApiBadge kind="command" /> | `1000 ms` | Read filtered 6-axis wrench `Wrench3d` |
@@ -113,6 +114,8 @@ int main() {
 
 | Entry | Kind | Default timeout | Summary |
 |-------|------|-----------------|---------|
+| [`get_impedance`](#get_impedance) / [`set_impedance`](#set_impedance) | <ApiBadge kind="command" /> | `2000 / 5000 ms` | Convenience returns `ImpedanceMode`; request overload returns `Impedance` |
+| [`get_cartesian_impedance`](#get_cartesian_impedance) / [`set_cartesian_impedance`](#set_cartesian_impedance) | <ApiBadge kind="command" /> | `2000 / 7000 ms` | Convenience returns `std::vector<double>`; request overload returns `CartesianImpedance` |
 | [`get_enable`](#get_enable) / [`set_enable`](#set_enable) | <ApiBadge kind="command" /> | `1000 / 3000 ms` | Query or toggle joint enable state |
 | [`get_brake`](#get_brake) / [`set_brake`](#set_brake) | <ApiBadge kind="command" /> | `10000 ms` | Query or open/close brake (`set_brake` requires `HOLD`) |
 | [Motion Limits & Default Duration (16 accessors)](#motion-limits--default-duration) | <ApiBadge kind="command" /> | `1000 ms` | Joint/linear/angular velocity, acceleration, joint jerk, default duration |
@@ -126,6 +129,8 @@ int main() {
 | [`get_compliance_wrench`](#get_compliance_wrench) / [`set_compliance_wrench`](#set_compliance_wrench) | <ApiBadge kind="command" /> | `1000 ms` | Read or set compliance target force/torque |
 | [`get_compliance_linear_limit`](#get_compliance_linear_limit) / [`set_compliance_linear_limit`](#set_compliance_linear_limit) | <ApiBadge kind="command" /> | `1000 ms` | Read or set linear compliance limit (m) |
 | [`get_compliance_angular_limit`](#get_compliance_angular_limit) / [`set_compliance_angular_limit`](#set_compliance_angular_limit) | <ApiBadge kind="command" /> | `1000 ms` | Read or set angular compliance limit (rad) |
+| [`get_compliance_status`](#get_compliance_status) | <ApiBadge kind="command" /> | `1000 ms` | Read compliance status for this arm |
+| [`set_surface_tracking`](#set_surface_tracking) | <ApiBadge kind="command" /> | `1000 ms` | Enable surface tracking and set the maximum bias angle |
 | [`servo_pose`](#servo_pose) | <ApiBadge kind="command" /> | `3000 ms` | Pose servo command |
 | [`servo_twist`](#servo_twist) | <ApiBadge kind="command" /> | `1000 ms` | Velocity servo command |
 
@@ -140,8 +145,23 @@ int main() {
 | [`move_pose_path`](#move_pose_path) | <ApiBadge kind="operation" /> | [`PosePathMove`](#posepathmove) | `arm` | End-effector waypoint trajectory |
 | [`move_pose_arc_by_points`](#move_pose_arc_by_points) | <ApiBadge kind="operation" /> | [`PoseArcPointsMove`](#posearcpointsmove) | `arm` | Three-point arc motion |
 | [`move_pose_arc_by_center`](#move_pose_arc_by_center) | <ApiBadge kind="operation" /> | [`PoseArcCenterMove`](#posearccentermove) | `arm` | Center-defined arc motion |
-| [`joint`](#joint) / [`pose`](#pose) / [`wrench`](#wrench) / [`filtered_wrench`](#filtered_wrench) | <ApiBadge kind="channel" /> | `JointState` / `Pose3d` / `Wrench3d` | — | Four real-time data streams |
+| [`move_compliance_path`](#move_compliance_path) | <ApiBadge kind="operation" /> | [`CompliancePathMove`](#compliancepathmove) | `arm` | Controller-local path in the compliance regime |
+| [`joint`](#joint) / [`pose`](#pose) / [`wrench`](#wrench) / [`filtered_wrench`](#filtered_wrench) / [`compliance_status`](#compliance_status) | <ApiBadge kind="channel" /> | `JointState` / `Pose3d` / `Wrench3d` / `ComplianceStatus` | — | Five real-time data streams |
 | [`fault_changed`](#events) / [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | `FaultChangedEvent` / `LifecycleChangedEvent` | — | Fault set and lifecycle events |
+
+## Proxy Properties
+
+Five read-only accessors. The value depends on the slot:
+
+| Method | Left `left_arm` | Right `right_arm` |
+|--------|-----------------|-------------------|
+| `side()` | `"left"` | `"right"` |
+| `base_frame()` | `arm_base` | `arm_base` |
+| `eef_frame()` | `left_eef` | `right_eef` |
+| `tcp_frame()` | `left_eef` | `right_eef` |
+| `ft_frame()` | `left_ft` | `right_ft` |
+
+`tcp_frame()` returns the same flange name as `eef_frame()`.
 
 ## Methods & Operations
 
@@ -151,7 +171,7 @@ int main() {
 
 #### get_joint
 
-<ApiMetaBar kind="command" timeout="1000 ms" alias="get_joints" overloads="2 overloads" />
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
 
 Read current joint positions (rad), velocities, efforts, and timestamp.
 
@@ -163,10 +183,6 @@ Read current joint positions (rad), velocities, efforts, and timestamp.
     const ::fabot::types::Empty& request,
     std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
 
-// Python-compatibility alias (takes Empty request only)
-[[nodiscard]] ::fabot::types::JointState get_joints(
-    const ::fabot::types::Empty& request,
-    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
 ```
 
 #### get_pose
@@ -228,6 +244,39 @@ Trigger a zero-offset calibration on the force-torque sensor. Convenience overlo
 [[nodiscard]] ::fabot::arm::WrenchZero set_wrench_zero(
     const ::fabot::arm::WrenchZero& request,
     std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+### Admittance Drag
+
+#### get_impedance
+
+<ApiMetaBar kind="command" timeout="2000 ms" overloads="2 overloads" />
+
+Read admittance drag for this arm. The convenience overload returns `fabot::arms::ImpedanceMode`. The request overload returns `fabot::arms::Impedance`. The call checks this arm only.
+
+```cpp
+[[nodiscard]] ::fabot::arms::ImpedanceMode get_impedance(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{2000}) const;
+
+[[nodiscard]] ::fabot::arms::Impedance get_impedance(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{2000}) const;
+```
+
+#### set_impedance
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="2 overloads" />
+
+Switch admittance drag on this arm. `DISABLED` restores stiff position control.
+
+```cpp
+[[nodiscard]] ::fabot::arms::ImpedanceMode set_impedance(
+    ::fabot::arms::ImpedanceMode mode,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+
+[[nodiscard]] ::fabot::arms::Impedance set_impedance(
+    const ::fabot::arms::Impedance& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
 ```
 
 ### Enable & Brake
@@ -432,6 +481,66 @@ All compliance commands default to `1000 ms` and ship with dual convenience/requ
     std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
 ```
 
+#### get_cartesian_impedance
+
+<ApiMetaBar kind="command" timeout="2000 ms" overloads="2 overloads" />
+
+```cpp
+[[nodiscard]] std::vector<double> get_cartesian_impedance(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{2000}) const;
+
+[[nodiscard]] ::fabot::arms::CartesianImpedance get_cartesian_impedance(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{2000}) const;
+```
+
+#### set_cartesian_impedance
+
+<ApiMetaBar kind="command" timeout="7000 ms" overloads="2 overloads" />
+
+A write requires `HOLD`. The first three axes are in `(0, 3000]`; the last three are in `(0, 300]`.
+
+```cpp
+[[nodiscard]] std::vector<double> set_cartesian_impedance(
+    const std::vector<double>& stiffness,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{7000}) const;
+
+[[nodiscard]] ::fabot::arms::CartesianImpedance set_cartesian_impedance(
+    const ::fabot::arms::CartesianImpedance& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{7000}) const;
+```
+
+#### get_compliance_status
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+Older controllers return `NotSupported`. No fresh sample returns `NotReady`.
+
+```cpp
+[[nodiscard]] ::fabot::arm::ComplianceStatus get_compliance_status(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::arm::ComplianceStatus get_compliance_status(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### set_surface_tracking
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+Left and right arms share this setting. Both `enable` and `max_bias_angle` must be given.
+
+```cpp
+[[nodiscard]] ::fabot::arm::SurfaceTracking set_surface_tracking(
+    bool enable, double max_bias_angle,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::arm::SurfaceTracking set_surface_tracking(
+    const ::fabot::arm::SurfaceTracking& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
 ### Real-time Servo
 
 :::warning Servo safety
@@ -453,7 +562,14 @@ Servo commands send one target per call and never expire automatically. Explicit
 [[nodiscard]] ::fabot::types::Pose3d servo_pose(
     const ::fabot::types::Pose3d& request,
     std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::types::Pose3d servo_pose(
+    const ::fabot::types::Pose3d& request,
+    const std::string& end_frame,
+    std::chrono::milliseconds timeout) const;
 ```
+
+An empty `end_frame` sends the original request. `servo_pose(pose, {})` still treats `{}` as the timeout.
 
 #### servo_twist
 
@@ -474,7 +590,7 @@ Servo commands send one target per call and never expire automatically. Explicit
 
 ### Motion Operations
 
-All 7 motion Operations accept **only their typed request struct** and immediately return an Operation handle sharing the `arm` resource (`queue` policy). Every handle class exposes:
+All 8 motion Operations accept **only their typed request struct** and immediately return an Operation handle sharing the `arm` resource (`queue` policy). The first seven use `feedback` `Progress` and `result` `Outcome`. `move_compliance_path` uses `CompliancePathProgress` and `CompliancePathOutcome`. Every handle class exposes:
 
 ```cpp
 const std::string& id() const noexcept;
@@ -567,7 +683,18 @@ Center-defined arc motion located in `center.frame_id`.
     const ::fabot::arm::PoseArcCenterMove& request) const;
 ```
 
-**Request**: [`PoseArcCenterMove`](#posearccentermove) · **Returns**: `MovePoseArcByCenterOperation`
+#### move_compliance_path
+
+<ApiMetaBar kind="operation" resource="arm · queue" cancellable />
+
+Play a controller-local path in the compliance regime. The adapter confirms `HOLD`, then `COMPLIANCE`. Older controllers return `NotSupported`.
+
+```cpp
+[[nodiscard]] MoveCompliancePathOperation move_compliance_path(
+    const ::fabot::arm::CompliancePathMove& request) const;
+```
+
+**Parameters**: [`CompliancePathMove`](#compliancepathmove) · **Returns**: `MoveCompliancePathOperation`
 
 ## Channels
 
@@ -579,6 +706,7 @@ Opening a channel acquires a lease and returns a typed handle (`id()`, `descript
 | [`pose`](#pose) | `PoseChannel` | `PoseChannelFrame` (`Pose3d`) | Live end-effector pose stream |
 | [`wrench`](#wrench) | `WrenchChannel` | `WrenchChannelFrame` (`Wrench3d`) | Raw 6-axis wrench stream |
 | [`filtered_wrench`](#filtered_wrench) | `FilteredWrenchChannel` | `FilteredWrenchChannelFrame` (`Wrench3d`) | Filtered 6-axis wrench stream |
+| [`compliance_status`](#compliance_status) | `ComplianceStatusChannel` | `ComplianceStatusChannelFrame` (`ComplianceStatus`) | Compliance-status stream |
 
 #### joint
 
@@ -616,6 +744,15 @@ Opening a channel acquires a lease and returns a typed handle (`id()`, `descript
     fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
 ```
 
+#### compliance_status
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] ComplianceStatusChannel compliance_status(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
 ```cpp
 auto ch = robot.left_arm().joint();
 auto sub = ch.on_frame([](fabot::arm::JointChannelEvent ev) {
@@ -645,6 +782,20 @@ Callbacks execute on the SDK I/O thread. Keep them lightweight and **never invok
 
 All structs below live in namespace `fabot::arm` (`<fabot/generated/arm_generated.h>`). All six motion request structs share the same timing fields: `duration` (s), `wait_timeout` (s), `mode` (`fabot::types::TimingMode`), `velocity`, `acceleration`, and `jerk` (all `double`, default `0.0`).
 
+### ImpedanceMode
+
+The type lives in `fabot::arms` (`<fabot/generated/arms_generated.h>`). A single-arm call checks this arm only.
+
+| Value | Number | Description |
+|-------|--------|-------------|
+| `DISABLED` | `0` | Drag off; stiff position control |
+| `LOW` | `1` | Joint-impedance drag |
+| `HIGH` | `2` | Joint-impedance drag. On the current controller, `LOW` and `HIGH` both read back as `HIGH` and do not change stiffness |
+
+### Impedance
+
+Request-overload wrapper. Field `mode`, default `ImpedanceMode::DISABLED`.
+
 ### ArrivalThresholds
 
 | Field | Type | Default | Description |
@@ -660,6 +811,66 @@ All structs below live in namespace `fabot::arm` (`<fabot/generated/arm_generate
 |-------|------|-------------|
 | `outcome` | `std::unique_ptr<fabot::types::Outcome>` | Call outcome |
 | `applied` | `std::unique_ptr<ArrivalThresholds>` | Applied threshold values |
+
+### CartesianImpedance
+
+Type lives in `fabot::arms`. Field `stiffness` (`std::vector<double>`) must contain six values.
+
+### CompliancePathKind
+
+| Value | Number | Description |
+|-------|--------|-------------|
+| `LINE` | `0` | Straight segment |
+| `ARC` | `1` | Arc segment |
+
+### ComplianceStatus
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `zero_cal_done` | `bool` | `false` | Whether zeroing has finished |
+| `ft_active` | `bool` | `false` | Whether this arm's force sensor is online |
+| `task_selection` | `std::vector<double>` | `{}` | Six-axis force/position selection; shared by both arms |
+| `force_setpoint` / `force_measured` | `std::unique_ptr<fabot::types::Wrench3d>` | `nullptr` | Shared setpoint and measured wrench on this arm |
+| `path_state` / `path_message` | `std::string` | `""` | Path state and public reason for this arm |
+| `path_sequence` | `uint32_t` | `0` | Path event sequence on this arm |
+| `align_enabled` | `bool` | `false` | Whether surface tracking is on |
+| `align_bias` | `std::unique_ptr<fabot::types::Vector3d>` | `nullptr` | Axis-angle bias on this arm (rad) |
+| `control_frame` | `std::string` | `""` | Surface-tracking frame |
+| `stamp_ns` | `uint64_t` | `0` | Timestamp (ns) |
+
+### SurfaceTracking
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `enable` | `flatbuffers::Optional<bool>` | `nullopt` | Whether surface tracking is on |
+| `max_bias_angle` | `flatbuffers::Optional<double>` | `nullopt` | Maximum bias angle (rad) |
+
+### CompliancePathMove
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `waypoints` | `std::vector<std::unique_ptr<fabot::types::Pose3d>>` | `{}` | Path waypoints |
+| `kinds` | `std::vector<CompliancePathKind>` | `{}` | Segment kinds |
+| `via` | `std::vector<std::unique_ptr<fabot::types::Point3d>>` | `{}` | Arc midpoints |
+| `blend_radius` / `speed` / `accel` / `lat_accel` / `duration` | `double` | `0.0` | Blend, speed, acceleration, and total duration |
+| `closed` | `bool` | `false` | Whether the path is closed |
+| `loops` | `uint32_t` | `0` | Round trips or laps |
+
+### CompliancePathProgress
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `state` | `std::string` | `""` | Current path state |
+| `elapsed` / `total` | `double` | `0.0` | Elapsed and total duration (s) |
+| `progress` | `double` | `0.0` | Progress from `0` to `1` |
+
+### CompliancePathOutcome
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `state` | `std::string` | `""` | Terminal state |
+| `elapsed` | `double` | `0.0` | Elapsed duration (s) |
+| `message` | `std::string` | `""` | Public reason |
 
 ### JointMove
 
@@ -718,7 +929,7 @@ Used by `move_pose` and `move_pose_relative`.
 
 | Resource | Policy | Acquiring members | Lock-free |
 |----------|--------|-------------------|-----------|
-| `arm` | `queue` | All 7 `move_*` Operations | Queries, limits/compliance, enable/brake, servo Commands |
+| `arm` | `queue` | All 8 `move_*` Operations | Queries, limits/compliance, enable/brake, servo Commands |
 
 Left and right arms hold independent locks and execute concurrently; same-arm Operations queue FIFO and support `op.cancel()`. This module has no status bag — query kinematics via `get_joint()` / `get_pose()` / Channels, and availability via `health()` / `get_lifecycle()` / `get_faults()`.
 

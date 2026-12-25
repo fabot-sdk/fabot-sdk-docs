@@ -2,7 +2,7 @@
 title: Fabot SDK 文档
 status: draft
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-25
 head:
   - - meta
     - httpEquiv: refresh
@@ -20,7 +20,7 @@ fabot SDK 是面向集成开发者的客户端开发包，跑在你的应用进�
 
 两者通过 Zenoh native + FlatBuffers 与机器人上的控制面通信，**不依赖 ROS**，可以运行在任意满足依赖的主机上。机器人主机上那套提供控制面的软件（下称**机器人系统**）通常随机器人预装，它的安装、配置与现场运维另有一组页面。
 
-本站对应 SDK **1.2.0-dev.16**。与已安装版本不一致时以 `fabot.__version__` / `Robot::sdk_version()` 为准，见 [版本配套](./robot-system/compatibility.md)。
+本站对应 SDK **1.2.0-dev.19**。与已安装版本不一致时以 `fabot.__version__` / `Robot::sdk_version()` 为准，见 [版本配套](./robot-system/compatibility.md)。
 
 ## 选择你的语言
 
@@ -44,8 +44,8 @@ fabot SDK 是面向集成开发者的客户端开发包，跑在你的应用进�
 
 | 概念 | 说明 |
 |------|------|
-| **能力 Capability** | 机器人上的领域功能单元，装在槽位（Slot）上。16 个模块、24 个槽位：机械臂、底盘、相机、语音、IO 等 |
-| **技能 Skill** | 跨多个能力组合出的高层语义单元：多相机时间同步、语音转写与意图 |
+| **能力 Capability** | 机器人上的领域功能单元，装在槽位（Slot）上。15 个模块、23 个槽位：机械臂、底盘、相机、语音、IO 等 |
+| **技能 Skill** | 跨多个能力组合出的高层语义单元：多相机时间同步、帧对齐、语音转写与意图、手柄 / VR 遥操作、数据集录制 |
 | **平台服务 Service** | 机器人侧的常驻进程，SDK 只做启停与配置 |
 | **整机入口** | 连接、状态、急停、日志、指标、事件、坐标系、整机配置 |
 
@@ -60,11 +60,11 @@ from fabot import Robot
 
 with Robot.connect("127.0.0.1", 7557) as robot:   # 本机可省略地址：Robot.connect()
     robot.wait_ready()
-    print(robot.version(), robot.sdk_version)
+    print(robot.info().system_version, robot.sdk_version)
 ```
 
 ```console
-1.2.0-dev.16 1.2.0-dev.16
+1.2.0-dev.19 1.2.0-dev.19
 ```
 
 C++ 的等价写法（`connect` 返回 `Future<Result<Robot>>`）：
@@ -76,7 +76,7 @@ if (!result) {
 }
 auto robot = std::move(result.value());
 robot.wait_ready();
-std::cout << robot.version() << ' ' << fabot::Robot::sdk_version() << '\n';
+std::cout << robot.info().system_version << ' ' << fabot::Robot::sdk_version() << '\n';
 ```
 
 没有机器人也能开发：`Robot.mock()` / `Robot::mock()` 不打开传输，见 [Python Mock](./python/usage/testing/mock.md) 与 [C++ Mock](./cpp/usage/testing/mock.md)。

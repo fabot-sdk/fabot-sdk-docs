@@ -1,0 +1,43 @@
+---
+title: Orbbec Camera Launch Files
+status: draft
+description: The standalone Orbbec ROS camera service handle is no longer on the SDK. Before binding a camera slot, list launch files with robot.services.host.orbbec_launch_files or robot.configuration.camera.orbbec_launch_files.
+owner: fabot-core
+updated: 2026-12-17
+---
+
+import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
+
+# Orbbec Camera Launch Files
+
+<ApiHeader
+  id="host_orbbec_launch_files"
+  slots={['robot.services.host']}
+  domain="perception"
+  version="1.2.0"
+  importPath="from fabot.services.hostd import HostOrbbecLaunchFile"
+  summary="The SDK no longer exposes robot.services.orbbec_sdk_ros2. Ask the host service for the Orbbec launch files before binding a camera slot."
+  traits={[
+    { label: '1 Command', kind: 'command' },
+    { label: 'No process control', kind: 'neutral' },
+  ]}
+/>
+
+`robot.services` has no `orbbec_sdk_ros2`. The host service lists camera launch files. The robot-configuration entry is the same call.
+
+```python
+files = robot.services.host.orbbec_launch_files()
+# same call: robot.configuration.camera.orbbec_launch_files()
+for item in files:
+    print(item.path, item.cameraName)
+```
+
+### orbbec_launch_files
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+```python
+robot.services.host.orbbec_launch_files(*, timeout_ms: int = 5000) -> list[HostOrbbecLaunchFile]
+```
+
+Each item has `path` and `cameraName`. An empty list means the host currently has no launch files to report.

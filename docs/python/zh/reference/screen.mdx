@@ -3,7 +3,7 @@ title: 面屏 Screen
 status: draft
 description: 面屏能力参考：三层显示模型（背景媒体、文本叠加、底部电量条）、全部 Command 签名与边界语义、ScreenStatus / ScreenContent 数据结构，以及状态、事件、故障与 display 资源队列规则。
 owner: fabot-core
-updated: 2026-12-11
+updated: 2026-12-16
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -84,7 +84,7 @@ with Robot.connect() as robot:
 | [`play_video`](#play_video) | <ApiBadge kind="command" /> | `3000 ms` | `display` | 播放视频，默认循环播放，调用后立即返回 |
 | [`stop`](#stop) | <ApiBadge kind="command" /> | `1000 ms` | `display` | 停止当前背景内容播放 |
 | [`set_battery`](#set_battery) | <ApiBadge kind="command" /> | `1000 ms` | `display` | 同步底部电量百分比（`0`–`100` 显示，负数隐藏） |
-| [`get_status`](#get_status) | <ApiBadge kind="command" /> | `1000 ms` | — | 读取完整面屏快照（别名 `get_state`） |
+| [`get_status`](#get_status) | <ApiBadge kind="command" /> | `1000 ms` | — | 读取完整面屏快照 |
 | [`fault_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 故障集合变化，payload 为 `Faults` |
 | [`lifecycle_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 生命周期变化，payload 为 `CapabilityLifecycleSnapshot` |
 
@@ -204,7 +204,7 @@ robot.screen.set_battery(-1)   # 隐藏底部电量条
 
 ### get_status
 
-<ApiMetaBar kind="command" timeout="1000 ms" alias="get_state" />
+<ApiMetaBar kind="command" timeout="1000 ms" />
 
 主动读取当前面屏的完整状态快照（含背景类型、URI、叠加文本、播放标志与电量百分比）。不占用 `display` 资源锁。
 
@@ -292,7 +292,7 @@ get_status(*, timeout_ms: int = 1000) -> ScreenStatusApplied
 
 | 资源 | 策略 | 占用命令 | 不占资源 |
 |------|------|----------|----------|
-| `display` | `queue` | `show_text`、`show_image`、`play_video`、`stop`、`set_battery` | `get_status` / `get_state` |
+| `display` | `queue` | `show_text`、`show_image`、`play_video`、`stop`、`set_battery` | `get_status` |
 
 写命令按到达顺序在 `display` 资源上串行排队，不会出现并发画面撕裂；读快照 `get_status()` 不进入写队列。
 

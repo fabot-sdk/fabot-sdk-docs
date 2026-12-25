@@ -2,7 +2,7 @@
 title: 日志、指标与可观测性
 status: draft
 owner: fabot-core
-updated: 2026-11-16
+updated: 2026-12-17
 ---
 
 # 日志、指标与可观测性
@@ -37,22 +37,25 @@ token.close()
 
 ### 查询历史日志
 
+历史日志在观测采集服务上，不在 `robot.logs`：
+
 ```python
-robot.logs.history(min_level=..., *, slot=None, unit=None, limit: int = 200) -> list[LogRecord]
+robot.services.obs_collector.query_logs(*, unit: str = "", slot: str = "", min_level: str = "", limit: int = 200, timeout_ms: int = 10000) -> list[LogRecord]
 ```
 
 | 名称 | 类型 | 默认 | 说明 |
 |------|------|------|------|
-| `min_level` | `LogLevel` | `Info` | 最低级别 |
-| `slot` | `str \| None` | `None` | 只取该槽位 |
-| `unit` | `str \| None` | `None` | 按运行单元过滤（如某个服务进程） |
+| `unit` | `str` | `""` | 按运行单元过滤；空串表示不按单元过滤 |
+| `slot` | `str` | `""` | 只取该槽位；空串表示不按槽位过滤 |
+| `min_level` | `str` | `""` | 级别字符串；空串表示不按级别过滤 |
 | `limit` | `int` | `200` | 返回条数上限 |
+| `timeout_ms` | `int` | `10000` | 查询超时（毫秒） |
 
-历史日志由机器人端的观测侧持久化，按天保留；`history()` 是主动查询，不建立订阅。
+这是主动查询，不建立订阅。返回的是采集器对象，字段用驼峰名（`tsUs` / `level` / `message` / `traceId` / `code`），与上面 `subscribe` 回调里的 `LogRecord` 数据类不是同一套字段名。
 
 ```python
-for record in robot.logs.history(min_level=LogLevel.Error, limit=50):
-    print(record.ts_us, hex(record.code), record.message, record.trace_id)
+for record in robot.services.obs_collector.query_logs(slot="chassis", limit=50):
+    print(record.tsUs, record.level, record.message, record.traceId)
 ```
 
 ### 上报自定义日志
@@ -144,6 +147,26 @@ for record in robot.metrics.records():
     print(record.name, record.metric_type, record.value.scalar)
 ```
 
+### 查询历史指标
+
+历史指标在观测采集服务上，不在 `robot.metrics`：
+
+```python
+robot.services.obs_collector.query_metrics(*, unit: str = "", name: str = "", limit: int = 200, timeout_ms: int = 10000) -> list[MetricRecord]
+robot.services.obs_collector.query_metrics_page(*, unit: str = "", name: str = "", limit: int = 500, start_us: int = 0, end_us: int = 0, cursor: str = "", timeout_ms: int = 10000) -> MetricPage
+```
+
+`query_metrics` 按时间正序返回最新样本。`unit` 或 `name` 为空字符串时不按该项过滤，`limit` 默认 200。`query_metrics_page` 取 `[start_us, end_us)` 内的样本，时间是 UTC 纪元微秒，`0` 表示这一侧不设边界，`limit` 默认 500。用返回的 `nextCursor` 和相同过滤条件再查，得到更早的样本。
+
+注解写成 `MetricRecord` / `MetricPage`。运行时是驼峰属性的表对象，不是上面 `records()` 返回的 `MetricRecord` 数据类：这里读 `record.tsUs`、`record.type`、`record.value.scalar`，不要读 `metric_type` 或 `ts_us`。`type` 是整数：`0` 未知，`1` gauge，`2` counter，`3` histogram。`nextCursor` 为 `None` 或空字符串时没有更早的匹配。字段见 [观测采集](../../reference/services/obs_collector.md)。
+
+```python
+page = robot.services.obs_collector.query_metrics_page(limit=100)
+for record in page.records or []:
+    value = record.value.scalar if record.value else None
+    print(record.tsUs, record.name, record.type, value)
+```
+
 ### 上报自定义指标
 
 ```python
@@ -207,28 +230,28 @@ robot.logs.freeze(
 
 ## 观测存储（Obs Store）
 
-`robot.obs.store()` 一次查询机器人端观测采集器的落盘状态：配额、各目录占用与已有的冻结文件。
+`robot.services.obs_collector.get_store()` 一次查询机器人端观测采集器的落盘状态：配额、各目录占用与已有的冻结文件。
 
 ```python
-store = robot.obs.store()
-print(store.root, store.quota_percent, store.used_bytes, store.quota_bytes)
-for d in store.directories:
+store = robot.services.obs_collector.get_store()
+print(store.root, store.quotaPercent, store.usedBytes, store.quotaBytes)
+for d in store.directories or []:
     print(d.name, d.bytes, d.files)
-for fz in store.freezes:
+for fz in store.freezes or []:
     print(fz.file, fz.bytes, fz.code, fz.source)
 ```
 
 | 类型 | 字段 |
 |------|------|
-| `ObsStore` | `root` / `quota_percent` / `quota_bytes` / `used_bytes` / `directories` / `freezes` / `freezes_truncated` |
+| `ObsStore` | `root` / `quotaPercent` / `quotaBytes` / `usedBytes` / `directories` / `freezes` / `freezesTruncated` |
 | `ObsDirectory` | `name` / `bytes` / `files` |
-| `ObsFreeze` | `file` / `bytes` / `modified_us` / `code` / `source` |
+| `ObsFreeze` | `file` / `bytes` / `modifiedUs` / `code` / `source` |
 
-- `quota_bytes` 为 `0` 表示采集器无法读取分区用量（例如挂载异常），此时 `used_bytes` 不可信。
-- `freezes` 按时间从新到旧排列，条数由采集器限制；`freezes_truncated` 为 `True` 表示还有更早的快照没返回。
+- `quotaBytes` 为 `0` 表示采集器无法读取分区用量（例如挂载异常），此时 `usedBytes` 不可信。
+- `freezes` 按时间从新到旧排列，条数由采集器限制；`freezesTruncated` 为 `True` 表示还有更早的快照没返回。
 - 冻结文件名形如 `<utc>_<code>_<source>.jsonl.gz`，`code` 与 `source` 由文件名解析；无法解析时 `code` 为 `0`、`source` 为空。
 
-`robot.freeze()` / `robot.logs.freeze()` 只负责生成快照，取回内容用 `store()` 看清单，再按发布方运维流程读取文件。采集器的配额与保留策略在 `robot.services.obs_collector` 里，见 [平台服务管理](../configuration/services.md)。
+`robot.freeze()` / `robot.logs.freeze()` 只负责生成快照，取回内容用 `get_store()` 看清单，再按发布方运维流程读取文件。采集器的配额与保留策略仍在 `robot.services.obs_collector` 里，见 [平台服务管理](../configuration/services.md) 与 [观测采集 ObsCollector](../../reference/services/obs_collector.md)。
 
 ## 与其他页面的关系
 

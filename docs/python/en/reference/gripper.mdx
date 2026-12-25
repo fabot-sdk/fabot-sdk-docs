@@ -3,7 +3,7 @@ title: Gripper
 status: draft
 description: "Gripper reference: normalized opening, joint sample, velocity and force limits, acceleration/jerk/default duration, servo, and two motion Operations. robot.left_gripper and robot.right_gripper share one API. Moves take resource gripper (queue) and have no server deadline."
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-24
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -39,7 +39,7 @@ flowchart LR
     Act --> Streams["opening / joint channels"]
 ```
 
-- **Opening** is in **[0, 1]**: `0` is fully closed, `1` is fully open. `0` is a legal target, not a missing-value sentinel.
+- **Opening** is in **[0, 1]**: `0` is fully closed, `1` is fully open. `move_opening` requires `target`; `0.0` is a legal fully-closed goal.
 - **Joint identity**: on the current actuator, `opening` and `joint.positions[0]` are the same sample. The unit is normalized opening, not radians. `move_joint` must send exactly one value, also in [0, 1] for this percentage actuator.
 - **No mode switch**: an opening move does not require a particular controller mode. Any confirmed controller state is accepted as long as gripper joint feedback is present.
 - **Units and timing**: the velocity limit and `velocity` under `mode=VELOCITY` are normalized opening per second, in **(0, 1]**. Acceleration and jerk are rate limits on that same axis. `default_duration`, `duration`, and `wait_timeout` are seconds. `TimingMode.DEFAULT` (`0`) uses the slot limits and the default duration; `DURATION` requires `duration > 0`; `VELOCITY` requires `velocity > 0`.
@@ -77,7 +77,7 @@ with Robot.connect() as robot:
 | Entry | Kind | Default timeout | Description |
 |-------|------|-----------------|-------------|
 | [`get_opening`](#get_opening) | <ApiBadge kind="command" /> | `1000 ms` | Current opening; `Float64` unwrapped to `float` |
-| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | [`JointState`](./types.md) sample; alias `get_joints` |
+| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | [`JointState`](./types.md) sample |
 | [Velocity and force limits](#limit-accessors) | <ApiBadge kind="command" /> | `8000 ms` | `get`/`set` of `_velocity_limit` and `_force_limit` |
 | [Acceleration, jerk, and default duration](#limit-accessors) | <ApiBadge kind="command" /> | `1000 ms` | The other three scalar pairs |
 
@@ -118,9 +118,9 @@ get_opening(*, timeout_ms: int = 1000) -> float
 
 #### get_joint
 
-<ApiMetaBar kind="command" timeout="1000 ms" alias="get_joints" />
+<ApiMetaBar kind="command" timeout="1000 ms" />
 
-Read the joint sample. `get_joints` is an alias of this method, not a second signature. On the current actuator, `positions[0]` equals [`get_opening()`](#get_opening).
+Read the joint sample. On the current actuator, `positions[0]` equals [`get_opening()`](#get_opening).
 
 ```python
 get_joint(*, timeout_ms: int = 1000) -> JointState
@@ -305,7 +305,7 @@ Request for `move_opening`. The Python method fills it from keyword arguments.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `target` | `float` | `0.0` | Target opening |
+| `target` | `float \| None` | `None` | Target opening; must be set. `0.0` is fully closed, `1.0` is fully open |
 | `tolerance` | `float` | `0.0` | Arrival tolerance; `0` uses the default |
 | `wait_timeout` | `float` | `0.0` | Wait budget (seconds); `0` uses the default |
 | `mode` | `TimingMode` | `DEFAULT` (`0`) | Timing mode |

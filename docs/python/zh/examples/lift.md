@@ -2,7 +2,7 @@
 title: 升降柱示例
 status: draft
 owner: fabot-core
-updated: 2026-11-19
+updated: 2026-12-24
 ---
 
 # 升降柱示例
@@ -28,9 +28,9 @@ with Robot.connect("127.0.0.1", 7557) as robot:
 
 ## 回零 → 定位
 
-绝对高度命令在 `require_homed: true`（模板缺省）时要求 `get_height().homed` 为真。`homed` 是软件标志，`move_home` 或 `set_height_zero` 成功后写入 `home.yaml`，断电后仍在；绝对值编码器上电即真实位置，标志在时直接发高度命令。标志只在编码器故障 `0x7321`–`0x7328` 后消失，此时用 `move_home` 按原点开关重建，或在已知机械位置调用 `set_height_zero`。`require_homed: false` 时未回零也可发高度命令。
+绝对高度命令在 `require_homed: true`（模板缺省）时要求 `get_height().homed` 为真。`homed` 是软件标志，`move_home` 成功后写入 `home.yaml`，断电后仍在；绝对值编码器上电即真实位置，标志在时直接发高度命令。标志只在编码器故障 `0x7321`–`0x7328` 后消失，此时用 `move_home` 按原点开关重建。`require_homed: false` 时未回零也可发高度命令。
 
-命令下发时底层自行完成故障恢复并进入 Operation Enabled，无需先调 `set_enable(True)`（它只使能、不运动）；`set_enable(False)` 用于卸力矩。
+升降柱没有独立使能接口。位置命令、`servo_height` 与 `move_home` 会自行完成故障恢复并使能。
 
 省略 `duration` / `wait_timeout` / `mode` 时，服务端按 `default_wait_timeout_s`（模板 15 秒）计算预算；也可用 `mode=TimingMode.DURATION` 指定预算，或 `mode=VELOCITY` 临时指定速度（米/秒）。`wait(timeout=...)` / `get(timeout=...)` 只限客户端这次等待，不加长运动；要加时就把秒数传给命令自己的 `wait_timeout`。模板行程 `0`–`0.30` m（`min_height_m` / `max_height_m`），目标必须落在其中。
 
@@ -81,12 +81,23 @@ finally:
     ch.close()
 ```
 
+## 记住并召回高度点
+
+名字去掉首尾空白，1–64 字节。同名再次保存会覆盖。回零成功或编码器故障会清空已存的点。召回沿用当前速度、加速度和缺省到位容差。
+
+```python
+saved = robot.lift.save_height_point(name="pick")
+print(saved.name, saved.height)
+robot.lift.move_height_point(name="pick").wait(timeout=20)
+robot.lift.delete_height_point(name="pick")
+```
+
 ## 常见失败
 
 | 现象 | 原因 | 处理 |
 |------|------|------|
-| 运动命令被拒绝 | 通信断开、急停按下或目标超出行程 | 读 `status()` 与 `fault_code`；位置命令会自行使能，不必先 `set_enable` |
-| 绝对高度目标被拒绝 | `require_homed` 为真且 `homed` 为 `False` | 先 `move_home()`，或在已知机械位置 `set_height_zero()` |
+| 运动命令被拒绝 | 通信断开、急停按下或目标超出行程 | 读 `status()` 与 `fault_code`。位置命令、`servo_height` 与 `move_home` 会自行完成故障恢复并使能 |
+| 绝对高度目标被拒绝 | `require_homed` 为真且 `homed` 为 `False` | 先 `move_home()` |
 | 回零或到位超时 | 服务端预算仍是 `default_wait_timeout_s` | 把秒数传给命令自己的 `wait_timeout`，客户端 `wait(timeout=...)` 不加长运动 |
 | `move_height` 长时间 `Queued` | 同资源上有前序 Operation | 等前序结束，或 `cancel()` 它 |
-| 高度读数整体偏移 | 有人调用了 `set_height_zero()` | 重新回零并核对零点定义 |
+| 高度读数整体偏移 | 回零未完成或零点定义不一致 | 重新 `move_home()` 并核对零点定义 |

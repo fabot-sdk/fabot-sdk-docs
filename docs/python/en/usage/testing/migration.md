@@ -2,12 +2,37 @@
 title: Migrating from 1.0.x to 1.1.0
 status: draft
 owner: fabot-core
-updated: 2026-11-19
+updated: 2026-12-25
 ---
 
 # Migrating from 1.0.x to 1.1.0
 
 1.1.0 is a breaking release: the state model, fault structure, method names and config surface all changed. This page gives the old→new mapping, three worked conversions, and a checklist you can grep for. Version semantics and upgrade steps are in [Version Compatibility](../../../robot-system/compatibility.md).
+
+## From the 1.1.0 docs to the current development line
+
+The current development line (site version 1.2.0-dev.19) renames another set of names relative to the 1.1.0 docs. The table is the breaking renames. Additions such as `info`, `urdf`, `align`, `frame_align`, `host` and `tf` are in the [changelog](../../changelog.md). Samples in the 1.0.x to 1.1.0 sections below still use the 1.1.0 names; apply this table again when moving onto the current line.
+
+| 1.1.0 docs | Current development line |
+|------------|--------------------------|
+| `robot.state()` | `robot.status()`, returning `RobotStatus` (the previous `mode` / `health`, plus slot status bags) |
+| `robot.version()` | Removed. System version is `robot.info().system_version`; the SDK version is the `robot.sdk_version` property |
+| `robot.estop.state()` | `robot.estop.status()` |
+| `robot.logs.history(...)` | `robot.services.obs_collector.query_logs(...)` |
+| `robot.obs.store()` | `robot.services.obs_collector.get_store()` |
+| `.state()` on a service handle | `.status()` |
+| `get_stations()` | Removed; only `get_station()` remains. Station ids are strings |
+| `get_joints()` | Removed; only `get_joint()` remains |
+| `robot.skills.voice_aiui.get_state()` | `get_status()` |
+| Screen `get_state()` | Removed; only `get_status()` remains |
+| Lift `get_enable()` / `set_enable()` | Removed |
+| `robot.teleop` | Removed. Use [`robot.skills.joystick_teleop`](../../reference/skills/joystick_teleop.md) / [`robot.skills.vr_teleop`](../../reference/skills/vr_teleop.md). See [teleop](../../reference/teleop.md) |
+| `robot.skills.frame_align.get_views()` | `list_views()` |
+| `robot.skills.frame_align.capture_aligned()` | `capture()` |
+| `robot.skills.frame_align.get_snapshot()` | Removed. Preview with the client session `robot.align.snapshot()` |
+| `robot.align.capture_aligned()` | `robot.align.capture()` |
+| `robot.align.get_snapshot()` | Removed; only `snapshot()` remains |
+| Lift `set_height_zero()` | Removed |
 
 ## 30-second check
 

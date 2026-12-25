@@ -3,7 +3,7 @@ title: 双臂 Arms
 status: draft
 description: 双臂能力参考：左右臂在同一次调用里成对给出，ArmsMode.COUPLED 保持切入耦合时的相对末端位姿，ImpedanceMode 用于导纳拖拽。槽位 robot.arms；7 个运动 Operation 占用资源 arms（queue），清单未设默认时限。
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-24
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -19,7 +19,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   importPath="from fabot.capabilities.arms import ArmsMode, ImpedanceMode, DualPose, DualJoints, ArrivalThresholds"
   summary="双臂协同控制：左右关节与末端在同一次调用里成对返回。COUPLED 保持切入耦合时刻的相对末端位姿，ImpedanceMode 切换导纳拖拽。7 个轨迹 Operation 共用资源 arms（queue）；清单未给这些 Operation 设默认时限。"
   traits={[
-    { label: '27 Commands', kind: 'command' },
+    { label: '29 Commands', kind: 'command' },
     { label: '7 Operations', kind: 'operation' },
     { label: '2 Channels', kind: 'channel' },
     { label: '1 坐标系属性', kind: 'property' },
@@ -43,7 +43,7 @@ flowchart LR
 - **耦合与导纳**：
   - `ArmsMode.INDEPENDENT`：左右目标各自跟踪。
   - `ArmsMode.COUPLED`：保持切入耦合那一刻的左右末端相对位姿。
-  - `ImpedanceMode.DISABLED` 回到刚性位置控制；`LOW` / `HIGH` 为低 / 高刚度导纳，用于拖拽示教。
+  - `ImpedanceMode.DISABLED` 回到刚性位置控制；`LOW` / `HIGH` 为关节阻抗拖拽。当前控制器上两者读回都是 `HIGH`，且不改刚度。
 - **坐标系与单位**：
   - `frame_id` 空串 `""` 缺省槽位基准，属性 `base_frame` 的缺省名是 `arm_base`。
   - `end_frame` 空串缺省当前工具 TCP，无工具时为法兰。
@@ -85,7 +85,7 @@ with Robot.connect() as robot:
 
 | 入口 | 类型 | 默认超时 | 说明 |
 |------|------|----------|------|
-| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | 读取左右关节采样（别名 `get_joints`） |
+| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | 读取左右关节采样 |
 | [`get_pose`](#get_pose) | <ApiBadge kind="command" /> | `1000 ms` | 读取左右末端位姿 `DualPose` |
 | [`get_mode`](#get_mode) / [`set_mode`](#set_mode) | <ApiBadge kind="command" /> | `1000 / 2000 ms` | 读取或切换 `ArmsMode` |
 | [`get_impedance`](#get_impedance) / [`set_impedance`](#set_impedance) | <ApiBadge kind="command" /> | `2000 / 5000 ms` | 读取或切换导纳拖拽模式 |
@@ -98,6 +98,7 @@ with Robot.connect() as robot:
 | [速度与加速度上限（12 个读写命令）](#运动限值与默认时长) | <ApiBadge kind="command" /> | `2000 ms` | 关节 / 线 / 角速度与加速度上限 |
 | [jerk 与缺省时长（4 个读写命令）](#运动限值与默认时长) | <ApiBadge kind="command" /> | `1000 ms` | 关节 jerk 上限与 `TimingMode.DEFAULT` 的缺省时长 |
 | [`get_arrival_thresholds`](#get_arrival_thresholds) / [`set_arrival_thresholds`](#set_arrival_thresholds) | <ApiBadge kind="command" /> | `1000 ms` | 读写到位容差；写入只改内存 |
+| [`get_cartesian_impedance`](#get_cartesian_impedance) / [`set_cartesian_impedance`](#set_cartesian_impedance) | <ApiBadge kind="command" /> | `2000 / 7000 ms` | 读写双臂 6 维笛卡尔刚度 |
 
 ### 实时伺服
 
@@ -135,7 +136,7 @@ with Robot.connect() as robot:
 
 #### get_joint
 
-<ApiMetaBar kind="command" timeout="1000 ms" alias="get_joints" />
+<ApiMetaBar kind="command" timeout="1000 ms" />
 
 读取左右关节采样。`left` / `right` 共用同一时间戳。
 
@@ -307,7 +308,7 @@ set_arrival_thresholds(
     *,
     joint_tolerance: float = 0.02,
     pose_position_tolerance: float = 0.02,
-    pose_orientation_tolerance: float = 0.05,
+    pose_orientation_tolerance: float = 0.635,
     wait_timeout: float = 5.0,
     timeout_ms: int = 1000,
 ) -> ArrivalThresholds
@@ -317,11 +318,36 @@ set_arrival_thresholds(
 |------|------|-------------|------|
 | `joint_tolerance` | `float` | `0.02` | 关节到位容差（弧度）；须为有限正数 |
 | `pose_position_tolerance` | `float` | `0.02` | 末端位置容差（米）；须为有限正数 |
-| `pose_orientation_tolerance` | `float` | `0.05` | 姿态容差，取 `1 - \|dot(q, q_target)\|`，不是弧度 |
+| `pose_orientation_tolerance` | `float` | `0.635` | 姿态容差，取 `1 - \|dot(q, q_target)\|`，不是弧度 |
 | `wait_timeout` | `float` | `5.0` | 轨迹名义时长之上的到位等待上限（秒） |
 | `timeout_ms` | `int` | `1000` | 调用超时（毫秒） |
 
 **返回**：[`ArrivalThresholds`](#arrivalthresholds)
+
+#### get_cartesian_impedance
+
+<ApiMetaBar kind="command" timeout="2000 ms" />
+
+读取双臂共用的 6 维笛卡尔刚度。控制器不支持时返回 `NotSupported`。
+
+```python
+get_cartesian_impedance(*, timeout_ms: int = 2000) -> list[float]
+```
+
+#### set_cartesian_impedance
+
+<ApiMetaBar kind="command" timeout="7000 ms" />
+
+写入双臂笛卡尔刚度并返回生效值。须处于 `HOLD`。前 3 轴取值 `(0, 3000]`，后 3 轴 `(0, 300]`。
+
+```python
+set_cartesian_impedance(*, stiffness: list[float], timeout_ms: int = 7000) -> list[float]
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `stiffness` | `list[float]` | <ApiBadge kind="required" /> | 6 维笛卡尔刚度 |
+| `timeout_ms` | `int` | `7000` | 调用超时（毫秒） |
 
 ### 实时伺服
 
@@ -338,13 +364,14 @@ set_arrival_thresholds(
 `left` / `right` 都是关键字参数。返回实际生效的成对位姿。
 
 ```python
-servo_pose(*, left: Pose3d, right: Pose3d, timeout_ms: int = 1000) -> DualPose
+servo_pose(*, left: Pose3d, right: Pose3d, end_frame: str = "", timeout_ms: int = 1000) -> DualPose
 ```
 
 | 参数 | 类型 | 必填 / 默认 | 说明 |
 |------|------|-------------|------|
 | `left` | [`Pose3d`](./types.md) | <ApiBadge kind="required" /> | 左臂目标位姿 |
 | `right` | [`Pose3d`](./types.md) | <ApiBadge kind="required" /> | 右臂目标位姿 |
+| `end_frame` | `str` | `""` | 左右臂共用的受控末端；空串发送原请求，缺省按侧选取 TCP |
 | `timeout_ms` | `int` | `1000` | 调用超时（毫秒） |
 
 **返回**：[`DualPose`](#dualpose)
@@ -383,6 +410,8 @@ move_joint(
     velocity: float = 0.0,
     acceleration: float = 0.0,
     jerk: float = 0.0,
+    left_tolerance: float = 0.0,
+    right_tolerance: float = 0.0,
 ) -> MoveJointOperation
 ```
 
@@ -390,6 +419,7 @@ move_joint(
 |----------|------|-------------|------|
 | `target` | [`DualJoints`](#dualjoints) | <ApiBadge kind="required" /> | 左右目标关节角（弧度） |
 | `tolerance` | `float` | `0.0` | 关节到位容差（弧度）；`0` 沿用槽位缺省 |
+| `left_tolerance` / `right_tolerance` | `float` | `0.0` | 单侧关节 L2（弧度）。`0` 沿用 `tolerance`；任一侧大于 0 时按单臂 L2 判定 |
 
 **返回**：`MoveJointOperation`
 
@@ -410,6 +440,8 @@ move_joint_path(
     velocity: float = 0.0,
     acceleration: float = 0.0,
     jerk: float = 0.0,
+    left_tolerance: float = 0.0,
+    right_tolerance: float = 0.0,
 ) -> MoveJointPathOperation
 ```
 
@@ -417,6 +449,7 @@ move_joint_path(
 |----------|------|-------------|------|
 | `waypoints` | `list[DualJoints]` | <ApiBadge kind="required" /> | 路点，至少 2 个。元素见 [`DualJoints`](#dualjoints) |
 | `tolerance` | `float` | `0.0` | 终点关节容差（弧度）；`0` 沿用缺省 |
+| `left_tolerance` / `right_tolerance` | `float` | `0.0` | 同 [`move_joint`](#move_joint) |
 
 **返回**：`MoveJointPathOperation`
 
@@ -439,6 +472,10 @@ move_pose(
     velocity: float = 0.0,
     acceleration: float = 0.0,
     jerk: float = 0.0,
+    left_position_tolerance: float = 0.0,
+    left_orientation_tolerance: float = 0.0,
+    right_position_tolerance: float = 0.0,
+    right_orientation_tolerance: float = 0.0,
 ) -> MovePoseOperation
 ```
 
@@ -448,6 +485,7 @@ move_pose(
 | `end_frame` | `str` | `""` | 受控末端；空串为当前 TCP 或法兰 |
 | `position_tolerance` | `float` | `0.0` | 位置容差（米）；`0` 沿用缺省 |
 | `orientation_tolerance` | `float` | `0.0` | 姿态容差（`1 - \|dot\|`）；`0` 沿用缺省 |
+| `left_position_tolerance` / `left_orientation_tolerance` / `right_position_tolerance` / `right_orientation_tolerance` | `float` | `0.0` | 单侧到位容差。`0` 沿用上方共用值。分侧姿态是转角，单位弧度 |
 
 **返回**：`MovePoseOperation`
 
@@ -470,6 +508,10 @@ move_pose_relative(
     velocity: float = 0.0,
     acceleration: float = 0.0,
     jerk: float = 0.0,
+    left_position_tolerance: float = 0.0,
+    left_orientation_tolerance: float = 0.0,
+    right_position_tolerance: float = 0.0,
+    right_orientation_tolerance: float = 0.0,
 ) -> MovePoseRelativeOperation
 ```
 
@@ -494,13 +536,17 @@ move_pose_path(
     velocity: float = 0.0,
     acceleration: float = 0.0,
     jerk: float = 0.0,
+    left_position_tolerance: float = 0.0,
+    left_orientation_tolerance: float = 0.0,
+    right_position_tolerance: float = 0.0,
+    right_orientation_tolerance: float = 0.0,
 ) -> MovePosePathOperation
 ```
 
 | 特有参数 | 类型 | 必填 / 默认 | 说明 |
 |----------|------|-------------|------|
 | `waypoints` | `list[DualPose]` | <ApiBadge kind="required" /> | 末端路点，至少 2 个。元素见 [`DualPose`](#dualpose) |
-| `end_frame` / `position_tolerance` / `orientation_tolerance` | `str` / `float` | `""` / `0.0` / `0.0` | 同 [`move_pose`](#move_pose) |
+| `end_frame` / `position_tolerance` / `orientation_tolerance` | `str` / `float` | `""` / `0.0` / `0.0` | 同 [`move_pose`](#move_pose)，含分侧容差 |
 
 **返回**：`MovePosePathOperation`
 
@@ -523,13 +569,17 @@ move_pose_arc_by_points(
     velocity: float = 0.0,
     acceleration: float = 0.0,
     jerk: float = 0.0,
+    left_position_tolerance: float = 0.0,
+    left_orientation_tolerance: float = 0.0,
+    right_position_tolerance: float = 0.0,
+    right_orientation_tolerance: float = 0.0,
 ) -> MovePoseArcByPointsOperation
 ```
 
 | 特有参数 | 类型 | 必填 / 默认 | 说明 |
 |----------|------|-------------|------|
 | `target` | [`DualPoseArcByPoints`](#dualposearcbypoints) | <ApiBadge kind="required" /> | 左右圆弧（`via` + `end`） |
-| `end_frame` / `position_tolerance` / `orientation_tolerance` | `str` / `float` | `""` / `0.0` / `0.0` | 同 [`move_pose`](#move_pose) |
+| `end_frame` / `position_tolerance` / `orientation_tolerance` | `str` / `float` | `""` / `0.0` / `0.0` | 同 [`move_pose`](#move_pose)，含分侧容差 |
 
 **返回**：`MovePoseArcByPointsOperation`
 
@@ -552,13 +602,17 @@ move_pose_arc_by_center(
     velocity: float = 0.0,
     acceleration: float = 0.0,
     jerk: float = 0.0,
+    left_position_tolerance: float = 0.0,
+    left_orientation_tolerance: float = 0.0,
+    right_position_tolerance: float = 0.0,
+    right_orientation_tolerance: float = 0.0,
 ) -> MovePoseArcByCenterOperation
 ```
 
 | 特有参数 | 类型 | 必填 / 默认 | 说明 |
 |----------|------|-------------|------|
 | `target` | [`DualPoseArcByCenter`](#dualposearcbycenter) | <ApiBadge kind="required" /> | 左右圆心圆弧 |
-| `end_frame` / `position_tolerance` / `orientation_tolerance` | `str` / `float` | `""` / `0.0` / `0.0` | 同 [`move_pose`](#move_pose) |
+| `end_frame` / `position_tolerance` / `orientation_tolerance` | `str` / `float` | `""` / `0.0` / `0.0` | 同 [`move_pose`](#move_pose)，含分侧容差 |
 
 **返回**：`MovePoseArcByCenterOperation`
 
@@ -623,10 +677,16 @@ with robot.arms.joint(qos_profile="latest") as ch:
 | 取值 | 值 | 说明 |
 |------|----|------|
 | `DISABLED` | `0` | 关闭导纳，回到刚性位置控制 |
-| `LOW` | `1` | 低刚度导纳，拖拽更轻 |
-| `HIGH` | `2` | 高刚度导纳 |
+| `LOW` | `1` | 关节阻抗拖拽 |
+| `HIGH` | `2` | 关节阻抗拖拽。当前控制器上与 `LOW` 读回都是 `HIGH`，且不改刚度 |
 
-请求包装 `Impedance` 只有字段 `mode`（默认 `DISABLED`）。读写接口直接返回 `ImpedanceMode`。
+请求包装 `Impedance` 只有字段 `mode`（默认 `DISABLED`）。读写接口直接返回 `ImpedanceMode`。单臂调用只核对本臂；双臂调用要求两侧反馈一致。
+
+### CartesianImpedance
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `stiffness` | `list[float]` | `[]` | 6 维笛卡尔刚度 |
 
 ### DualPose
 
@@ -661,7 +721,7 @@ with robot.arms.joint(qos_profile="latest") as ch:
 |------|------|------|------|
 | `joint_tolerance` | `float` | `0.02` | 关节到位容差（弧度）；须为有限正数 |
 | `pose_position_tolerance` | `float` | `0.02` | 末端位置容差（米）；须为有限正数 |
-| `pose_orientation_tolerance` | `float` | `0.05` | 姿态容差，取 `1 - \|dot(q, q_target)\|`，不是弧度 |
+| `pose_orientation_tolerance` | `float` | `0.635` | 姿态容差，取 `1 - \|dot(q, q_target)\|`，不是弧度 |
 | `wait_timeout` | `float` | `5.0` | 运动时长之上的到位等待上限（秒） |
 
 `set_arrival_thresholds()` 直接返回该结构，没有单独的 Applied 包装。

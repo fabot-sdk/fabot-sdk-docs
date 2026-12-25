@@ -1,0 +1,183 @@
+---
+title: 坐标服务 Tf
+status: draft
+description: C++ 机器人侧坐标服务。读坐标树、查变换、设置坐标系与工具、应用标定、订阅动态坐标流。入口 robot.services().tf()。客户端坐标入口是 robot.frames()。
+owner: fabot-core
+updated: 2026-12-16
+---
+
+import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
+
+# 坐标服务 Tf
+
+<ApiHeader
+  id="fabot_tf"
+  slots={['robot.services().tf()']}
+  domain="service"
+  version="0.1.0"
+  importPath="#include <fabot/services.hpp>"
+  summary="TfServiceHandle 继承 FabotTfProxy。没有进程启停。返回的坐标类型在 fabot::tf，字段是下划线。"
+  traits={[
+    { label: '坐标树', kind: 'command' },
+    { label: '动态坐标流', kind: 'channel' },
+  ]}
+/>
+
+## 核心概念与工作模型
+
+`robot.services().tf()` 是机器人侧坐标服务。客户端坐标系统是 `robot.frames()`（`FrameSystem`），见 [坐标系](../frames.md)。本页的方法发到机器人上的坐标服务。
+
+句柄没有 `start()` / `stop()` / `status()`，也没有服务配置。`lookup_transform` 的帧名、时间戳和 `timeout_ms` 都必填。`set_frame` 等的 `persist` 也必填。
+
+## 快速上手
+
+```cpp
+#include <fabot/robot.hpp>
+#include <iostream>
+
+int main() {
+    auto conn = fabot::Robot::connect("127.0.0.1", 7557).get();
+    if (!conn) return 1;
+    auto robot = std::move(conn.value());
+    const auto tree = robot.services().tf().get_tree();
+    std::cout << tree.tree_generation << ' ' << tree.left_tcp_frame << '\n';
+    return 0;
+}
+```
+
+## API 速查索引
+
+| 入口 | 类型 | 默认超时 | 说明 |
+|------|------|----------|------|
+| [`get_tree`](#get_tree) | <ApiBadge kind="command" /> | `3000 ms` | 坐标树 |
+| [`lookup_transform`](#lookup_transform) | <ApiBadge kind="command" /> | 见参数 | 查变换 |
+| [`set_frame`](#set_frame) | <ApiBadge kind="command" /> | `3000 ms` | 设置一条边 |
+| [`remove_frame`](#remove_frame) | <ApiBadge kind="command" /> | `3000 ms` | 按子坐标系删除 |
+| [`set_tool`](#set_tool) | <ApiBadge kind="command" /> | `3000 ms` | 设置工具 |
+| [`apply_calibration`](#apply_calibration) | <ApiBadge kind="command" /> | `5000 ms` | 写入标定边 |
+| [`dynamic_stream`](#dynamic_stream) | <ApiBadge kind="channel" /> | — | 动态坐标流 |
+
+## 方法
+
+### get_tree
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::tf::FrameTreeSnapshot get_tree(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::tf::FrameTreeSnapshot get_tree(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+### lookup_transform
+
+<ApiMetaBar kind="command" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::types::Transform3d lookup_transform(
+    const std::string& target_frame, const std::string& source_frame,
+    std::uint64_t stamp_ns, const std::string& fixed_frame,
+    std::uint64_t source_stamp_ns, std::uint32_t timeout_ms,
+    std::optional<std::chrono::milliseconds> rpc_timeout = std::nullopt) const;
+
+[[nodiscard]] ::fabot::types::Transform3d lookup_transform(
+    const ::fabot::tf::TransformQuery& request,
+    std::optional<std::chrono::milliseconds> rpc_timeout = std::nullopt) const;
+```
+
+便捷重载除 `rpc_timeout` 外都必填。`Transform3d` 成员：`target_frame`、`source_frame`、`tx`、`ty`、`tz`、`qx`、`qy`、`qz`、`qw`（默认 `1`）、`stamp_ns`。
+
+### set_frame
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::tf::FrameTreeSnapshot set_frame(
+    const ::fabot::tf::FrameEdge& edge, bool persist,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::tf::FrameTreeSnapshot set_frame(
+    const ::fabot::tf::SetFrame& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+### remove_frame
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::tf::FrameTreeSnapshot remove_frame(
+    const std::string& child_frame, bool remove_persisted,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::tf::FrameTreeSnapshot remove_frame(
+    const ::fabot::tf::RemoveFrame& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+### set_tool
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::tf::FrameTreeSnapshot set_tool(
+    const std::string& side, const std::string& tool, bool persist,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::tf::FrameTreeSnapshot set_tool(
+    const ::fabot::tf::SetTool& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+### apply_calibration
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::tf::FrameTreeSnapshot apply_calibration(
+    std::vector<std::unique_ptr<::fabot::tf::FrameEdge>> edges, bool persist,
+    const std::string& comment,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+
+[[nodiscard]] ::fabot::tf::FrameTreeSnapshot apply_calibration(
+    const ::fabot::tf::ApplyCalibration& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+### dynamic_stream
+
+<ApiMetaBar kind="channel" />
+
+```cpp
+[[nodiscard]] DynamicStreamChannel dynamic_stream(
+    fabot::client::QosProfile qos = fabot::client::QosProfile::Latest) const;
+```
+
+`info()` 返回当前 `FrameTreeSnapshot`。`next()` 取下一批，默认等 5 秒。`on_frame` 注册回调，参数是 `variant<DynamicStreamChannelFrame, OperationError>`。`renew()` 续期，`close()` 关闭。帧上有 `channel_id`、`sequence`、`timestamp_us` 和 `payload`（`DynamicFrameBatch`：`tree_generation`、`clock_domain`、`stamp_ns`、`transforms`）。
+
+## 数据类型与枚举
+
+### FrameTreeSnapshot
+
+`tree_generation`（默认 `1`）、`clock_domain`、`realtime_offset_ns`（默认 `0`）、`stamp_ns`、`static_edges`、`dynamic_edges`、`left_tcp_frame`、`right_tcp_frame`。边是 `unique_ptr<FrameEdge>`。
+
+### FrameEdge
+
+`parent_frame`、`child_frame`、`transform`（`unique_ptr<Transform3d>`）、`kind`（默认 `FrameKind::STATIC`）、`authority`（默认 `FrameAuthority::RUNTIME_DYNAMIC`）、`publisher_id`、`generation`（默认 `1`）、`ttl_ms`（默认 `0`）、`session_bound`（默认 `false`）。
+
+`FrameKind`：`UNKNOWN`、`STATIC`、`DYNAMIC`。
+
+`FrameAuthority`：`UNKNOWN`、`SYSTEM_URDF`、`FACTORY_CALIBRATION`、`USER_CALIBRATED`、`RUNTIME_DYNAMIC`。
+
+## 事件
+
+`events()` 提供 `fault_changed` 与 `lifecycle_changed`。
+
+## 相关
+
+- [坐标系](../frames.md)
+- [平台服务概览](./index.md)
+- [Python 坐标服务](../../../python/reference/services/tf.md)

@@ -1,0 +1,422 @@
+---
+title: Frame Alignment FrameAlign
+status: draft
+description: Frame-alignment skill reference. Collect several sensors into one AlignedBundle, and how that differs from the robot.align client session.
+owner: fabot-core
+updated: 2026-12-24
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# Frame Alignment FrameAlign
+
+<ApiHeader
+  id="fabot_frame_align"
+  slots={['robot.skills.frame_align']}
+  domain="perception"
+  version="1.2.0"
+  importPath="from fabot.skills.frame_align import FrameAlign, FrameAlignConfig"
+  summary="Align camera, joint, and pose members to one instant using the views in the skill config. The skill proxy is one round trip; continuous reads on the same host use robot.align."
+  traits={[
+    { label: '7 Commands', kind: 'command' },
+    { label: 'No Operation', kind: 'neutral' },
+    { label: '1 Channel', kind: 'channel' },
+    { label: 'status()', kind: 'property' },
+  ]}
+/>
+
+## Concepts
+
+Each configured view is one alignment recipe: an anchor stream, time tolerances, a member list, and a causality mode. One alignment produces an [`AlignedBundle`](#client-alignedbundle).
+
+```mermaid
+flowchart LR
+    Views["list_views"] --> Recipe["View recipe"]
+    Recipe --> Once["capture"]
+    Recipe --> Stream["bundles channel"]
+    Once --> Bundle["AlignedBundle"]
+    Stream --> Bundle
+    Session["robot.align\nAlignSession"] --> Bundle
+```
+
+- **The skill proxy and the client session are different objects.** `robot.skills.frame_align` is the skill proxy: each call is a command or a channel. `robot.align` returns an [`AlignSession`](#client-session-alignsession). On the same host it reads shared memory and resamples in-process. Across hosts that session calls the skill proxy. The caller does not pick the transport.
+- **There is no Operation and no resource lock.**
+- **Two result shapes.** `list_views`, `get_diagnostics`, `read_stream`, `read_streams`, and `wait_anchor` return generated tables whose attributes are camelCase (`viewId`, `clockDomain`). The `bundles` channel, and the wire path of `capture`, hydrate a client `AlignedBundle` with snake_case attributes (`view_id`). If the `capture` response is already the inline `AlignedBundle`, the skill proxy returns that camelCase table as-is. `robot.align.capture()` always returns the snake_case dataclass.
+- **Time units.** View waits and tolerances are milliseconds. Frame `stampNs` / `stamp_ns` and `deltaNs` are nanoseconds.
+
+## Quick start
+
+```python
+from fabot import Robot
+
+with Robot.connect() as robot:
+    align = robot.skills.frame_align
+    views = align.list_views()
+    if not views.views:
+        raise RuntimeError("no align views")
+
+    bundle = align.capture(view_id=views.views[0].id or "")
+    print(bundle.view_id, bundle.complete, len(bundle))
+```
+
+On a hydrated bundle, `bundle[slot]` raises `KeyError` when the slot is missing. `bundle.get(slot, stream)` returns `None`.
+
+## API index
+
+| Entry | Kind | Default timeout | Lock | Description |
+|------|------|----------|--------|------|
+| [`list_views`](#list_views) | <ApiBadge kind="command" /> | `1000 ms` | — | List views |
+| [`get_diagnostics`](#get_diagnostics) | <ApiBadge kind="command" /> | `1000 ms` | — | Read alignment diagnostics |
+| [`reset_diagnostics`](#reset_diagnostics) | <ApiBadge kind="command" /> | `1000 ms` | — | Clear diagnostic counters |
+| [`capture`](#capture) | <ApiBadge kind="command" /> | `2000 ms` | — | Capture one aligned set |
+| [`read_stream`](#read_stream) | <ApiBadge kind="command" /> | `5000 ms` | — | Read one stream by slot |
+| [`read_streams`](#read_streams) | <ApiBadge kind="command" /> | `5000 ms` | — | Read several streams at once |
+| [`wait_anchor`](#wait_anchor) | <ApiBadge kind="command" /> | `6000 ms` | — | Wait for an anchor frame |
+| [`bundles`](#bundles) | <ApiBadge kind="channel" /> | — | — | Continuous aligned sets |
+| [`fault_changed`](#events) / [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | — | Platform events |
+
+## Methods
+
+> Parameters after `*` are keyword-only.
+
+### list_views
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+```python
+list_views(*, timeout_ms: int = 1000) -> ViewList
+```
+
+**Returns** [`ViewList`](#viewlist). Attributes on each view are camelCase.
+
+### get_diagnostics
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+An empty `view_id` returns diagnostics for every view.
+
+```python
+get_diagnostics(*, view_id: str = "", timeout_ms: int = 1000) -> DiagnosticsList
+```
+
+**Returns** [`DiagnosticsList`](#diagnosticslist)
+
+### reset_diagnostics
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+```python
+reset_diagnostics(*, view_id: str = "", timeout_ms: int = 1000) -> Outcome
+```
+
+**Returns** `Outcome`. See [Common Types and Enums](../types.md).
+
+### capture
+
+<ApiMetaBar kind="command" timeout="2000 ms" />
+
+`timeout_ms` is stored on the capture request. When `rpc_timeout_ms` is omitted, it is also the call timeout. An empty `client_boot_id` is filled with the local boot id. When this host cannot use shared memory, the transport hint is changed to inline.
+
+```python
+capture(*, view_id: str = "", wait_for_fresh: bool = True, allow_stale_on_timeout: bool = False, max_age_ms: int = 0, timeout_ms: int = 2000, include_tensors: bool = True, max_image_width: int = 0, max_tensor_bytes: int = 0, transport_hint: FrameTransportHint = FrameTransportHint.AUTO, client_boot_id: str = "", rpc_timeout_ms: int | None = None) -> AlignedBundle
+```
+
+| Parameter | Type | Required / default | Description |
+|------|------|-------------|------|
+| `view_id` | `str` | `""` | View id; empty selects the first configured view |
+| `wait_for_fresh` | `bool` | `True` | Wait for a new set |
+| `allow_stale_on_timeout` | `bool` | `False` | Allow a stale set after the wait times out |
+| `max_age_ms` | `int` | `0` | Maximum set age in milliseconds; `0` adds no extra limit |
+| `timeout_ms` | `int` | `2000` | In-request wait, in milliseconds; also the default call timeout |
+| `include_tensors` | `bool` | `True` | Include image payloads |
+| `max_image_width` | `int` | `0` | Image width cap; `0` adds no extra limit |
+| `max_tensor_bytes` | `int` | `0` | Image byte cap; `0` adds no extra limit |
+| `transport_hint` | `FrameTransportHint` | `AUTO` | See [Camera](../camera.md) |
+| `client_boot_id` | `str` | `""` | Filled by the client when empty |
+| `rpc_timeout_ms` | `int \| None` | `None` | Overrides only the RPC timeout |
+
+**Returns** the client [`AlignedBundle`](#client-alignedbundle) on the wire path. When the response is already the inline `AlignedBundle`, the skill proxy returns the camelCase generated table.
+
+### read_stream
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+`slot` and `stream` have no default.
+
+```python
+read_stream(*, slot: str, stream: str, stamp_ns: int = 0, tolerance_before_ns: int = 0, tolerance_after_ns: int = 0, probe_only: bool = False, include_tensor: bool = True, transport_hint: FrameTransportHint = FrameTransportHint.AUTO, client_boot_id: str = "", timeout_ms: int = 5000) -> StreamSample
+```
+
+| Parameter | Type | Required / default | Description |
+|------|------|-------------|------|
+| `slot` | `str` | <ApiBadge kind="required" /> | Member slot |
+| `stream` | `str` | <ApiBadge kind="required" /> | Stream name, such as `color` or `joints` |
+| `stamp_ns` | `int` | `0` | Target time in nanoseconds; `0` is the latest sample |
+| `tolerance_before_ns` | `int` | `0` | Allowed time before the target, in nanoseconds |
+| `tolerance_after_ns` | `int` | `0` | Allowed time after the target, in nanoseconds |
+| `probe_only` | `bool` | `False` | Probe the payload kind and skip the payload |
+| `include_tensor` | `bool` | `True` | Include the image payload |
+| `transport_hint` | `FrameTransportHint` | `AUTO` | Transport preference |
+| `client_boot_id` | `str` | `""` | Filled by the client when empty |
+| `timeout_ms` | `int` | `5000` | Call timeout, in milliseconds |
+
+**Returns** [`StreamSample`](#streamsample). `status` defaults to `3` (no sample).
+
+### read_streams
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+`items` has no default. Each item is a [`StreamReadItem`](#streamreaditem).
+
+```python
+read_streams(*, items: list[StreamReadItem], include_tensor: bool = True, transport_hint: FrameTransportHint = FrameTransportHint.AUTO, client_boot_id: str = "", timeout_ms: int = 5000) -> BatchStreamResult
+```
+
+**Returns** [`BatchStreamResult`](#batchstreamresult)
+
+### wait_anchor
+
+<ApiMetaBar kind="command" timeout="6000 ms" />
+
+`slot` has no default. `wait_ms` is how long to wait for the anchor. `timeout_ms` is the call timeout and defaults to one second longer.
+
+```python
+wait_anchor(*, slot: str, stream: str = "", wait_ms: int = 5000, timeout_ms: int = 6000) -> AnchorWaitStatus
+```
+
+**Returns** [`AnchorWaitStatus`](#anchorwaitstatus)
+
+## Channels
+
+The channel id is `frame_align.bundles`. `qos_profile` defaults to `"latest"`. `frames()` uses `poll_timeout_ms=1000`. `next()` waits `5.0` seconds when both timeouts are omitted and returns a hydrated `AlignedBundle`.
+
+### bundles
+
+<ApiMetaBar kind="channel" />
+
+```python
+bundles(qos_profile: str = "latest") -> BundlesChannel
+```
+
+```python
+with robot.skills.frame_align.bundles() as channel:
+    bundle = channel.next(timeout=2.0)
+    print(bundle.sequence, bundle.complete)
+```
+
+## Events
+
+This skill publishes no business events of its own. Platform events are available on `robot.skills.frame_align.events`.
+
+:::warning Callback thread
+Event callbacks run on the SDK I/O thread. Keep them short and do not call blocking APIs, including `capture()`.
+:::
+
+| Entry | Event type | Payload | Description |
+|------|----------|---------|------|
+| `events.fault_changed` | `FaultChangedEvent` | `event.faults`: `Faults` | Fault set changed |
+| `events.lifecycle_changed` | `LifecycleChangedEvent` | `event.lifecycle`: `CapabilityLifecycleSnapshot` | Lifecycle or health changed |
+| `events.subscribe(cb)` | Wildcard | raw `Event` | Every event of this skill |
+
+## Types and enums
+
+Generated tables returned by commands use camelCase attributes. The defaults below are the values of a newly constructed object.
+
+### ViewList
+
+| Attribute | Type | Default | Description |
+|------|------|------|------|
+| `time` | [`TimeContext`](#timecontext) \| `None` | `None` | Clock context |
+| `views` | `list[ViewSpec] \| None` | `None` | Views |
+
+### ViewSpec
+
+| Attribute | Type | Default | Description |
+|------|------|------|------|
+| `id` | `str \| None` | `None` | View id |
+| `revision` | `int` | `0` | Recipe revision |
+| `causality` | `int` | `1` | [`Causality`](#causality); default is watermark-exact |
+| `anchor` / `failover` | [`StreamKey`](#streamkey) \| `None` | `None` | Anchor and failover streams |
+| `baseFrame` | `str \| None` | `None` | Base frame |
+| `trackedFrames` | `list[str] \| None` | `None` | Tracked frames |
+| `fps` | `int` | `0` | Nominal rate |
+| `maxWaitMs` / `maxExtrapolateMs` / `watermarkHoldMs` | `int` | `0` | Wait, extrapolation, and watermark hold, milliseconds |
+| `members` | `list \| None` | `None` | [`MemberSpec`](#memberspec) |
+
+### MemberSpec
+
+`key` is a [`StreamKey`](#streamkey). `frameId` defaults to `None`. `payloadKind` and `resample` default to `0`. `required` defaults to `True`; `anchor`, `failover`, and `emitTransform` default to `False`. `fps`, `toleranceBeforeMs`, and `toleranceAfterMs` default to `0`.
+
+### StreamKey
+
+`slot` and `stream` default to `None`.
+
+### TimeContext
+
+`clockDomain` and `hostId` default to `None`. `clockQuality` and `clockEpoch` default to `0`.
+
+### DiagnosticsList
+
+`time` defaults to `None`. `views` is `list[ViewDiagnostics] | None`.
+
+### ViewDiagnostics
+
+`viewId` defaults to `None`. `anchorState` defaults to `0`, `quality` to `3`, `primaryOk` to `False`, and `lastStampNs` / `bundleCount` / `missingRequiredCount` to `0`. `members` is [`MemberDiagnostics`](#memberdiagnostics).
+
+### MemberDiagnostics
+
+`ready` defaults to `False`, `payloadKind` to `0`, `lastMode` to `6`, `lastStampNs` / `lastDeltaNs` / `missingTotal` to `0`, and `measuredFps` to `0.0`.
+
+### StreamSample
+
+`status` defaults to `3`. `payloadKind` defaults to `0`. `stampNs`, `seq`, and `payloadBytes` default to `0`. `frameId` defaults to `None`. One of `joints`, `pose`, `odom`, `wrench`, `imu`, `discrete`, `audio`, or `tensor` is filled from `payloadKind`; the others stay `None`.
+
+Read status is [`ReadStatus`](#readstatus).
+
+### StreamReadItem
+
+`key` is a [`StreamKey`](#streamkey). `stampNs`, `toleranceBeforeNs`, and `toleranceAfterNs` default to `0`. `probeOnly` defaults to `False`.
+
+### BatchStreamResult
+
+`time` defaults to `None`. `samples` is `list[StreamSample] | None`.
+
+### AnchorWaitStatus
+
+| Attribute | Type | Default | Description |
+|------|------|------|------|
+| `status` | `int` | `3` | [`ReadStatus`](#readstatus) |
+| `stampNs` | `int` | `0` | Anchor time, nanoseconds |
+| `seq` | `int` | `0` | Sequence |
+| `time` | [`TimeContext`](#timecontext) \| `None` | `None` | Clock context |
+
+### Client AlignedBundle
+
+The wire path of `capture`, the `bundles` channel, and `robot.align.capture()` return this dataclass.
+
+| Field | Type | Description |
+|------|------|------|
+| `view_id` | `str` | View id |
+| `recipe_revision` | `int` | Recipe revision |
+| `sequence` | `int` | Sequence |
+| `stamp_ns` | `int` | Alignment time, nanoseconds |
+| `clock_domain` / `host_id` | `str` | Clock domain and host id |
+| `quality` | `int` | [`Quality`](#quality) |
+| `anchor_state` | `int` | [`AnchorState`](#anchorstate) |
+| `complete` | `bool` | Every required member arrived |
+| `stale_fallback` | `bool` | Timed out and fell back to a stale set |
+| `member_count` / `missing_required_count` | `int` | Member count and missing required count |
+| `anchor_slot` / `anchor_stream` | `str` | Anchor |
+| `base_frame` | `str` | Base frame |
+| `transforms` | `list` | Spatial transforms |
+| `members` | `list[AlignedMember]` | Members |
+
+`len` and iteration walk `members`. `quality_name()` / `anchor_name()` return `platinum` / `gold` / `silver` / `degraded` and `primary` / `failover` / `virtual_pll` / `probing`. `tensors()` returns members that carry an image, keyed by `slot:stream`. `transform(source_frame)` looks up a transform by source frame.
+
+Member fields: `slot`, `stream`, `frame_id`, `payload_kind`, `mode`, `required`, `source_seq`, `stamp_ns`, `source_stamp_ns`, `delta_ns`, `bracket_span_ns`, `transform_in_base`, plus `joints` / `pose` / `odom` / `wrench` / `imu` / `discrete` / `audio` / `tensor` filled by kind. `mode` defaults to missing. `present()` is true when the mode is not missing.
+
+### Quality
+
+`PLATINUM` = `0`, `GOLD` = `1`, `SILVER` = `2`, `DEGRADED` = `3`.
+
+### AnchorState
+
+`PRIMARY` = `0`, `FAILOVER` = `1`, `VIRTUAL_PLL` = `2`, `PROBING` = `3`.
+
+### Causality
+
+`CAUSAL_LOW_LATENCY` = `0`, `WATERMARK_EXACT` = `1`.
+
+### MemberMode
+
+`EXACT_MATCH` = `0`, `INTERPOLATED` = `1`, `EXTRAPOLATED` = `2`, `WINDOW` = `3`, `ZERO_ORDER` = `4`, `REUSED` = `5`, `MISSING` = `6`.
+
+### PayloadKind
+
+`NONE` = `0`, `JOINTS` = `1`, `POSE` = `2`, `ODOM` = `3`, `WRENCH` = `4`, `IMU` = `5`, `DISCRETE` = `6`, `AUDIO_META` = `7`, `TENSOR` = `8`.
+
+### ResampleOp
+
+`DISCRETE_MATCH` = `0`, `HERMITE` = `1`, `SE2` = `2`, `SE3` = `3`, `WINDOW` = `4`, `ZERO_ORDER` = `5`.
+
+### ReadStatus
+
+`OK` = `0`, `INVALID_ARGUMENT` = `1`, `STREAM_NOT_FOUND` = `2`, `NO_SAMPLE` = `3`, `TYPE_MISMATCH` = `4`, `TORN_RETRY` = `5`, `OVERWRITTEN` = `6`, `STALE_REF` = `7`.
+
+### Status
+
+Light bag from `status()`. An empty payload returns `None`.
+
+| Field | Type | Default | Description |
+|------|------|------|------|
+| `anchor_state` | `AnchorState` | `Primary` | Anchor state |
+| `quality` | `Quality` | `Degraded` | Quality; default is degraded |
+| `bundle_count` | `int` | `0` | Bundles produced |
+| `missing_required_count` | `int` | `0` | Missing required members |
+| `view_count` | `int` | `0` | View count |
+| `clock_domain` | `str` | `"robot_monotonic"` | Clock domain, at most 128 bytes |
+| `host_id` | `str` | `""` | Host id |
+
+### FrameAlignConfig
+
+Config used by `get_config()` / `set_config()` / `edit_config()`. `SKILL_ID` is `fabot_frame_align`. Config domains are `arena_budget` and `views`. Read allowed values with `FrameAlignConfig.field_options()`.
+
+| Field | Default | Description |
+|------|----------|------|
+| `arena_budget.retention_ms` | `1500` | Retention, milliseconds |
+| `arena_budget.max_total_bytes` | `268435456` | Total byte cap |
+| `arena_budget.huge_page_bytes` | `2097152` | Huge-page size |
+| `views.items[]` | includes `vla_front`, `vla_bimanual`, and others | `anchor_slot` is `head_camera`, `anchor_stream` is `color`, `fps` is `30`, `causality` is `causal_low_latency`, `max_wait_ms` is `4`, `max_extrapolate_ms` is `5` |
+| `views.items[].members[]` | head color and others | `stream` values below; `tolerance_before_ms` / `tolerance_after_ms` are commonly `8` or `20`, `resample` is `discrete_match`, `role` is `required` |
+
+`stream` values: `color`, `depth`, `registered_depth`, `infrared`, `infrared_left`, `infrared_right`, `joints`, `command_target`, `ee_pose_target`, `vr_pose_target`, `pose`, `odom`, `wrench`, `imu`, `height`, `discrete`, `capture`, `pcm`. `resample`: `discrete_match`, `hermite`, `se2`, `se3`, `window`, `zero_order`. `role`: `required`, `optional`. `causality`: `causal_low_latency`, `watermark_exact`.
+
+## Client session AlignSession
+
+`robot.align` returns an `AlignSession`. It is not `robot.skills.frame_align`: the session reads shared memory on this host, and calls the skill proxy when the robot is remote. After resolution, `transport_mode` is `"shm"` or `"zenoh"`. `set_transport_mode` accepts `"auto"`, `"shm"`, and `"zenoh"`. `has_remote` is true when the session is bound to the skill proxy.
+
+| Method | Description |
+|------|------|
+| `views(*, refresh=False)` | View recipes |
+| `add_stream(slot, stream)` | Register one stream and return its index |
+| `stream_count()` / `stream_kind(index)` / `is_stream_ready(index)` | Count, payload kind, and whether the stream can be read |
+| `wait_anchor(slot, timeout=5.0, stream="color")` | Returns `True` when a new anchor arrives. `timeout=None` waits indefinitely |
+| `read_latest(index)` | `(status, sample, stamp_ns)`; `status` is a [`ReadStatus`](#readstatus) |
+| `read_at(index, stamp_ns, tolerance_ns, *, tolerance_after_ns=None)` | Sample closest to the target inside the tolerance |
+| `read_stream(slot, stream)` | Register, then read the latest sample |
+| `capture(view_id="", *, wait_for_fresh=True, allow_stale_on_timeout=False, timeout_ms=2000, max_age_ms=0, include_tensors=True, max_image_width=0, max_tensor_bytes=0)` | Always returns the client `AlignedBundle` |
+| `snapshot(view_id="", *, max_tensor_bytes=0, max_image_width=0)` | Preview capture; returns `AlignedBundle` |
+| `bundles(view_id="", *, period_ms=30)` | Continuous sets; usable as a context manager |
+| `diagnostics(view_id="")` / `reset_diagnostics(view_id="")` | Forwarded to the skill proxy commands |
+| `close()` | Drop streams registered by the session |
+
+The subscription from `bundles()` is iterable. `next(timeout=None)` takes the next set. `active()` is true while it is still producing.
+
+## Status, faults, and resources
+
+`faults()` returns `Faults`. Format a record with `Catalogs.format_fault(record)`. See [Catalogs](../catalogs.md) and [Diagnostic Codes](../error-codes.md).
+
+| Resource | Policy | Held by | Does not lock |
+|------|------|----------|----------|
+| — | — | none | every command on this page, and `bundles` |
+
+A failed call raises a `FabotError` subclass. A timeout is `Timeout`. See [Error Handling](../../usage/diagnostics/errors.md).
+
+<ApiDetails summary="Common proxy members">
+
+`robot.skills.frame_align` has the common skill-proxy members. See [Skills Overview](./index.md):
+
+- **Health and lifecycle**: `health()`, `lifecycle()`, `faults()`, `self_check(...)`, `ping(...)`, `status()`, `is_available`
+- **Identity**: `SKILL_ID` (`fabot_frame_align`), `slot_id`, `handle`, `has_adapter`, `events`
+- **Config**: `get_config() -> FrameAlignConfig`, `set_config(config) -> FrameAlignConfig`, `edit_config()`
+
+</ApiDetails>
+
+## See also
+
+- [Skills Overview](./index.md)
+- [Skills and Extensions](../../usage/configuration/skills.md)
+- [Dataset Record DatasetRecord](./dataset_record.md)
+- [Frames](../frames.md)
+- [Camera](../camera.md)
+- [C++ frame alignment](../../../cpp/reference/skills/frame_align.md)

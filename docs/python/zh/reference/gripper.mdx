@@ -3,7 +3,7 @@ title: 夹爪 Gripper
 status: draft
 description: 夹爪能力参考：归一化开合度、关节采样、速度与力上限、加速度/jerk/缺省时长、伺服与两段运动 Operation。槽位 robot.left_gripper 与 robot.right_gripper 共用一套 API。运动占用资源 gripper（queue），没有默认服务端时限。
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-24
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -39,7 +39,7 @@ flowchart LR
     Act --> Streams["opening / joint 通道"]
 ```
 
-- **开合度**：取值 **[0, 1]**，`0` 全闭，`1` 全开。`0` 是合法目标，不是“缺省”哨兵。
+- **开合度**：取值 **[0, 1]**，`0` 全闭，`1` 全开。`move_opening` 的 `target` 必填；`0.0` 是合法全闭目标。
 - **与关节的关系**：当前执行器上 `opening` 与 `joint.positions[0]` 恒等，反馈来自同一关节位置，量纲是归一化开合度，不是弧度。`move_joint` 的目标长度必须为 1，百分比执行器同样限制在 [0, 1]。
 - **不做状态机切换**：下发开合运动不要求控制器先进入某个运动模式。已确认的控制器状态都可以接受，只要当时有夹爪关节反馈。
 - **单位与时序**：速度上限和 `mode=VELOCITY` 的 `velocity` 是归一化开合度/秒，约束取值 **(0, 1]**。加速度、jerk 是同一根轴上的变化率上限。`default_duration` 与 `duration`、`wait_timeout` 的单位是秒。`TimingMode.DEFAULT`（`0`）沿用槽位限值与缺省时长；`DURATION` 要求 `duration > 0`；`VELOCITY` 要求 `velocity > 0`。
@@ -77,7 +77,7 @@ with Robot.connect() as robot:
 | 入口 | 类型 | 默认超时 | 说明 |
 |------|------|----------|------|
 | [`get_opening`](#get_opening) | <ApiBadge kind="command" /> | `1000 ms` | 当前开合度，`Float64` 解包为 `float` |
-| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | 关节采样 [`JointState`](./types.md)；别名 `get_joints` |
+| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | 关节采样 [`JointState`](./types.md) |
 | [速度与力上限](#限值读写) | <ApiBadge kind="command" /> | `8000 ms` | `get`/`set` `_velocity_limit` 与 `_force_limit` |
 | [加速度、jerk 与缺省时长](#限值读写) | <ApiBadge kind="command" /> | `1000 ms` | 其余三对标量读写 |
 
@@ -118,9 +118,9 @@ get_opening(*, timeout_ms: int = 1000) -> float
 
 #### get_joint
 
-<ApiMetaBar kind="command" timeout="1000 ms" alias="get_joints" />
+<ApiMetaBar kind="command" timeout="1000 ms" />
 
-读取关节采样。`get_joints` 是同一方法的别名，不是另一套参数。当前执行器上 `positions[0]` 等于 [`get_opening()`](#get_opening)。
+读取关节采样。当前执行器上 `positions[0]` 等于 [`get_opening()`](#get_opening)。
 
 ```python
 get_joint(*, timeout_ms: int = 1000) -> JointState
@@ -305,7 +305,7 @@ with robot.left_gripper.opening(qos_profile="latest") as ch:
 
 | 字段 | 类型 | 默认 | 说明 |
 |------|------|------|------|
-| `target` | `float` | `0.0` | 目标开合度 |
+| `target` | `float \| None` | `None` | 目标开合度，调用时必须给出。`0.0` 全闭，`1.0` 全开 |
 | `tolerance` | `float` | `0.0` | 到位容差；`0` 沿用缺省 |
 | `wait_timeout` | `float` | `0.0` | 等待预算（秒）；`0` 沿用缺省 |
 | `mode` | `TimingMode` | `DEFAULT` (`0`) | 时序模式 |

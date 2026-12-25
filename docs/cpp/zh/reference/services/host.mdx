@@ -1,0 +1,273 @@
+---
+title: 主机服务 Host
+status: draft
+description: C++ 主机服务参考。机器人主机侧诊断与运控设置暂存。入口 robot.services().host()。
+owner: fabot-core
+updated: 2026-12-24
+---
+
+import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
+
+# 主机服务 Host
+
+<ApiHeader
+  id="fabot_hostd"
+  slots={['robot.services().host()']}
+  domain="service"
+  version="0.1.0"
+  importPath="#include <fabot/services.hpp>"
+  summary="HostdServiceHandle 继承 FabotHostdProxy。公开主机诊断、相机共享内存探测、运控设置暂存，以及进程启停。结构体字段是下划线。"
+  traits={[
+    { label: '诊断与探测', kind: 'command' },
+    { label: '运控设置暂存', kind: 'command' },
+    { label: '进程控制', kind: 'property' },
+  ]}
+/>
+
+## 核心概念与工作模型
+
+`robot.services().host()` 的服务 id 是 `fabot_hostd`（`kServiceId`）。每个业务方法都有两个重载：参数展开的便捷重载，以及传入请求对象的重载。下面写出两个签名。字段表对应返回的原生结构体（`HostDiagnostics` 即 `HostDiagnosticsT`），成员是下划线。
+
+`HostdConfig` 没有配置域。句柄上的 `get_config` / `set_config` / `edit_config` 盖过代理里那组私有的字符串映射接口。
+
+## 快速上手
+
+```cpp
+#include <fabot/robot.hpp>
+#include <iostream>
+
+int main() {
+    auto conn = fabot::Robot::connect("127.0.0.1", 7557).get();
+    if (!conn) return 1;
+    auto robot = std::move(conn.value());
+    auto& host = robot.services().host();
+    const auto snap = host.diagnostics();
+    std::cout << snap.timestamp_us << ' ' << snap.issues.size() << '\n';
+    std::cout << host.status().is_ready << '\n';
+    return 0;
+}
+```
+
+## API 速查索引
+
+| 入口 | 类型 | 默认超时 | 说明 |
+|------|------|----------|------|
+| [`diagnostics`](#diagnostics) | <ApiBadge kind="command" /> | `3000 ms` | 主机诊断 |
+| [`camera_shm_probe`](#camera_shm_probe) | <ApiBadge kind="command" /> | `3000 ms` | 相机共享内存探测 |
+| [`motion_plan`](#motion_plan) | <ApiBadge kind="command" /> | `5000 ms` | 运控计划 |
+| [`motion_settings`](#motion_settings) | <ApiBadge kind="command" /> | `5000 ms` | 读暂存 |
+| [`motion_stage`](#motion_stage) | <ApiBadge kind="command" /> | `10000 ms` | 写暂存 |
+| [`motion_apply`](#motion_apply) | <ApiBadge kind="command" /> | `20000 ms` | 提交暂存 |
+| [`start`](#start) / [`stop`](#stop) / [`restart`](#restart) | <ApiBadge kind="command" /> | — | 进程控制 |
+| [`status`](#status) | <ApiBadge kind="command" /> | — | `ServiceState` |
+| [`is_running`](#is_running) | <ApiBadge kind="command" /> | — | 是否在运行 |
+| [`get_config`](#get_config) / [`set_config`](#set_config) / [`edit_config`](#edit_config) | <ApiBadge kind="command" /> | — | 配置 |
+
+头文件 `<fabot/services.hpp>`。代理在 `fabot::fabot_hostd`，数据类型在 `fabot::host_service`。
+
+## 方法
+
+### diagnostics
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::host_service::HostDiagnostics diagnostics(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::host_service::HostDiagnostics diagnostics(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+### camera_shm_probe
+
+<ApiMetaBar kind="command" timeout="3000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::host_service::HostCameraProbeReport camera_shm_probe(
+    const std::string& slot_id, std::uint32_t width = 640, std::uint32_t height = 480,
+    std::uint8_t pixel_format = 1,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+
+[[nodiscard]] ::fabot::host_service::HostCameraProbeReport camera_shm_probe(
+    const ::fabot::host_service::HostCameraProbe& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+`HostCameraProbeReport`：`round_trip_us`、`handler_us`、`shm_read_us` 为 `uint64_t`，`byte_count` 为 `uint32_t`，默认都是 `0`。
+
+### motion_plan
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::host_service::HostMotionPlan motion_plan(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+
+[[nodiscard]] ::fabot::host_service::HostMotionPlan motion_plan(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+### motion_settings
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::host_service::HostMotionSettings motion_settings(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+
+[[nodiscard]] ::fabot::host_service::HostMotionSettings motion_settings(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+### motion_stage
+
+<ApiMetaBar kind="command" timeout="10000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::host_service::HostMotionSettings motion_stage(
+    const std::string& manager_instance_id, std::uint64_t revision,
+    std::vector<std::unique_ptr<::fabot::host_service::HostMotionField>> fields,
+    const std::string& stage_id = "", const std::string& profile_json = "",
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
+
+[[nodiscard]] ::fabot::host_service::HostMotionSettings motion_stage(
+    const ::fabot::host_service::HostMotionChange& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
+```
+
+### motion_apply
+
+<ApiMetaBar kind="command" timeout="20000 ms" overloads="双重载" />
+
+```cpp
+[[nodiscard]] ::fabot::host_service::HostMotionApplied motion_apply(
+    const std::string& manager_instance_id, std::uint64_t revision,
+    const std::string& stage_id,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{20000}) const;
+
+[[nodiscard]] ::fabot::host_service::HostMotionApplied motion_apply(
+    const ::fabot::host_service::HostMotionCommit& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{20000}) const;
+```
+
+`HostMotionApplied`：`revision`（`uint64_t`，默认 `0`）、`started`（`bool`，默认 `false`）。
+
+### 进程控制
+
+#### start
+
+<ApiMetaBar kind="command" />
+
+```cpp
+void start();
+```
+
+#### stop
+
+<ApiMetaBar kind="command" />
+
+```cpp
+void stop();
+```
+
+#### restart
+
+<ApiMetaBar kind="command" />
+
+```cpp
+void restart();
+```
+
+#### status
+
+<ApiMetaBar kind="command" />
+
+```cpp
+[[nodiscard]] fabot::client::ServiceState status() const;
+```
+
+字段见 [平台服务概览](./index.md)。
+
+#### is_running
+
+<ApiMetaBar kind="command" />
+
+```cpp
+[[nodiscard]] bool is_running() const;
+```
+
+### 配置
+
+#### get_config
+
+<ApiMetaBar kind="command" />
+
+```cpp
+[[nodiscard]] fabot::services::hostd::HostdConfig get_config() const;
+```
+
+#### set_config
+
+<ApiMetaBar kind="command" />
+
+```cpp
+void set_config(const fabot::services::hostd::HostdConfig& config) const;
+```
+
+返回 `void`。没有 `only_domains`。
+
+#### edit_config
+
+<ApiMetaBar kind="command" />
+
+```cpp
+void edit_config(const std::function<void(fabot::services::hostd::HostdConfig&)>& change) const;
+```
+
+## 数据类型与枚举
+
+### HostDiagnostics
+
+`timestamp_us`、`align_shared_memory_bytes`、`shm_available`、`shm_capacity`、`huge_pages_free`、`huge_page_bytes` 为 `uint64_t`，默认 `0`。`motion_linked` 为 `bool`，默认 `false`。
+
+字符串：`cpu_online`、`cpu_isolated`、`media_config_path`。字符串列表：`serial_ports`、`issues`、`audio_devices`、`usb_audio`、`sinks`、`subnets`。
+
+`interfaces` 与 `neighbours` 是 `HostInterface`：`name`、`state`（接口自身状态）、`can_bus`（默认 `false`）。
+
+`ports` 是 `HostPort`：`id`、`port`（默认 `0`）、`listening`（默认 `false`）、`receive_queue_bytes`、`send_queue_bytes`、`transport`。
+
+`processes` 是 `HostProcess`：`unit_id`、`state`、`pid`（默认 `-1`）。
+
+`segments` 是 `HostSegment`：`name`、`bytes`（默认 `0`）。
+
+容器元素是 `unique_ptr`，使用前判空。
+
+### HostMotionPlan
+
+字符串成员：`model`、`overlay`、`spawn`、`entry`、`description`、`driver`、`version`、`generation`、`package`、`launch_file`、`preset`、`controller_namespace`、`profile_json`、`command`。`warnings` 是 `vector<string>`。
+
+### HostMotionSettings
+
+`revision`（`uint64_t`）、`fields`（`HostMotionField`）、`stage`（`unique_ptr<HostMotionStage>`）、`manager_instance_id`、`plan`（`unique_ptr<HostMotionPlan>`）。
+
+`HostMotionField`：`name`、`value`、`options`。
+
+`HostMotionStage`：`id`、`manager_instance_id`、`revision`、`fields`、`plan`。
+
+## 数据通道
+
+没有数据通道。
+
+## 事件
+
+`events()` 提供 `fault_changed` 与 `lifecycle_changed`。进程状态另走整机的 `service_state_changed`。
+
+## 相关
+
+- [平台服务概览](./index.md)
+- [服务配置](../../usage/configuration/services.md)
+- [Python 主机服务](../../../python/reference/services/host.md)

@@ -3,7 +3,7 @@ title: 多相机同步 CameraSync
 status: draft
 description: C++ 多相机同步技能参考：CameraSync 的 Command 双重载、SyncedFrameSetWire 返回、两条通道、状态袋与资源说明。
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-16
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -42,7 +42,7 @@ flowchart LR
 - **没有 Operation，也不占用资源锁。**
 - **返回线类型。** [`capture_synced`](#capture_synced) 与 [`synced_frames`](#synced_frames) 的载荷是 [`SyncedFrameSetWire`](#syncedframesetwire)，成员带 `carrier`，没有展开后的 `frames` 列表。Python 客户端会把同一份结果展开成带图像帧的 `SyncedFrameSet`。
 - **传输。** 便捷重载会调用 `prepare_frame_transport`：空的 `client_boot_id` 填本机启动标识；本机不宜使用共享内存时，`AUTO` 会改成 `INLINE_REQUIRED`。该重载不会在失败后再自动重试一次。
-- **两套超时。** 请求字段 `timeout_ms` 默认 `5000`，表示凑齐这组帧的等待。命令超时 `timeout` 默认 `10000 ms`，是这次 RPC 的截止时间。
+- **两套超时。** 请求字段 `timeout_ms` 默认 `5000`，表示凑齐这组帧的等待。`rpc_timeout` 省略时，这次 RPC 的截止时间就是 `timeout_ms`。
 - **指针。** `groups`、`members`、`frame`、`carrier` 是 `std::unique_ptr`，使用前判空。
 
 ## 快速上手
@@ -72,7 +72,7 @@ int main() {
 | 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
 |------|------|----------|--------|------|
 | [`get_sync_groups`](#get_sync_groups) | <ApiBadge kind="command" /> | `1000 ms` | — | 读取 `SyncGroupList` |
-| [`capture_synced`](#capture_synced) | <ApiBadge kind="command" /> | 命令 `10000 ms` | — | 抓取 `SyncedFrameSetWire`；请求内等待默认 `5000 ms` |
+| [`capture_synced`](#capture_synced) | <ApiBadge kind="command" /> | 命令 `5000 ms` | — | 抓取 `SyncedFrameSetWire`；`rpc_timeout` 省略时调用超时等于请求内的 `timeout_ms` |
 | [`sync_groups`](#sync_groups) | <ApiBadge kind="channel" /> | — | — | 组清单，只有 `info()` |
 | [`synced_frames`](#synced_frames) | <ApiBadge kind="channel" /> | — | — | 帧集流，载荷为 `SyncedFrameSetWire` |
 | [`fault_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 故障集合变化 |
@@ -103,9 +103,9 @@ int main() {
 
 ### capture_synced
 
-<ApiMetaBar kind="command" timeout="10000 ms" overloads="双重载" />
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="双重载" />
 
-抓取一组同步帧。便捷重载的前五个参数写入 [`SyncedCaptureOptions`](#syncedcaptureoptions)，最后一个参数是命令超时。
+抓取一组同步帧。便捷重载把 `timeout_ms` 写入 [`SyncedCaptureOptions`](#syncedcaptureoptions)。`rpc_timeout` 省略时，调用超时等于请求里的 `timeout_ms`。
 
 ```cpp
 [[nodiscard]] ::fabot::camera_sync::SyncedFrameSetWire capture_synced(
@@ -114,11 +114,11 @@ int main() {
     std::uint32_t timeout_ms = 5000,
     ::fabot::camera::FrameTransportHint transport_hint = ::fabot::camera::FrameTransportHint::AUTO,
     const std::string& client_boot_id = "",
-    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
+    std::optional<std::chrono::milliseconds> rpc_timeout = std::nullopt) const;
 
 [[nodiscard]] ::fabot::camera_sync::SyncedFrameSetWire capture_synced(
     const ::fabot::camera_sync::SyncedCaptureOptions& request,
-    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
+    std::optional<std::chrono::milliseconds> rpc_timeout = std::nullopt) const;
 ```
 
 **参数**
@@ -131,7 +131,7 @@ int main() {
 | `transport_hint` | `FrameTransportHint` | `AUTO` | 见 [`FrameTransportHint`](#frametransporthint) |
 | `client_boot_id` | `const std::string&` | `""` | 空串时便捷重载填本机启动标识 |
 | `request` | `const SyncedCaptureOptions&` | <ApiBadge kind="required" /> | 请求体重载 |
-| `timeout` | `std::chrono::milliseconds` | `10000 ms` | 本次命令超时 |
+| `rpc_timeout` | `std::optional<std::chrono::milliseconds>` | `nullopt` | 调用超时。省略时等于请求里的 `timeout_ms` |
 
 **返回**：[`SyncedFrameSetWire`](#syncedframesetwire)
 

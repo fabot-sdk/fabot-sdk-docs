@@ -3,7 +3,7 @@ title: ROS 2 Service (Ros2)
 status: draft
 description: "C++ ROS 2 service reference. Graph queries have two overloads, plus topics, parameters, and send_goal. send_goal holds goal with policy queue, a 30000 ms deadline, and cancellation. Entry point robot.services().ros2()."
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-16
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -28,7 +28,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
 
 ## Core Concepts & Graph Model
 
-`robot.services().ros2()` uses service id `fabot_ros2`. Graph queries are short commands. `send_goal` queues on `goal`. Process control uses an internal timeout of 25000 ms.
+`robot.services().ros2()` uses service id `fabot_ros2`. Graph queries are short commands. `send_goal` queues on `goal`.
 
 ```mermaid
 flowchart LR
@@ -42,7 +42,7 @@ flowchart LR
 - **Convenience list methods return vectors of `unique_ptr`.** Test each element before use. The request overload returns `NodeList`, `TopicList`, `ServiceList`, or `ActionList`, whose elements are `unique_ptr` as well.
 - **`call_service` convenience has two time arguments.** `timeout_ms` is stored on the request and is required. `timeout` is the command timeout and defaults to `10000` ms. The request overload returns `CallReply`; the convenience overload returns the payload string.
 - **`send_goal` has no command-timeout argument.** `timeout_ms` is stored on `Goal` (the struct field defaults to `30000`). The operation deadline is `30000` ms, resource `goal`, policy `queue`, cancellable. `SendGoalOperation` provides `id()`, `get()`, and `cancel()`. Completion is `is_terminal()`. There is no `wait()`.
-- **There is no `listen()` and no `edit_config()`.** Read subscriptions from the `messages()` frame callback. `set_config` writes the whole document and returns `void`.
+- **Use `listen()`, or `subscribe` and then read `messages()`.** `listen` defaults `reliability` to `0` and `depth` to `10`. `edit_config` mutates the config in a callback and writes it back. `set_config` writes the whole document and returns `void`.
 - Node config is read when the process starts. Call `restart()` after writing it.
 
 ## Quick Start
@@ -80,18 +80,20 @@ int main() {
 | [`publish`](#publish) | <ApiBadge kind="command" /> | `3000 ms` | — | Publish |
 | [`subscribe`](#subscribe) | <ApiBadge kind="command" /> | `3000 ms` | — | Subscribe |
 | [`unsubscribe`](#unsubscribe) | <ApiBadge kind="command" /> | `3000 ms` | — | Unsubscribe |
+| [`listen`](#listen) | <ApiBadge kind="command" /> | — | — | Subscribe and read payloads |
 | [`list_parameters`](#list_parameters) | <ApiBadge kind="command" /> | `3000 ms` | — | List parameters |
 | [`get_parameter`](#get_parameter) | <ApiBadge kind="command" /> | `3000 ms` | — | Read a parameter |
 | [`set_parameter`](#set_parameter) | <ApiBadge kind="command" /> | `10000 ms` | — | Write a parameter |
 | [`send_goal`](#send_goal) | <ApiBadge kind="operation" /> | `30000 ms` | `goal` | Action goal |
 | [`messages`](#messages) | <ApiBadge kind="channel" /> | — | — | Message stream |
-| [`start`](#start) | <ApiBadge kind="command" /> | `25000 ms` | — | Start |
-| [`stop`](#stop) | <ApiBadge kind="command" /> | `25000 ms` | — | Stop |
-| [`restart`](#restart) | <ApiBadge kind="command" /> | `25000 ms` | — | Restart |
-| [`state`](#state) | <ApiBadge kind="command" /> | — | — | `ServiceState` |
+| [`start`](#start) | <ApiBadge kind="command" /> | — | — | Start |
+| [`stop`](#stop) | <ApiBadge kind="command" /> | — | — | Stop |
+| [`restart`](#restart) | <ApiBadge kind="command" /> | — | — | Restart |
+| [`status`](#status) | <ApiBadge kind="command" /> | — | — | `ServiceState` |
 | [`is_running`](#is_running) | <ApiBadge kind="command" /> | — | — | Whether it is running |
 | [`get_config`](#get_config) | <ApiBadge kind="command" /> | — | — | Read `Ros2Config` |
 | [`set_config`](#set_config) | <ApiBadge kind="command" /> | — | — | Write the whole document |
+| [`edit_config`](#edit_config) | <ApiBadge kind="command" /> | — | — | Mutate config in a callback |
 | [`fault_changed`](#events) | <ApiBadge kind="event" /> | — | — | Fault set changed |
 | [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | — | Lifecycle changed |
 
@@ -271,6 +273,18 @@ The convenience overload returns the type-name string. `TypeName.message_type` o
     std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
 ```
 
+#### listen
+
+<ApiMetaBar kind="command" />
+
+```cpp
+[[nodiscard]] TopicListener listen(
+    const std::string& name, const std::string& message_type,
+    std::uint8_t reliability = 0, std::uint32_t depth = 10) const;
+```
+
+`TopicListener` holds that one lease. `active()` is true until it is closed. `next()` waits 5 seconds by default and returns the payload string for this lease. `close()` closes the channel and unsubscribes. The destructor also calls `close()`.
+
 ### Parameter Access
 
 #### list_parameters
@@ -344,11 +358,11 @@ if (snap.is_terminal() && snap.result) {
 
 ### Process Control
 
-`start`, `stop`, and `restart` take no timeout argument. The control call inside them uses 25000 ms.
+`start`, `stop`, and `restart` take no timeout argument. `stop()` and `restart()` interrupt graph access that depends on this process.
 
 #### start
 
-<ApiMetaBar kind="command" timeout="25000 ms" />
+<ApiMetaBar kind="command" />
 
 ```cpp
 void start();
@@ -356,7 +370,7 @@ void start();
 
 #### stop
 
-<ApiMetaBar kind="command" timeout="25000 ms" />
+<ApiMetaBar kind="command" />
 
 ```cpp
 void stop();
@@ -364,18 +378,18 @@ void stop();
 
 #### restart
 
-<ApiMetaBar kind="command" timeout="25000 ms" />
+<ApiMetaBar kind="command" />
 
 ```cpp
 void restart();
 ```
 
-#### state
+#### status
 
 <ApiMetaBar kind="command" />
 
 ```cpp
-[[nodiscard]] fabot::client::ServiceState state() const;
+[[nodiscard]] fabot::client::ServiceState status() const;
 ```
 
 When the platform has no row, the snapshot fills `service_id` (`fabot_ros2`) only. Fields are listed in the [services overview](./index.md).
@@ -409,6 +423,16 @@ void set_config(const fabot::services::ros2::Ros2Config& config) const;
 ```
 
 Writes the whole document and returns `void`. There is no `only_domains` argument.
+
+#### edit_config
+
+<ApiMetaBar kind="command" />
+
+```cpp
+void edit_config(const std::function<void(fabot::services::ros2::Ros2Config&)>& change) const;
+```
+
+The callback mutates the config, then the handle writes it back.
 
 ## Channels
 
@@ -498,7 +522,7 @@ Names such as `NodeName` are aliases of the generated tables. Test `unique_ptr` 
 
 <ApiDetails summary="Shared proxy members (health and lifecycle)">
 
-- **Health and lifecycle**: `health()`, `get_lifecycle()`, `get_slot_status()`, `get_faults()`, `self_check()`, `ping()`
+- **Health and lifecycle**: `health()`, `lifecycle()`, `faults()`, `self_check()`, `ping()`
 - **Handle**: `handle()`, `events()`
 
 </ApiDetails>

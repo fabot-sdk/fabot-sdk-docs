@@ -2,7 +2,7 @@
 title: 相机示例
 status: draft
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-17
 ---
 
 # 相机示例
@@ -22,6 +22,14 @@ const auto session = cam.open(std::move(profiles));
 std::cout << "session open\n";
 
 const auto frame = cam.capture({fabot::camera::StreamKind::COLOR});
+```
+
+## 抓取一路 JPEG
+
+```cpp
+const auto jpeg = cam.capture_compressed();
+std::cout << jpeg.width << 'x' << jpeg.height
+          << " bytes=" << jpeg.data.size() << '\n';
 ```
 
 ## 读标定
@@ -64,5 +72,5 @@ cam.close();
 
 ## 相关
 
-- [相机 Camera](../reference/camera.md)：12 路通道
+- [相机 Camera](../reference/camera.md)：15 路通道
 - [事件与数据通道](../usage/data/events-channels.md)：QoS 与订阅生命周期

@@ -2,7 +2,7 @@
 title: Lift Example
 status: draft
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-24
 ---
 
 # Lift Example
@@ -23,6 +23,8 @@ fabot::lift::HomeMove home;
 auto op = robot.lift().move_home(home);
 op.get();                                  // wait for a terminal state
 ```
+
+The lift has no separate enable API. A position command, `servo_height`, and `move_home` each recover faults and enable the drive.
 
 ## Absolute and relative motion
 
@@ -53,6 +55,18 @@ auto sub = channel.on_frame([](fabot::lift::HeightChannelEvent event) {
         // frame->payload
     }
 });
+```
+
+## Save and recall a height point
+
+The name is trimmed and must be 1–64 bytes. Saving the same name overwrites that point. A successful home, or an encoder fault, clears the stored points.
+
+```cpp
+auto saved = robot.lift().save_height_point("pick");
+fabot::lift::HeightPointName recall;
+recall.name = "pick";
+auto op = robot.lift().move_height_point(recall);
+robot.lift().delete_height_point("pick");
 ```
 
 ## See also

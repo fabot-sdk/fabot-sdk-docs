@@ -3,7 +3,7 @@ title: Diagnostic Codes
 status: draft
 description: C++ SDK diagnostic codes — the 32-bit FabotError.code layout, ErrorCategory classification, how to look up text, and what replaces Python's Catalogs on the C++ side.
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-17
 ---
 
 # Diagnostic Codes
@@ -24,7 +24,7 @@ Domains and module assignments match Python exactly — see the "Domains" and "M
 
 ## Getting the code in C++
 
-The sync layer throws `std::runtime_error` carrying **only the message, not the code**. To get the code, go through the transport layer:
+The sync layer throws `fabot::client::SdkError` (a `std::runtime_error`) carrying the `code` plus the failure reason and advice; see [Error Handling](../usage/diagnostics/errors.md). The transport layer exposes the code as well:
 
 ```cpp
 auto resolved = robot._client().resolve("arm").get();
@@ -41,14 +41,14 @@ if (!resolved) {
 | Field | Type | Meaning |
 |-------|------|---------|
 | `code` | `std::uint32_t` | The 32-bit diagnostic code |
-| `message` | `std::string` | Server-supplied text; if none was given, the code formatted as `0x%08X` |
+| `message` | `std::string` | The rendered report. The failure reason and advice are in [Error Handling](../usage/diagnostics/errors.md) |
 | `category` | `ErrorCategory` | Client-side classification, **not carried on the wire** |
 
 The ten `ErrorCategory` values are described in the error section of [Commands and Long-Running Operations](../usage/basics/commands-operations.md).
 
 ## Looking up text
 
-C++ has no catalog API. Three options:
+Short sentences come from `format_error` on `fabot::Catalogs::load()`. The full report is `fabot::format_diagnostic`. See [Text Catalogs](./catalogs.md). These three options still work:
 
 | Approach | When |
 |----------|------|

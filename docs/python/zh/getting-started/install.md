@@ -2,7 +2,7 @@
 title: 安装 Python SDK
 status: draft
 owner: fabot-core
-updated: 2026-11-20
+updated: 2026-12-16
 ---
 
 # 安装 Python SDK
@@ -70,15 +70,15 @@ from fabot import Robot
 with Robot.connect("127.0.0.1", 7557) as robot:
     robot.wait_ready()
     print("SDK 版本:", robot.sdk_version)
-    print("平台版本:", robot.version())
-    print("运行模式:", robot.state().mode.name, "健康度:", robot.state().health.name)
+    print("系统版本:", robot.info().system_version)
+    print("运行模式:", robot.status().mode.name, "健康度:", robot.status().health.name)
 ```
 
 机器人控制面就在本机时，也可以省略地址直接连接：
 
 ```python
 with Robot.connect() as robot:      # 本机使用，不传 IP
-    print(robot.version())
+    print(robot.info().system_version)
 ```
 
 没有机器人时，可用 [Mock 测试](../examples/mock.md) 中的 `Robot.mock()` 离线验证安装与开发代码：

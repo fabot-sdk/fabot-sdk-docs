@@ -2,7 +2,7 @@
 title: Overview & Architecture
 status: draft
 owner: fabot-core
-updated: 2026-11-20
+updated: 2026-12-24
 ---
 
 # Overview & Architecture
@@ -33,7 +33,7 @@ from fabot import Robot
 
 with Robot.connect("127.0.0.1", 7557) as robot:
     robot.wait_ready()                                        # wait for bound, essential slots
-    print(robot.state().mode.name, robot.state().health.name)  # run mode and health
+    print(robot.status().mode.name, robot.status().health.name)  # run mode and health
     robot.chassis.servo_twist(vx=0.2, vy=0.0, vtheta=0.0)    # chassis velocity command
 ```
 
@@ -41,7 +41,7 @@ with Robot.connect("127.0.0.1", 7557) as robot:
 
 ## Capabilities, slots and proxies
 
-The SDK ships typed proxies for 16 capability modules, reached through 24 slot properties on `Robot` (`robot.<slot>`). One capability can be installed in several slots (left and right arm), and each slot is an independent instance of the same API.
+The SDK ships typed proxies for 15 capability modules, reached through 23 slot properties on `Robot` (`robot.<slot>`). One capability can be installed in several slots (left and right arm), and each slot is an independent instance of the same API.
 
 | Module | Slot properties | Description |
 |--------|-----------------|-------------|
@@ -55,12 +55,13 @@ The SDK ships typed proxies for 16 capability modules, reached through 24 slot p
 | Motion `motion` | `robot.motion` | Whole-body regime, joint / pose goals, homing and presets → [motion](../reference/motion.md) |
 | Power `power` | `robot.power_1` / `robot.power_2` | Energy, voltage, current, temperature, charging → [power](../reference/power.md) |
 | IO `io` | `robot.io` | GPIO line acquire, release, level I/O and chip inventory → [io](../reference/io.md) |
-| Camera `camera` | `robot.head_camera` / `robot.chest_camera` / `robot.waist_camera` / `robot.left_wrist_camera` / `robot.right_wrist_camera` | Capture, calibration, imaging control and 12 streams → [camera](../reference/camera.md) |
+| Camera `camera` | `robot.head_camera` / `robot.chest_camera` / `robot.waist_camera` / `robot.left_wrist_camera` / `robot.right_wrist_camera` | Capture, calibration, imaging control and 15 streams → [camera](../reference/camera.md) |
 | Screen `screen` | `robot.screen` | Text, image and video display → [screen](../reference/screen.md) |
 | Light `light` | `robot.light` | Strip mode, color, brightness and period → [light](../reference/light.md) |
 | Voice `voice` | `robot.voice` | Microphone capture, speaker playback, volume and wake word → [voice](../reference/voice.md) |
-| Teleop `teleop` | `robot.teleop` | Joystick teleop session start and stop → [teleop](../reference/teleop.md) |
 | Lift `lift` | `robot.lift` | Height read/write, absolute and relative moves, homing and servo → [lift](../reference/lift.md) |
+
+Joystick and VR teleoperation now go through the [`joystick_teleop`](../reference/skills/joystick_teleop.md) / [`vr_teleop`](../reference/skills/vr_teleop.md) skills. The old capability slot is described in [teleop](../reference/teleop.md).
 
 Every proxy also has a common surface: `slot_id`, `handle`, `events`, `health()`, `lifecycle()`, `faults()`, `ping()`, `has_adapter`, `as_adapter(...)` and config access, see [Reference Overview](../index.md).
 
@@ -68,19 +69,23 @@ Every proxy also has a common surface: `slot_id`, `handle`, `events`, `health()`
 
 | Entry | Description |
 |-------|-------------|
-| `robot.estop` | Software e-stop: `engage()` / `release()` / `state()` / `is_asserted`; recovery in [Troubleshooting](../troubleshooting.md) |
-| `robot.events` | Robot events: `estop_changed` / `robot_state_changed` / `registry_changed` / `config_changed` / `service_state_changed` / `faults_changed`, plus wildcard `subscribe()` and `emit()`, see [Events & Data Channels](../usage/data/events-channels.md) |
-| `robot.logs` | Structured logs: live subscription, history, custom emission and freezing, see [Logs, Metrics & Observability](../usage/diagnostics/observability.md) |
+| `robot.estop` | Software e-stop: `engage()` / `release()` / `status()` / `is_asserted`; recovery in [Troubleshooting](../troubleshooting.md) |
+| `robot.events` | Robot events: `estop_changed` / `robot_state_changed` / `registry_changed` / `config_changed` / `service_state_changed` / `faults_changed` / `reset_pressed` (long press of the reset button), plus wildcard `subscribe()` and `emit()`, see [Events & Data Channels](../usage/data/events-channels.md) |
+| `robot.logs` | Structured logs: live subscription, custom emission and freezing. History is `robot.services.obs_collector.query_logs(...)`, see [Logs, Metrics & Observability](../usage/diagnostics/observability.md) |
 | `robot.metrics` | Metrics: subscription, SDK counter snapshots, custom gauge / counter / histogram |
 | `robot.frames` | Frame queries and transforms (`lookup` / `transform` / `transform_points`) with no ROS dependency, see [Frames & Transforms](../usage/data/frames.md) |
-| `robot.services` | Platform service start / stop / restart / config / state, see [Platform Services](../usage/configuration/services.md) |
-| `robot.environments` | Runtime environment configuration (currently ROS 2 domain / communication settings); config only, see [Platform Services](../usage/configuration/services.md) |
-| `robot.obs` | Robot-side observability store snapshot: quota, per-directory usage and freeze files, see [Logs, Metrics & Observability](../usage/diagnostics/observability.md) |
-| `robot.skills` | Skill entries: `camera_sync` (multi-camera sync) / `voice_aiui` (voice semantics), see [Skills & Extensions](../usage/configuration/skills.md) |
+| `robot.align` | Client session for frame alignment, paired with the [FrameAlign](../reference/skills/frame_align.md) skill |
+| `robot.urdf` | `load()` loads the current URDF on demand (`xml` / `read_asset` / `export_to`); inventory and chunked reads are in [Model Resources Urdf](../reference/services/urdf.md) |
+| `robot.info()` | Robot info `RobotInfo`: `system_version`, capability slots, nameplate, bill of materials, wiring, model-resource summary |
+| `robot.sdk_version` | SDK version installed on this machine (a property). The system version is `robot.info().system_version` |
+| `robot.services` | Platform services: `ros2`, `obs_collector`, [host](../reference/services/host.md), [tf](../reference/services/tf.md), [urdf](../reference/services/urdf.md), `ocs2`, [`xrt`](../reference/services/xrt.md). The observability store is `obs_collector.get_store()`; handle status is `status()`. See [Platform Services](../usage/configuration/services.md) |
+| `robot.environments` | Runtime environment `environments.ros2` (domain / communication settings); config only, see [Platform Services](../usage/configuration/services.md) |
+| `robot.skills` | Six skills: `camera_sync`, [frame_align](../reference/skills/frame_align.md), `voice_aiui`, [`joystick_teleop`](../reference/skills/joystick_teleop.md), [`vr_teleop`](../reference/skills/vr_teleop.md), [`dataset_record`](../reference/skills/dataset_record.md), see [Skills & Extensions](../usage/configuration/skills.md) |
+| `robot.scenarios` | Scenario library and deployment preview, see [Robot Entry](../reference/robot.md#scenarios) |
+| `robot.strategies` | Strategy `recovery_strategy` (e-stop recovery configuration) |
 | `robot.configuration` | Robot config read/write (`get()` / `apply()`), see [Configuration](../usage/configuration/configuration.md) |
 | `robot.connection` | Connection state query and subscription (`is_connected()` / `subscribe()`), see [Connection & Lifecycle](../usage/basics/connection.md) |
-| `robot.state()` | Robot state snapshot `RobotState` (`mode` / `health` / `root_causes` / `domains`), see [Status, Faults & Lifecycle](../usage/data/status-faults.md) |
-| `robot.status()` | Aggregated status bags `RobotStatus` (power, five cameras, screen, voice, lift) |
+| `robot.status()` | Robot snapshot `RobotStatus`: the previous run state `mode` / `health` / `root_causes` / `domains`, plus slot status bags, see [Status, Faults & Lifecycle](../usage/data/status-faults.md) |
 | `robot.faults()` | Fault snapshot aggregated per slot `RobotFaults` |
 | `robot.self_check()` | Trigger a whole-robot self-check on demand, summarised as `RobotSelfCheck`; slots expose the same method, see [Self-check](../usage/diagnostics/self-check.md) |
 | `robot.ping()` / `robot.freeze()` | Runtime round-trip probe; freeze the observability flight recorder |
@@ -91,7 +96,7 @@ Every proxy also has a common surface: `slot_id`, `handle`, `events`, `health()`
 | Term | Meaning |
 |------|---------|
 | Capability | A callable domain feature unit (IO, chassis, arm, …) |
-| Skill | A higher-level unit combining several capabilities (multi-camera sync, voice semantics) |
+| Skill | A higher-level unit combining several capabilities (multi-camera sync, frame alignment, voice semantics, joystick / VR teleoperation, dataset recording) |
 | Service | A resident robot process the SDK only manages at the lifecycle and config level |
 | Command | One synchronous request/response call |
 | Operation | A long-running, cancelable task (navigation, trajectories, voice capture) |
@@ -132,5 +137,5 @@ Protocol failures raise subclasses of `FabotError` carrying `code` (a diagnostic
 - [Your First C++ Program](../../cpp/getting-started/quickstart.md): create a CMake project and connect to a robot
 - [Usage](../usage/index.md): connection, commands and operations, events and channels, status and faults, logs and metrics, frames, configuration, errors, catalogs, mock
 - [Robot System Operations & Local Console](../../robot-system/operations.md): the `fabot` command, the `fabot console` UI, service start and stop
-- [Python API Reference](../index.md): Robot entry, catalogs, shared types, the 16 capability modules, plus skills and platform services
+- [Python API Reference](../index.md): Robot entry, catalogs, shared types, the 15 capability modules, plus skills and platform services
 - [C++ API Reference](../../cpp/reference/index.md): the `fabot::Robot` facade, core types, capability pages grouped by domain, mock and the two-SDK differences

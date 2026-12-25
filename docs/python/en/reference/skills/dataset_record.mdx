@@ -1,0 +1,353 @@
+---
+title: Dataset Record DatasetRecord
+status: draft
+description: "Dataset record skill reference: entry robot.skills.dataset_record. Reads sensors and align views only, and sends no motion commands. Every entry is a Command, plus progress, episode_committed, and episode_rejected."
+owner: fabot-core
+updated: 2026-12-24
+---
+
+import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+
+# Dataset Record DatasetRecord
+
+<ApiHeader
+  id="fabot_dataset_record"
+  slots={['robot.skills.dataset_record']}
+  domain="perception"
+  version="1.2.0"
+  importPath="from fabot.skills.dataset_record import DatasetRecord, DatasetRecordConfig"
+  summary="Record a dataset from frame-align views. The skill reads sensors only and sends no motion commands. Session, episode, and query entries are Commands."
+  traits={[
+    { label: '19 Commands', kind: 'command' },
+    { label: 'No Operation', kind: 'neutral' },
+    { label: '3 Channels', kind: 'channel' },
+    { label: 'status()', kind: 'property' },
+  ]}
+/>
+
+## Concepts
+
+Recording depends on [frame alignment](./frame_align.md) views. A profile `align_view_id` names the view. The default profile `bimanual_720p_h264` uses `vla_bimanual`. The recorder reads sensors and aligned results. It sends no motion commands and does not change teleop or emergency stop.
+
+```mermaid
+flowchart LR
+    Align["frame_align views"] --> Session["open_session"]
+    Session --> Episode["start_episode"]
+    Episode --> Stop["stop_episode"]
+    Stop --> Query["list_episodes"]
+    Session --> Close["close_session"]
+```
+
+- **There is no Operation and no resource lock.**
+- **Only one session can be open.** The first open can create the dataset, or call [`create_dataset`](#create_dataset) first.
+- **A stop return means the request was accepted.** Final commit or reject shows up on `progress`, `episode_committed`, `episode_rejected`, or [`get_diagnostics`](#get_diagnostics).
+- **`capture_mode`** commonly takes `manual_episode`, `continuous_segmented`, or `ring_trigger`. An empty string uses the skill default.
+
+## Quick start
+
+```python
+from fabot import Robot
+
+with Robot.connect() as robot:
+    rec = robot.skills.dataset_record
+    rec.open_session(dataset_id="cups", task="Place the cup on the tray")
+    try:
+        rec.start_episode()
+        input("Press Enter when the demonstration ends")
+        rec.stop_episode(outcome="success")
+    finally:
+        report = rec.close_session()
+    print(report.committed, report.lastError)
+    print(rec.list_episodes(dataset_id="cups", status="COMMITTED").json)
+```
+
+## API index
+
+| Entry | Kind | Default timeout | Description |
+|------|------|----------|------|
+| [`open_session`](#open_session) | <ApiBadge kind="command" /> | `5000 ms` | Open a recording session |
+| [`close_session`](#close_session) | <ApiBadge kind="command" /> | `30000 ms` | Close the session and drain the queue |
+| [`start_episode`](#start_episode) | <ApiBadge kind="command" /> | `5000 ms` | Start an episode |
+| [`stop_episode`](#stop_episode) | <ApiBadge kind="command" /> | `5000 ms` | Stop and submit the episode |
+| [`split_episode`](#split_episode) | <ApiBadge kind="command" /> | `5000 ms` | Split into the next episode |
+| [`discard_episode`](#discard_episode) | <ApiBadge kind="command" /> | `5000 ms` | Discard the current episode |
+| [`delete_last_episode`](#delete_last_episode) | <ApiBadge kind="command" /> | `5000 ms` | Soft-delete the latest valid episode |
+| [`mark_segment`](#mark_segment) | <ApiBadge kind="command" /> | `5000 ms` | Mark an interval |
+| [`get_diagnostics`](#get_diagnostics) | <ApiBadge kind="command" /> | `5000 ms` | Read recording progress |
+| [`get_storage_summary`](#get_storage_summary) | <ApiBadge kind="command" /> | `5000 ms` | Storage summary |
+| [`list_datasets`](#list_datasets) | <ApiBadge kind="command" /> | `5000 ms` | List datasets |
+| [`get_dataset`](#get_dataset) | <ApiBadge kind="command" /> | `5000 ms` | Read one dataset |
+| [`list_episodes`](#list_episodes) | <ApiBadge kind="command" /> | `5000 ms` | List episodes |
+| [`get_episode`](#get_episode) | <ApiBadge kind="command" /> | `5000 ms` | Read one episode |
+| [`create_dataset`](#create_dataset) | <ApiBadge kind="command" /> | `5000 ms` | Create a dataset |
+| [`annotate_episode`](#annotate_episode) | <ApiBadge kind="command" /> | `5000 ms` | Annotate an episode |
+| [`delete_episode`](#delete_episode) | <ApiBadge kind="command" /> | `5000 ms` | Soft-delete an episode |
+| [`restore_episode`](#restore_episode) | <ApiBadge kind="command" /> | `5000 ms` | Restore a soft delete |
+| [`purge_quarantine`](#purge_quarantine) | <ApiBadge kind="command" /> | `5000 ms` | Purge quarantined files |
+| [`progress`](#progress) | <ApiBadge kind="channel" /> | — | Recording progress |
+| [`episode_committed`](#episode_committed) | <ApiBadge kind="channel" /> | — | Episode committed |
+| [`episode_rejected`](#episode_rejected) | <ApiBadge kind="channel" /> | — | Episode rejected |
+
+## Methods
+
+> Parameters after `*` are keyword-only. Session, episode, and query entries are Commands.
+
+### open_session
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+```python
+open_session(*, dataset_id: str, profile_id: str = "", capture_mode: str = "", task: str = "", timeout_ms: int = 5000) -> Progress
+```
+
+**Returns** [`Progress`](#progress-1)
+
+### close_session
+
+<ApiMetaBar kind="command" timeout="30000 ms" />
+
+```python
+close_session(*, timeout_ms: int = 30000) -> Progress
+```
+
+### start_episode
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+```python
+start_episode(*, task: str = "", tags_json: str = "", metadata_json: str = "", expected_session_id: str = "", timeout_ms: int = 5000) -> Progress
+```
+
+### stop_episode
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+```python
+stop_episode(*, outcome: str = "", stop_source: str = "", expected_session_id: str = "", expected_episode_id: str = "", timeout_ms: int = 5000) -> Progress
+```
+
+### split_episode
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+```python
+split_episode(*, task: str = "", tags_json: str = "", metadata_json: str = "", expected_session_id: str = "", timeout_ms: int = 5000) -> Progress
+```
+
+### discard_episode
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+```python
+discard_episode(*, timeout_ms: int = 5000) -> Progress
+```
+
+### delete_last_episode
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+```python
+delete_last_episode(*, timeout_ms: int = 5000) -> Metadata
+```
+
+### mark_segment
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+`kind` is required. Pass `finish=True` with the same kind to close the interval.
+
+```python
+mark_segment(*, kind: str, label: str = "", finish: bool = False, timeout_ms: int = 5000) -> Progress
+```
+
+### get_diagnostics
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+```python
+get_diagnostics(*, timeout_ms: int = 5000) -> Progress
+```
+
+### get_storage_summary
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+```python
+get_storage_summary(*, timeout_ms: int = 5000) -> Metadata
+```
+
+### list_datasets
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+```python
+list_datasets(*, offset: int = 0, limit: int = 20, timeout_ms: int = 5000) -> Metadata
+```
+
+### get_dataset
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+```python
+get_dataset(*, dataset_id: str, timeout_ms: int = 5000) -> Metadata
+```
+
+### list_episodes
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+```python
+list_episodes(*, dataset_id: str, offset: int = 0, limit: int = 20, session_id: str = "", status: str = "", quality: str = "", outcome: str = "", task: str = "", timeout_ms: int = 5000) -> Metadata
+```
+
+### get_episode
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+```python
+get_episode(*, dataset_id: str, episode_id: str, timeout_ms: int = 5000) -> Metadata
+```
+
+### create_dataset
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+```python
+create_dataset(*, dataset_id: str, task: str = "", tags_json: str = "", timeout_ms: int = 5000) -> Metadata
+```
+
+### annotate_episode
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+```python
+annotate_episode(*, dataset_id: str, episode_id: str, patch_json: str, expected_revision: int = 0, timeout_ms: int = 5000) -> Metadata
+```
+
+### delete_episode
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+```python
+delete_episode(*, dataset_id: str, episode_id: str, timeout_ms: int = 5000) -> Metadata
+```
+
+### restore_episode
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+```python
+restore_episode(*, dataset_id: str, episode_id: str, timeout_ms: int = 5000) -> Metadata
+```
+
+### purge_quarantine
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+```python
+purge_quarantine(*, dataset_id: str, timeout_ms: int = 5000) -> Metadata
+```
+
+## Channels
+
+`qos_profile` defaults to `"latest"`. `next()` waits 5 seconds by default.
+
+### progress
+
+<ApiMetaBar kind="channel" />
+
+```python
+progress(qos_profile: str = "latest") -> ProgressChannel
+```
+
+The payload is [`Progress`](#progress-1).
+
+### episode_committed
+
+<ApiMetaBar kind="channel" />
+
+```python
+episode_committed(qos_profile: str = "latest") -> EpisodeCommittedChannel
+```
+
+The payload is [`EpisodeResult`](#episoderesult).
+
+### episode_rejected
+
+<ApiMetaBar kind="channel" />
+
+```python
+episode_rejected(qos_profile: str = "latest") -> EpisodeRejectedChannel
+```
+
+The payload is [`EpisodeResult`](#episoderesult).
+
+## Events
+
+This skill publishes no business events of its own. Platform events are available on the skill.
+
+## Types and enums
+
+### Progress {#progress-1}
+
+| Attribute | Default | Description |
+|------|------|------|
+| `datasetId` / `sessionId` / `episodeId` | `None` | Dataset, session, current episode |
+| `frames` | `0` | Frames written |
+| `queueDepth` | `0` | Write-queue depth |
+| `pending` / `committed` / `rejected` | `0` | Pending, committed, and rejected counts |
+| `freeBytes` | `0` | Free bytes |
+| `quality` / `warning` / `lastError` | `None` | Quality, warning, last error |
+| `lastEpisodeId` | `None` | Latest episode id |
+| `fps` / `encodeMs` | `0.0` | Frame rate and encode time |
+
+### Metadata
+
+`json` is JSON text. `total` is the filtered count. Lists default to 20 items per page.
+
+### EpisodeResult
+
+`datasetId`, `sessionId`, `episodeId`, `frames`, `reason`, `index` (default `-1`).
+
+### Status
+
+| Field | Default | Description |
+|------|------|------|
+| `recording` | `False` | Whether recording is active |
+| `frames` | `0` | Frames in the current episode |
+| `queue_depth` | `0` | Queue depth |
+| `last_error` | `""` | Last error |
+
+### DatasetRecordConfig
+
+Config domains are `profiles`, `quality`, and `storage`. `SKILL_ID` is `fabot_dataset_record`.
+
+| Field | Default | Description |
+|------|------|------|
+| `profiles.default_profile` | `bimanual_720p_h264` | Default profile |
+| `profiles.items[].align_view_id` | `vla_bimanual` and others | Frame-align view this profile depends on |
+| `profiles.items[].fps` / `width` / `height` | `30` / `1280` / `720` | Rate and resolution |
+| `profiles.items[].encoder` / `bitrate` | `libopenh264` / `6000000` | Encoder and bitrate |
+| `quality.min_frames` | `15` | Minimum frames |
+| `storage.warn_free_mb` | `50000` | Free-space warning in MB |
+
+## Status, faults, and resources
+
+| Resource | Policy | Held by | Does not lock |
+|------|------|----------|----------|
+| — | — | none | Every command on this page and the three channels |
+
+<ApiDetails summary="Common proxy members">
+
+- **Health and lifecycle**: `health()`, `lifecycle()`, `faults()`, `self_check(...)`, `ping(...)`, `status()`, `is_available`
+- **Identity**: `SKILL_ID` (`fabot_dataset_record`), `slot_id`, `handle`, `has_adapter`, `events`
+- **Config**: `get_config() -> DatasetRecordConfig`, `set_config(config)`, `edit_config()`
+
+</ApiDetails>
+
+## See also
+
+- [Skills Overview](./index.md)
+- [Frame Alignment FrameAlign](./frame_align.md)
+- [Skills and Extensions](../../usage/configuration/skills.md)
+- [C++ dataset record](../../../cpp/reference/skills/dataset_record.md)

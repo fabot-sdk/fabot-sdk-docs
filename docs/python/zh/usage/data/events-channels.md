@@ -2,7 +2,7 @@
 title: 事件与数据通道
 status: draft
 owner: fabot-core
-updated: 2026-11-25
+updated: 2026-12-24
 ---
 
 # 事件与数据通道
@@ -89,12 +89,19 @@ robot.events.emit(
 | `robot.events.config_changed` | `ConfigChangedEvent` | `config`：`ConfigState` |
 | `robot.events.service_state_changed` | `ServiceStateChangedEvent` | `service_state`：`ServiceState` |
 | `robot.events.faults_changed` | `FaultsChangedEvent` | `faults`：`RobotFaults`（按槽位组织的故障袋） |
+| `robot.events.reset_pressed` | `ResetPressedEvent` | `reset_pressed`：`ResetPressed`（`chip` / `line`）。整机复位按钮长按，事件名 `fabot.reset.pressed` |
+| `robot.events.sdk_connected` | `SdkConnectedEvent` | `sdk_connected`：`SdkConnected`。事件名 `fabot.sdk.connected` |
+| `robot.events.sdk_disconnected` | `SdkDisconnectedEvent` | `sdk_disconnected`：`SdkDisconnected`。事件名 `fabot.sdk.disconnected` |
 
-各 payload 的字段定义见 [Robot 入口](../../reference/robot.md) 的 events / state 节；状态与故障模型见 [状态、故障与生命周期](./status-faults.md)。
+`SdkConnected` 带有身份字段，另有 `manager_instance_id` 与 `revision`。`SdkDisconnected` 继承这些字段，再加 `reason`、`last_seen_at_us`、`duration_ms`。身份字段是 `client_instance_id`、`client_id`、`sdk_version`、`sdk_language`、`runtime`、`client_type`、`app_name`、`app_version`、`transport`、`ip_source`、`endpoint`、`session_id`、`connected_at_us`。`app_name` 与 `app_version` 可能为 `None`。
+
+当前在线会话列表用 `robot.manager.sdk_sessions()`，返回 `SdkSessions`（`manager_instance_id` / `revision` / `sampled_at_us` / `capacity` / `sessions` / `self_session_id`）。每一行是 `SdkSession`：上面的身份字段，再加上 `client_ip`、`last_seen_at_us`、`lease_remaining_ms`。字段表见 [Robot 入口](../../reference/robot.md) 的 manager 节。
+
+各 payload 的字段定义见 [Robot 入口](../../reference/robot.md) 的 events / status 节；状态与故障模型见 [状态、故障与生命周期](./status-faults.md)。
 
 ### 能力事件
 
-16 个能力模块都提供下面两个事件：
+15 个能力模块都提供下面两个事件：
 
 - `robot.<slot>.events.fault_changed`：该槽位故障集合变化，payload 为该模块的 `Faults`（`revision` + `records`）。
 - `robot.<slot>.events.lifecycle_changed`：该槽位生命周期或健康度变化，payload 为 `CapabilityLifecycleSnapshot`。
@@ -172,7 +179,7 @@ finally:
 
 ## 事件类型清单
 
-平台事件类型统一定义在 `fabot.core`：`EstopChangedEvent`、`RobotStateChangedEvent`、`RegistryChangedEvent`、`ConfigChangedEvent`、`ServiceStateChangedEvent`、`FaultChangedEvent`、`FaultsChangedEvent`、`LifecycleChangedEvent`、`ManagerConnectionChangedEvent`。各能力模块的 `events` 中还有绑定本模块 `Faults` 类型的 `FaultChangedEvent`，均提供 `matches()` / `from_event()` / `try_from_event()`。
+平台事件类型统一定义在 `fabot.core`：`EstopChangedEvent`、`RobotStateChangedEvent`、`RegistryChangedEvent`、`ConfigChangedEvent`、`ServiceStateChangedEvent`、`FaultChangedEvent`、`FaultsChangedEvent`、`LifecycleChangedEvent`、`ManagerConnectionChangedEvent`、`SdkConnectedEvent`、`SdkDisconnectedEvent`。`SdkSession` 与 `SdkSessions` 也从 `fabot.core` 导入。各能力模块的 `events` 中还有绑定本模块 `Faults` 类型的 `FaultChangedEvent`，均提供 `matches()` / `from_event()` / `try_from_event()`。
 
 `fabot.robot.FaultsChangedEvent`（产品层变体，从 `fabot.robot` 导入；不是 `robot.events` 的属性）：payload 是类型化的 `RobotFaults` 而不是扁平的 `RobotFaultSnapshot`。
 

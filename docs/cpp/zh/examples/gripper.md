@@ -2,7 +2,7 @@
 title: 夹爪示例
 status: draft
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-24
 ---
 
 # 夹爪示例
@@ -20,7 +20,7 @@ gripper.set_velocity_limit(0.1);
 gripper.set_force_limit(20.0);
 
 fabot::gripper::OpeningMove move;
-move.target = 0.8;                 // 目标开合度
+move.target = 0.8;                 // 必填；全闭传 0.0
 move.wait_timeout = 5.0;
 auto op = gripper.move_opening(move);
 ```

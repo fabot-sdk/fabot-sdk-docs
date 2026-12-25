@@ -3,7 +3,7 @@ title: Screen
 status: draft
 description: "Screen capability reference: three-layer display model (background media, text overlay, battery bar), complete Command signatures and semantics, ScreenStatus / ScreenContent definitions, plus status bag, events, faults, and display resource queuing."
 owner: fabot-core
-updated: 2026-12-11
+updated: 2026-12-16
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -84,7 +84,7 @@ with Robot.connect() as robot:
 | [`play_video`](#play_video) | <ApiBadge kind="command" /> | `3000 ms` | `display` | Start video playback (loops by default, returns immediately) |
 | [`stop`](#stop) | <ApiBadge kind="command" /> | `1000 ms` | `display` | Stop the active background media |
 | [`set_battery`](#set_battery) | <ApiBadge kind="command" /> | `1000 ms` | `display` | Sync the bottom battery bar (`0`–`100` shows, negative hides) |
-| [`get_status`](#get_status) | <ApiBadge kind="command" /> | `1000 ms` | — | Fetch the full screen status snapshot (alias `get_state`) |
+| [`get_status`](#get_status) | <ApiBadge kind="command" /> | `1000 ms` | — | Fetch the full screen status snapshot |
 | [`fault_changed`](#events) | <ApiBadge kind="event" /> | — | — | Fault set changed; payload is `Faults` |
 | [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | — | Lifecycle changed; payload is `CapabilityLifecycleSnapshot` |
 
@@ -204,7 +204,7 @@ robot.screen.set_battery(-1)   # Hide the bottom battery bar
 
 ### get_status
 
-<ApiMetaBar kind="command" timeout="1000 ms" alias="get_state" />
+<ApiMetaBar kind="command" timeout="1000 ms" />
 
 Read the full screen status snapshot (content kind, URI, overlay text, playback state, and battery level). Does not acquire the `display` resource lock.
 
@@ -292,7 +292,7 @@ Lightweight status bag returned by `robot.screen.status()` (`Activity` is a `Str
 
 | Resource | Policy | Commands acquiring it | Lock-free |
 |----------|--------|-----------------------|-----------|
-| `display` | `queue` | `show_text`, `show_image`, `play_video`, `stop`, `set_battery` | `get_status` / `get_state` |
+| `display` | `queue` | `show_text`, `show_image`, `play_video`, `stop`, `set_battery` | `get_status` |
 
 Write commands serialize in FIFO order on `display`; `get_status()` reads snapshots without queuing behind writes.
 

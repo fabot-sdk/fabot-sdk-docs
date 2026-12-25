@@ -3,7 +3,7 @@ title: Observability Collector (ObsCollector)
 status: draft
 description: "C++ observability collector reference. Quota, rotation, and retention. Entry point robot.services().obs_collector(). The process reads config only at start. set_config returns void."
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-17
 ---
 
 import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
@@ -16,7 +16,7 @@ import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
   domain="—"
   version="0.1.0"
   importPath="#include <fabot/services.hpp>"
-  summary="fabot::ObsCollectorServiceHandle only controls the process and reads or writes config. The service identity has an id and a version and no capability domain. There are no business commands, channels, events, or resource locks. set_config returns void."
+  summary="fabot::ObsCollectorServiceHandle derives from FabotObsCollectorProxy. Besides start/stop and config, query_logs reads log history, query_metrics and query_metrics_page read metric history, and get_store reads the storage snapshot. There is no data channel or resource lock. set_config returns void."
   traits={[
     { label: 'Process control', kind: 'command' },
     { label: 'Config read/write', kind: 'property' },
@@ -25,7 +25,7 @@ import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
 
 ## Core Concepts & Storage Model
 
-`robot.services().obs_collector()` uses service id `fabot_obs_collector`.
+`robot.services().obs_collector()` uses service id `fabot_obs_collector`. The handle derives from `FabotObsCollectorProxy`. `query_logs()` reads log history. `query_metrics()` and `query_metrics_page()` read metric history. `get_store()` reads disk usage and the freeze list. Members on those structs are snake_case.
 
 ```mermaid
 flowchart LR
@@ -36,8 +36,8 @@ flowchart LR
 ```
 
 - **The process reads config only at start.** After `set_config`, call `stop()` and then `start()`.
-- **The control call inside start, stop, and restart uses 25000 ms.** Those methods take no timeout argument.
-- **There is no `edit_config()`.** `set_config` writes the whole document and returns `void`.
+- **`start`, `stop`, and `restart` take no timeout argument.**
+- **`set_config` writes the whole document and returns `void`.** `edit_config` mutates the config in a callback, then writes it back.
 - When the queue is full, records drop in this order: DEBUG/INFO logs, then metrics, then WARN/ERROR logs. A `queue_capacity` of `0` falls back to `8192` at start.
 
 ## Quick Start
@@ -64,13 +64,18 @@ int main() {
 
 | Entry | Kind | Default timeout | Resource | Description |
 |------|------|----------|--------|------|
-| [`start`](#start) | <ApiBadge kind="command" /> | `25000 ms` | — | Start and read config |
-| [`stop`](#stop) | <ApiBadge kind="command" /> | `25000 ms` | — | Stop |
-| [`restart`](#restart) | <ApiBadge kind="command" /> | `25000 ms` | — | Restart |
-| [`state`](#state) | <ApiBadge kind="command" /> | — | — | `ServiceState` |
+| [`start`](#start) | <ApiBadge kind="command" /> | — | — | Start and read config |
+| [`stop`](#stop) | <ApiBadge kind="command" /> | — | — | Stop |
+| [`restart`](#restart) | <ApiBadge kind="command" /> | — | — | Restart |
+| [`status`](#status) | <ApiBadge kind="command" /> | — | — | `ServiceState` |
 | [`is_running`](#is_running) | <ApiBadge kind="command" /> | — | — | Whether it is running |
+| [`query_logs`](#query_logs) | <ApiBadge kind="command" /> | `10000 ms` | — | Log history |
+| [`query_metrics`](#query_metrics) | <ApiBadge kind="command" /> | `10000 ms` | — | Metric history |
+| [`query_metrics_page`](#query_metrics_page) | <ApiBadge kind="command" /> | `10000 ms` | — | Paged metric history |
+| [`get_store`](#get_store) | <ApiBadge kind="command" /> | `10000 ms` | — | Storage snapshot |
 | [`get_config`](#get_config) | <ApiBadge kind="command" /> | — | — | Read config |
 | [`set_config`](#set_config) | <ApiBadge kind="command" /> | — | — | Write the whole document |
+| [`edit_config`](#edit_config) | <ApiBadge kind="command" /> | — | — | Mutate config in a callback |
 
 Headers: `<fabot/services.hpp>` and `<fabot/services/obs_collector.hpp>`.
 
@@ -78,7 +83,7 @@ Headers: `<fabot/services.hpp>` and `<fabot/services/obs_collector.hpp>`.
 
 ### start
 
-<ApiMetaBar kind="command" timeout="25000 ms" />
+<ApiMetaBar kind="command" />
 
 ```cpp
 void start();
@@ -86,7 +91,7 @@ void start();
 
 ### stop
 
-<ApiMetaBar kind="command" timeout="25000 ms" />
+<ApiMetaBar kind="command" />
 
 ```cpp
 void stop();
@@ -94,18 +99,18 @@ void stop();
 
 ### restart
 
-<ApiMetaBar kind="command" timeout="25000 ms" />
+<ApiMetaBar kind="command" />
 
 ```cpp
 void restart();
 ```
 
-### state
+### status
 
 <ApiMetaBar kind="command" />
 
 ```cpp
-[[nodiscard]] fabot::client::ServiceState state() const;
+[[nodiscard]] fabot::client::ServiceState status() const;
 ```
 
 When the platform has no row, the snapshot fills `service_id` (`fabot_obs_collector`) only. Fields are listed in the [services overview](./index.md).
@@ -117,6 +122,133 @@ When the platform has no row, the snapshot fills `service_id` (`fabot_obs_collec
 ```cpp
 [[nodiscard]] bool is_running() const;
 ```
+
+### query_logs
+
+<ApiMetaBar kind="command" timeout="10000 ms" overloads="two overloads" />
+
+```cpp
+[[nodiscard]] std::vector<std::unique_ptr<::fabot::telemetry::LogRecord>> query_logs(
+    const std::string& unit = "", const std::string& slot = "",
+    const std::string& min_level = "", std::uint32_t limit = 200,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
+
+[[nodiscard]] ::fabot::obs_collector::LogHistory query_logs(
+    const ::fabot::obs_collector::LogQuery& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
+```
+
+An empty string skips that filter. The convenience overload returns `LogRecord` values. The request overload returns `LogHistory`. `LogRecord` members:
+
+| Member | Type | Default | Description |
+|--------|------|---------|-------------|
+| `ts_us` | `uint64_t` | `0` | Time, microseconds |
+| `level` | `string` | `""` | Level |
+| `component` | `string` | `""` | Component |
+| `action` | `string` | `""` | Action |
+| `message` | `string` | `""` | Text |
+| `trace_id` | `string` | `""` | Trace id |
+| `node_id` | `string` | `""` | Node |
+| `instance_id` | `string` | `""` | Instance |
+| `component_id` | `string` | `""` | Component id |
+| `method` | `string` | `""` | Method |
+| `operation_id` | `string` | `""` | Operation id |
+| `channel_id` | `string` | `""` | Channel id |
+| `error_category` | `string` | `""` | Error category |
+| `attrs` | `vector<unique_ptr<KeyValue>>` | empty | Extra key-value pairs |
+| `identity` | `unique_ptr<RecordIdentity>` | empty | Record identity |
+| `code` | `uint32_t` | `0` | Code |
+| `src` | `string` | `""` | Source |
+| `seq` | `uint64_t` | `0` | Sequence |
+| `is_raw` | `bool` | `false` | Whether the record is raw |
+
+### query_metrics
+
+<ApiMetaBar kind="command" timeout="10000 ms" overloads="two overloads" />
+
+```cpp
+[[nodiscard]] std::vector<std::unique_ptr<::fabot::telemetry::MetricRecord>> query_metrics(
+    const std::string& unit = "", const std::string& name = "",
+    std::uint32_t limit = 200,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
+
+[[nodiscard]] ::fabot::obs_collector::MetricHistory query_metrics(
+    const ::fabot::obs_collector::MetricQuery& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
+```
+
+Returns the newest matching samples in chronological order. An empty string skips that filter. `limit` defaults to 200. The collector also caps the encoded reply size. The convenience overload returns the `MetricRecord` list. The request overload returns `MetricHistory`, with the rows in `records`. `MetricRecord` members:
+
+| Member | Type | Default | Description |
+|--------|------|---------|-------------|
+| `ts_us` | `uint64_t` | `0` | Sample time, microseconds |
+| `name` | `string` | `""` | Metric name |
+| `type` | `fabot::telemetry::MetricType` | `UNKNOWN` | `UNKNOWN` / `GAUGE` / `COUNTER` / `HISTOGRAM` |
+| `value` | `unique_ptr<MetricValue>` | empty | Sample value |
+| `identity` | `unique_ptr<RecordIdentity>` | empty | Record identity |
+| `start_ts_us` | `uint64_t` | `0` | Start of the accumulation window, microseconds |
+| `labels` | `vector<unique_ptr<KeyValue>>` | empty | Labels |
+| `seq` | `uint64_t` | `0` | Sequence |
+
+`MetricValue` members: `scalar`, `count`, `sum`, `minimum`, `maximum`, `bounds`, `counts`. Gauge and counter samples use `scalar`. Histogram samples use `count` / `sum` / `minimum` / `maximum` / `bounds` / `counts`.
+
+`RecordIdentity` members: `unit`, `domain`, `module_`, `source`. The module member is `module_`. `KeyValue` members are `key` and `value`.
+
+`MetricQuery` members: `unit`, `name`, and `limit` (default 200).
+
+### query_metrics_page
+
+<ApiMetaBar kind="command" timeout="10000 ms" overloads="two overloads" />
+
+```cpp
+[[nodiscard]] ::fabot::obs_collector::MetricPage query_metrics_page(
+    const std::string& unit = "", const std::string& name = "",
+    std::uint32_t limit = 500, std::uint64_t start_us = 0, std::uint64_t end_us = 0,
+    const std::string& cursor = "",
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
+
+[[nodiscard]] ::fabot::obs_collector::MetricPage query_metrics_page(
+    const ::fabot::obs_collector::MetricPageQuery& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
+```
+
+Both overloads return `MetricPage`. The page holds the newest matching samples inside `[start_us, end_us)`. Times are UTC epoch microseconds. A `0` bound is open. `limit` defaults to 500. Pass `next_cursor` back with the same filters to read older samples.
+
+| Member | Type | Default | Description |
+|--------|------|---------|-------------|
+| `records` | `vector<unique_ptr<MetricRecord>>` | empty | This page, in chronological order |
+| `next_cursor` | `string` | `""` | Cursor for the next page. Empty means there is no older match |
+
+`MetricPageQuery` members: `unit`, `name`, `limit` (default 500), `start_us`, `end_us`, `cursor`.
+
+### get_store
+
+<ApiMetaBar kind="command" timeout="10000 ms" overloads="two overloads" />
+
+```cpp
+[[nodiscard]] ::fabot::obs_collector::ObsStore get_store(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
+
+[[nodiscard]] ::fabot::obs_collector::ObsStore get_store(
+    const ::fabot::types::Empty& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
+```
+
+**Returns** `ObsStore`:
+
+| Member | Type | Default | Description |
+|--------|------|---------|-------------|
+| `root` | `string` | `""` | Data root |
+| `quota_percent` | `double` | `0.0` | Quota percent |
+| `quota_bytes` | `uint64_t` | `0` | Quota bytes |
+| `used_bytes` | `uint64_t` | `0` | Bytes used |
+| `directories` | `vector<unique_ptr<ObsDirectory>>` | empty | Per-directory usage |
+| `freezes` | `vector<unique_ptr<ObsFreeze>>` | empty | Freeze files |
+| `freezes_truncated` | `bool` | `false` | Whether the freeze list was truncated |
+
+`ObsDirectory`: `name`, `bytes` (`uint64_t`, default `0`), `files` (`uint32_t`, default `0`).
+
+`ObsFreeze`: `file`, `bytes` (default `0`), `modified_us` (default `0`), `code` (default `0`), `source`.
 
 ### get_config
 
@@ -136,13 +268,23 @@ void set_config(const fabot::services::obs_collector::ObsCollectorConfig& config
 
 Writes the whole document and returns `void`. There is no `only_domains` argument. The process reads the new config on the next `start()`.
 
+### edit_config
+
+<ApiMetaBar kind="command" />
+
+```cpp
+void edit_config(const std::function<void(fabot::services::obs_collector::ObsCollectorConfig&)>& change) const;
+```
+
+The callback mutates the config, then the handle writes it back.
+
 ## Channels
 
 There is no data channel.
 
 ## Events
 
-The handle has no event entry. Process state uses the robot-wide `service_state_changed`. See the [services overview](./index.md).
+`events()` has `fault_changed` and `lifecycle_changed`. Process state also uses the robot-wide `service_state_changed`. See the [services overview](./index.md).
 
 ## Types & Enums
 

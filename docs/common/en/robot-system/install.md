@@ -2,7 +2,7 @@
 title: Installing & Upgrading the Robot System
 status: draft
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-25
 ---
 
 # Installing & Upgrading the Robot System
@@ -57,7 +57,7 @@ The deliverable is a zip named by version and architecture. Unpacked, the same l
 
 The whole-system package is `fabot-system-full_<version>_<arch>.fpkg`. On a machine that already has an active slot you can also apply an incremental package (`fabot-system-lite` or an update package): the former is the in-repo system unit, the latter carries only the modules that changed.
 
-Packages are signed; installation verifies the signature, architecture, and dependency closure. Unsigned packages are for local packaging tests only — do not install them in the field.
+Installation verifies architecture and the dependency closure.
 
 ### Getting the release
 
@@ -74,8 +74,8 @@ The zip needs no renaming: the installer recognizes version and architecture fro
 Unpack the release zip, enter the unpacked directory, and run the installer:
 
 ```console
-$ unzip fabot-system-full_1.2.0-dev.16_amd64.zip
-$ cd fabot-system-full_1.2.0-dev.16_amd64
+$ unzip fabot-system-full_1.2.0-dev.19_amd64.zip
+$ cd fabot-system-full_1.2.0-dev.19_amd64
 $ sudo ./fabot-install.sh
 ```
 
@@ -99,24 +99,25 @@ Run `--dry-run` first to confirm which package will be used:
 ```console
 $ sudo ./fabot-install.sh --dry-run
 arch=amd64
-version=1.2.0-dev.16
-apply=.../fpkg/fabot-system-full_1.2.0-dev.16_amd64.fpkg
+version=1.2.0-dev.19
+apply=.../fpkg/fabot-system-full_1.2.0-dev.19_amd64.fpkg
 ```
 
 ## First start
 
-The installer **does not** start the service and does not enable boot-time start. After installing:
+A new installation enables and starts `fabot.service` with workloads idle. The console service remains optional and is left disabled. After installing:
 
 ```console
-$ fabot status          # version, active slot, unit state, config overlays, listening ports
+$ fabot status          # version, active slot, Manager service, workload phase, overlays, ports
 $ fabot doctor          # item-by-item checks; exits 1 with a repair command when any check fails
-$ fabot start           # start fabot.service
-$ fabot enable          # only if boot-time start is wanted
+$ fabot start           # start the current robot workloads
 ```
 
-`fabot status` and `fabot doctor` are read-only and work while the system is down. After the first start the control-plane port should be listening; if it is not, see [Troubleshooting](../python/troubleshooting.md).
+`fabot status` and `fabot doctor` are read-only. After a new install the Manager service is already online and the workload phase is idle; `fabot start` brings up the current configuration. If the control plane is unreachable, see [Troubleshooting](../python/troubleshooting.md).
 
-The local console is a separate unit and is also left disabled; start it with `fabot console start`, see [Robot System Operations & Local Console](./operations.md).
+`fabot enable` is already turned on by a new install. Run it again only after boot-time start has been turned off by hand.
+
+The local console is a separate unit and is left disabled; start it with `fabot console start`, see [Robot System Operations & Local Console](./operations.md).
 
 ## Upgrade
 
@@ -132,13 +133,12 @@ flowchart LR
 The upgrade sequence:
 
 ```console
-$ sudo ./fabot-install.sh        # write the standby slot
-$ fabot restart                  # restart fabot.service to try the new slot
+$ sudo ./fabot-install.sh        # write the standby slot; restarts an active service to try it
 $ fabot version                  # confirm version and active slot switched
-$ fabot status                   # confirm unit, ports and configuration
+$ fabot status                   # confirm Manager service, workload phase, ports and configuration
 ```
 
-The trial runs on the next start of `fabot.service`, so restart (or reboot) after applying. The boot layer waits for the control plane: when it becomes ready the new slot is marked `good`; on timeout or failure it retries, and after three failed starts it rolls back automatically to the last known good slot and restores the pre-upgrade user configuration snapshot.
+The trial runs when `fabot.service` starts. On an upgrade the installer restarts that service when it is already running. `fabot restart` only restarts the current robot workloads and does not switch slots. If the trial has not started, reboot, or run `sudo systemctl restart fabot.service`. The boot layer waits for the control plane: when it becomes ready the new slot is marked `good`; on timeout or failure it retries, and after three failed starts it rolls back automatically to the last known good slot and restores the pre-upgrade user configuration snapshot.
 
 ### Inspect and roll back manually
 
@@ -157,7 +157,7 @@ When you have a single package (not a whole-system zip), apply it directly:
 $ sudo fabot pkg apply /path/to/fabot-system-lite_<version>_<arch>.fpkg
 ```
 
-It also writes the standby slot and sets `trying`, so it takes effect on the next start. A machine with no boot layer cannot install a single package this way — only the release zip's installer can bootstrap it.
+It also writes the standby slot and sets `trying`. When the service is already running it restarts to try the new slot; `--no-restart` defers that to the next start. A machine with no boot layer cannot install a single package this way — only the release zip's installer can bootstrap it.
 
 Related read-only and cleanup commands:
 
@@ -175,7 +175,7 @@ The motion-control workspace is a separate deliverable and does not update with 
 $ sudo fabot motion install /path/to/fa_<model>_ws_<version>_<arch>_nogit.zip
 ```
 
-Installation materializes the workspace into the module store, assembles the standby slot and sets `trying`; it also takes effect on the next start. It requires an existing active slot and no active motion overlay — motion overlays are a development feature, so clear them with `fabot motion reset` before a field upgrade. The architecture in the file name must match this machine.
+Installation materializes the workspace into the module store, assembles the standby slot and sets `trying`. The trial runs on the next start of `fabot.service`; restart that service or the machine to try it immediately. It requires an existing active slot and no active motion overlay — motion overlays are a development feature, so clear them with `fabot motion reset` before a field upgrade. The architecture in the file name must match this machine.
 
 ## Uninstall
 

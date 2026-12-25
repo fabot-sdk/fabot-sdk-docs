@@ -1,222 +1,48 @@
 ---
 title: 遥操作 Teleop
 status: draft
-description: C++ 遥操作能力参考：TeleopProxy 的 start_joystick_control（无参与 Empty 双重载）与 stop_joystick_control。会话占用 joystick_control，策略 reject，默认时限 45000 毫秒。停止命令超时 10000 毫秒，不占该资源。句柄使用 on_event、get、cancel，没有 wait。
+description: C++ 遥操作入口说明。原先的 teleop 能力槽位已删除。手柄改用 robot.skills().joystick_teleop()，VR 改用 robot.skills().vr_teleop()。预览不发运动指令，真机跟随默认关闭。
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-24
 ---
-
-import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
 
 # 遥操作 Teleop
 
-<ApiHeader
-  id="teleop"
-  slots={['robot.teleop()']}
-  domain="motion"
-  version="1.1.0"
-  resource="joystick_control (reject)"
-  importPath="#include <fabot/capabilities/teleop/teleop_proxy.hpp>"
-  summary="fabot::teleop::TeleopProxy 建立并停止手柄遥操作会话。启动是 Operation，提供无参重载与 Empty 请求体重载。句柄没有 Python 的 wait()。"
-  traits={[
-    { label: '1 Command · 双重载', kind: 'command' },
-    { label: '1 Operation', kind: 'operation' },
-    { label: '无 Channel', kind: 'neutral' },
-    { label: '无状态袋', kind: 'neutral' },
-  ]}
-/>
+原先的 `teleop` 能力槽位已经删除。手柄遥操改用技能 `robot.skills().joystick_teleop()`，VR 遥操改用技能 `robot.skills().vr_teleop()`。侧栏仍保留本页，用来指向这两份技能参考。
 
-## 核心概念与工作模型
+预览不发运动指令。真机跟随默认关闭，接管步骤需要现场授权。
 
-会话从建立到结束是一条独占资源上的长时操作。停止命令不进入这把锁：
+## 手柄
 
-```mermaid
-flowchart LR
-    Start["start_joystick_control"] --> Hold["占用 joystick_control"]
-    Hold --> Run["会话进行中"]
-    Run --> Stop["stop_joystick_control"]
-    Run --> Cancel["句柄 cancel"]
-    Stop --> Free["资源释放"]
-    Cancel --> Free
-```
-
-- **能力 id 是 `teleop`，能力域是 `motion`**。槽位是 `robot.teleop()`。
-- **会话是 Operation**。[`start_joystick_control`](#start_joystick_control) 立即返回句柄。默认时限 **45000 毫秒**，这是操作截止时间，不是调用参数。到时操作进入超时终态。
-- **资源 `joystick_control` 策略为 `reject`**。会话进行中再次启动会立刻被拒绝，不排队。须先 [`stop_joystick_control`](#stop_joystick_control)、调用 `cancel()`，或等会话结束。
-- **停止命令不占这把锁**。它的资源列表是空的，会话持有锁时仍然可以调用。取消句柄等价于结束会话。
-- **句柄没有 `wait()`**。用 `get()` 拉取快照，用 `on_event` 订阅，用 `cancel()` 取消。`get()` 不接收超时参数。
-- **没有状态袋**。进度是 `fabot::types::Progress`，结果是 `fabot::types::Outcome`。
-
-:::note 服务未部署
-部分机型或发布配置没有部署遥操作服务。这时启动会话会失败。这是现场配置问题，不是参数写法错误。
-:::
-
-## 快速上手
+先读能力与状态，不要把接管写成默认可跑通的步骤。
 
 ```cpp
-#include <iostream>
-#include <fabot/robot.hpp>
-
-int main() {
-    auto conn = fabot::Robot::connect("127.0.0.1", 7557).get();
-    if (!conn) return 1;
-    auto robot = std::move(conn.value());
-    robot.wait_ready({"teleop"});
-
-    auto op = robot.teleop().start_joystick_control();
-    auto snap = op.get();
-    if (snap.error) {
-        std::cerr << snap.error->message << '\n';
-        return 1;
-    }
-    auto stopped = robot.teleop().stop_joystick_control();
-    if (!stopped.success) {
-        std::cerr << stopped.status_message << '\n';
-        return 1;
-    }
-    return 0;
+auto& joy = robot.skills().joystick_teleop();
+const auto caps = joy.get_capabilities();
+std::cout << caps.backend << ' ' << caps.mode << ' ' << caps.can_control << '\n';
+if (const auto status = joy.status()) {
+    std::cout << status->phase << '\n';
 }
 ```
 
-## API 速查索引
+完整方法见 [手柄遥操 JoystickTeleop](./skills/joystick_teleop.md)。
 
-| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
-|------|------|----------|--------|------|
-| [`start_joystick_control`](#start_joystick_control) | <ApiBadge kind="operation" /> | `45000 ms`（时限） | `joystick_control` | 建立手柄会话，返回可取消句柄 |
-| [`stop_joystick_control`](#stop_joystick_control) | <ApiBadge kind="command" /> | `10000 ms` | — | 停止当前会话，返回 `Outcome` |
-| [`fault_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 故障集合变化，`Result<FaultChangedEvent>` |
-| [`lifecycle_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 生命周期变化，`Result<LifecycleChangedEvent>` |
+## VR
 
-`45000 ms` 是 Operation 的默认时限，不是参数。
-
-## 方法
-
-> 命名空间：`fabot::teleop`，代理类：`TeleopProxy`（通过 `robot.teleop()` 获取）。Command 的超时参数是 `std::chrono::milliseconds`。Operation 只在请求为 `Empty` 时额外提供无参重载，二者等价。
-
-### start_joystick_control
-
-<ApiMetaBar kind="operation" resource="joystick_control · reject" cancellable overloads="双重载" />
-
-建立手柄遥操作会话，立即返回句柄。没有超时参数。默认时限 45000 毫秒由机器人侧计时。
+`open_session` 必须在 `OpenSessionOptions` 里填写 `protocol_major`。默认授权是预览。
 
 ```cpp
-[[nodiscard]] StartJoystickControlOperation start_joystick_control() const;
-
-[[nodiscard]] StartJoystickControlOperation start_joystick_control(
-    const ::fabot::types::Empty& request) const;
+auto& vr = robot.skills().vr_teleop();
+const auto caps = vr.get_capabilities();
+std::cout << caps.protocol_major << ' ' << static_cast<int>(caps.available_grant) << '\n';
+std::cout << static_cast<int>(vr.get_session().phase) << '\n';
 ```
 
-**参数**
-
-| 参数 | 类型 | 必填 / 默认 | 说明 |
-|------|------|-------------|------|
-| `request` | `const Empty&` | <ApiBadge kind="required" /> | 仅请求体重载需要。无参重载等价于空请求 |
-
-**返回**：[`StartJoystickControlOperation`](#startjoystickcontroloperation)
-
-### stop_joystick_control
-
-<ApiMetaBar kind="command" timeout="10000 ms" overloads="双重载" />
-
-停止当前会话。不占用 `joystick_control`。返回值是按值传递的 `Outcome`，不是指针。
-
-```cpp
-[[nodiscard]] ::fabot::types::Outcome stop_joystick_control(
-    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
-
-[[nodiscard]] ::fabot::types::Outcome stop_joystick_control(
-    const ::fabot::types::Empty& request,
-    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000}) const;
-```
-
-**参数**
-
-| 参数 | 类型 | 必填 / 默认 | 说明 |
-|------|------|-------------|------|
-| `request` | `const Empty&` | <ApiBadge kind="required" /> | 仅请求体重载需要 |
-| `timeout` | `std::chrono::milliseconds` | `10000ms` | 单次调用超时 |
-
-**返回**：`fabot::types::Outcome`（`success` / `status_message`）
-
-## 数据通道
-
-本模块**没有数据通道**。
-
-## 事件
-
-通过 `robot.teleop().events()` 获取 `fabot::teleop::TeleopEvents`，返回 `fabot::client::SubscriptionToken`（析构或显式释放即退订）。
-
-:::warning 回调线程约束
-事件回调运行在 SDK I/O 线程，必须保持轻量，**禁止在回调内调用任何同步代理方法**，也不要在回调里调用句柄的 `get()` / `cancel()`。每个回调参数包装在 `fabot::client::Result<T>` 中，读取前先判断是否成功。
-:::
-
-| 入口 | 回调参数类型 | 说明 |
-|------|--------------|------|
-| `robot.teleop().events().fault_changed().subscribe(cb)` | `Result<fabot::teleop::FaultChangedEvent>` | 遥操作故障集合变化 |
-| `robot.teleop().events().lifecycle_changed().subscribe(cb)` | `Result<fabot::client::LifecycleChangedEvent>` | 能力生命周期与健康度变化 |
-| `robot.teleop().events().subscribe(cb)` | `Result<fabot::client::Event>` | 通配订阅该槽位全部事件 |
-
-## 数据类型与枚举
-
-类型位于 `<fabot/capabilities/teleop/teleop_proxy.hpp>`，命名空间 `fabot::teleop`。
-
-### StartJoystickControlOperation
-
-[`start_joystick_control`](#start_joystick_control) 返回的句柄。没有 `wait()`。
-
-| 成员 | 说明 |
-|------|------|
-| `id()` | 返回 `const std::string&`，操作 id |
-| `get()` | 拉取一次 [`StartJoystickControlOperationSnapshot`](#startjoystickcontroloperationsnapshot)。没有超时参数 |
-| `cancel()` | 取消会话并返回取消后的快照。取消等价于结束会话 |
-| `on_event(cb)` | 回调参数是 `StartJoystickControlOperationEvent`，即 `std::variant<快照, OperationError>`。返回的订阅指针析构即退订 |
-
-### StartJoystickControlOperationSnapshot
-
-`get` 与 `cancel` 返回的快照。`state` 取值包括 `Unknown`、`Queued`、`Running`、`Succeeded`、`Failed`、`Canceled`、`Timeout`。
-
-| 字段 | 类型 | 默认 | 说明 |
-|------|------|------|------|
-| `operation_id` | `std::string` | 空 | 操作 id |
-| `state` | `fabot::client::codegen::OperationState` | `Unknown` | 当前状态 |
-| `feedback` | `std::optional<fabot::types::Progress>` | 空 | 进度反馈 |
-| `result` | `std::optional<fabot::types::Outcome>` | 空 | 终态结果 |
-| `error` | `std::optional<OperationError>` | 空 | 错误，含 `code` 与 `message` |
-| `updated_at_us` | `std::uint64_t` | `0` | 最近更新时间，单位微秒 |
-| `sequence` | `std::uint64_t` | `0` | 快照序号 |
-| `is_terminal()` | `bool` | — | 是否已进入终态。这是方法，不是字段 |
-
-Python 快照上的对应名字是字段 `terminal`，不是 `is_terminal()`。
-
-## 状态、故障与资源并发
-
-### 资源锁与并发
-
-| 资源 | 策略 | 占用成员 | 不占资源 |
-|------|------|----------|----------|
-| `joystick_control` | `reject` | `start_joystick_control` | `stop_joystick_control` |
-
-同一时刻只允许一个会话。进行中再次发起会被直接拒绝。停止命令不占这把锁。
-
-### 错误与故障排查
-
-- **同步层错误模型**：`stop_joystick_control` 在传输失败或超时时抛出异常，业务结果看返回值的 `success`。启动失败体现在快照的 `error` 或终态 `state`，`get()` 本身不把终态失败转成异常。详见 [核心类型与错误模型](../usage/basics/commands-operations.md) 与 [与 Python 的差异](../usage/testing/migration.md)。
-- **资源冲突**：会话未结束就再次启动，调用被拒绝。
-- **时限**：45000 毫秒后操作进入超时终态。
-- **槽位故障**：`robot.teleop().get_faults()` 返回 `fabot::teleop::Faults`。本模块没有状态袋。
-
-<ApiDetails summary="公共 Proxy 成员（所有能力槽位通用）">
-
-`TeleopProxy` 具备所有能力 Proxy 共有的骨架成员，详见 [C++ API 参考总览 · 统一的 Proxy 骨架](./index.md#统一的-proxy-骨架)：
-
-- **健康与生命周期**：`health()`、`get_lifecycle()`、`get_slot_status()`、`get_faults()`、`self_check()`、`ping()`
-- **句柄与配置**：`handle()`、`events()`、`get_config()`、`set_config()`
-
-</ApiDetails>
+完整方法见 [VR 遥操 VrTeleop](./skills/vr_teleop.md)。机载 PICO 预览需要平台服务 `xrt`，见 [XRT](./services/xrt.md)。
 
 ## 相关
 
-- [C++ 遥操作示例](../examples/teleop.md)
-- [C++ API 参考总览](./index.md)
-- [与 Python 的差异](../usage/testing/migration.md)
-- [Python 遥操作参考](../../python/reference/teleop.md)
+- [手柄遥操 JoystickTeleop](./skills/joystick_teleop.md)
+- [VR 遥操 VrTeleop](./skills/vr_teleop.md)
+- [遥操作示例](../examples/teleop.md)
+- [Python 遥操作](../../python/reference/teleop.md)

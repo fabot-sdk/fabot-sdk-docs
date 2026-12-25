@@ -1,0 +1,42 @@
+---
+title: Orbbec 相机 launch 文件
+status: draft
+description: 独立的 Orbbec ROS 相机服务句柄已经不在 C++ SDK 里。绑定相机槽位前，用 robot.services().host().orbbec_launch_files 或 robot.configuration().camera().orbbec_launch_files 列出 launch 文件。
+owner: fabot-core
+updated: 2026-12-17
+---
+
+import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
+
+# Orbbec 相机 launch 文件
+
+<ApiHeader
+  id="host_orbbec_launch_files"
+  slots={['robot.services().host()']}
+  domain="perception"
+  version="1.2.0"
+  importPath="#include <fabot/robot.hpp>"
+  summary="SDK 不再提供独立的 Orbbec 相机服务句柄。绑定相机槽位之前，向主机服务查询可用的 launch 文件。"
+  traits={[
+    { label: '1 Command · 双重载', kind: 'command' },
+    { label: '无进程启停', kind: 'neutral' },
+  ]}
+/>
+
+`robot.services()` 上没有 Orbbec 相机服务句柄。launch 文件由主机服务列出，整机配置入口把同一次调用转过去。
+
+```cpp
+auto files = robot.services().host().orbbec_launch_files();
+// 等价：robot.configuration().camera().orbbec_launch_files()
+for (const auto& item : files) {
+    if (item) {
+        std::cout << item->path << ' ' << item->camera_name << '\n';
+    }
+}
+```
+
+### orbbec_launch_files
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="双重载" />
+
+便捷重载返回 `std::vector<std::unique_ptr<fabot::host_service::HostOrbbecLaunchFile>>`。每一项有 `path` 与 `camera_name`。请求体重载返回 `HostOrbbecLaunchFiles`。

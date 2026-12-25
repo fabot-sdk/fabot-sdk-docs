@@ -3,7 +3,7 @@ title: 多相机同步 CameraSync
 status: draft
 description: 多相机同步技能参考：按时间戳把多路相机帧配成 SyncedFrameSet，含 get_sync_groups / capture_synced 签名、两条通道、状态袋与枚举。不占用资源锁。
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-16
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -102,10 +102,10 @@ get_sync_groups(*, timeout_ms: int = 1000) -> SyncGroupList
 
 <ApiMetaBar kind="command" timeout="5000 ms" />
 
-按同步组抓取一组多相机帧。`timeout_ms` 同时写入抓取请求，并作为本次调用超时。
+按同步组抓取一组多相机帧。`timeout_ms` 写入抓取请求；不传 `rpc_timeout_ms` 时它也是本次调用超时。
 
 ```python
-capture_synced(*, group_id: str = "", wait_for_fresh: bool = True, timeout_ms: int = 5000, transport_hint: FrameTransportHint = FrameTransportHint.AUTO, client_boot_id: str = "") -> SyncedFrameSet
+capture_synced(*, group_id: str = "", wait_for_fresh: bool = True, timeout_ms: int = 5000, transport_hint: FrameTransportHint = FrameTransportHint.AUTO, client_boot_id: str = "", rpc_timeout_ms: int | None = None) -> SyncedFrameSet
 ```
 
 **参数**
@@ -114,9 +114,10 @@ capture_synced(*, group_id: str = "", wait_for_fresh: bool = True, timeout_ms: i
 |------|------|-------------|------|
 | `group_id` | `str` | `""` | 同步组 id；空串使用配置中的缺省组 |
 | `wait_for_fresh` | `bool` | `True` | `True` 等待一组新帧；`False` 允许返回最近一组 |
-| `timeout_ms` | `int` | `5000` | 凑齐这组帧的等待，也是本次调用超时（毫秒） |
+| `timeout_ms` | `int` | `5000` | 凑齐这组帧的等待（毫秒）。不传 `rpc_timeout_ms` 时也是调用超时 |
 | `transport_hint` | [`FrameTransportHint`](#frametransporthint) | `AUTO` | 帧传输偏好 |
 | `client_boot_id` | `str` | `""` | 客户端启动标识；空串由客户端填本机值 |
+| `rpc_timeout_ms` | `int \| None` | `None` | 本次 RPC 超时。`None` 时用 `timeout_ms` |
 
 **返回**：[`SyncedFrameSet`](#syncedframeset)
 
@@ -340,7 +341,7 @@ with robot.skills.camera_sync.synced_frames() as channel:
 `robot.skills.camera_sync` 具备技能 Proxy 的公共成员，详见 [技能概览](./index.md)：
 
 - **健康与生命周期**：`health()`、`lifecycle()`、`faults()`、`self_check(...)`、`ping(...)`、`status()`、`is_available`
-- **标识**：`SKILL_ID`（`fabot_camera_sync`）、`slot_id`、`handle`、`has_adapter`、`as_adapter(type)`、`events`
+- **标识**：`SKILL_ID`（`fabot_camera_sync`）、`slot_id`、`handle`、`has_adapter`、`events`
 - **配置**：`get_config() -> CameraSyncConfig`、`set_config(config) -> CameraSyncConfig`、`edit_config()`。`set_config()` 没有 `only_domains` 参数；只提交变化的域用 `edit_config()`。冲突抛 `ConfigurationConflict`
 
 </ApiDetails>

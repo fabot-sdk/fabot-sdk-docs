@@ -1,9 +1,9 @@
 ---
 title: 坐标系
 status: draft
-description: C++ SDK 的 FrameSystem：lookup、lookup_full、can_transform、set_frame、scoped_frame、local 与 merged，TfRemote 的同机共享内存与跨机查询切换，以及与 Python 的接口缺口。
+description: C++ SDK 的 FrameSystem：查询、等待、列出与写入坐标树，含 set_tool / set_default_tool，以及与 Python 在类型上的差别。
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-16
 ---
 
 # 坐标系
@@ -12,17 +12,26 @@ updated: 2026-12-09
 
 头文件：`fabot_client_cpp/frames.hpp`（TF 类型在 `tf_runtime.hpp`）。
 
-## 提醒：接口比 Python 少
+## 与 Python 的类型差别
 
-Python 的 `FrameSystem` 有 `wait_for_transform`、`list_frames`、`tree`，C++ 目前**没有**。对应写法：
+方法名已经对齐。返回值仍是 `fabot::tf::Result` / `fabot::tf::Status`，写入用 `fabot::tf::EdgeRecord`，不是 Python 的 `(parent, child, transform)`。
 
-| 你想做 | Python | C++ |
-|--------|--------|-----|
-| 取整棵树 | `frames.tree()` | `frames().merged()` |
-| 列出所有帧名 | `frames.list_frames()` | `frames().merged().frames()` |
-| 等某个变换出现 | `frames.wait_for_transform(...)` | 自己轮询 `lookup`（见下） |
+| 方法 | 签名要点 |
+|------|----------|
+| `lookup(target, source, stamp_ns = 0)` | `Result<Transform3d>` |
+| `lookup_full(target, target_stamp, source, source_stamp, fixed)` | `Result<Transform3d>` |
+| `can_transform(target, source, stamp_ns = 0)` | `bool` |
+| `wait_for_transform(target, source, timeout = 1s, stamp_ns = 0)` | `Result<Transform3d>`。同机重试「找不到」和「查询超时」；其余错误立即返回。跨机把时限交给一次查询 |
+| `list_frames()` | `std::vector<std::string>` |
+| `to_mermaid()` | `std::string`，Mermaid `graph TD` |
+| `tree()` | `TransformBuffer`，等于 `merged(true)`，只要每条边的最新样本 |
+| `transform(pose, target)` | `Result<Transform3d>`，只接受 `Transform3d` |
+| `transform_pose(pose, target, end_frame = {}, current_end_frame = {}, stamp_ns = 0)` | `Result<Transform3d>` |
+| `transform_points(points, target, source, stamp_ns = 0)` | `Result<std::vector<Vec3>>` |
+| `deproject_pixel(u, v, depth_m, intrinsics, target = {}, source = {}, stamp_ns = 0)` | `Result<Vec3>`。`intrinsics` 是 `PinholeIntrinsics`；给了 `target` 就必须给 `source` |
+| `project_depth_to_frame(...)` | 静态函数，`Result<Vec3>` |
 
-完整对照见 [与 Python 的差异](../usage/testing/migration.md)。
+`merged()` 仍然可用：不带参数时解码历史环，`merged(true)` 与 `tree()` 一样只取最新样本。类型对照见 [与 Python 的差异](../usage/testing/migration.md)。
 
 ## API 总览
 
@@ -31,8 +40,11 @@ Python 的 `FrameSystem` 有 `wait_for_transform`、`list_frames`、`tree`，C++
 | `lookup(target, source, stamp_ns)` | Command | 查一条变换；`stamp_ns = 0` 只取每条边的最新样本 |
 | `lookup_full(target, target_stamp, source, source_stamp, fixed)` | Command | 两端各带时间戳的查询 |
 | `can_transform(target, source, stamp_ns)` | Command | 是否存在可用变换 |
-| `set_frame(record)` | Command | 先经 publisher 发布，再写入本地图 |
-| `scoped_frame(record)` | RAII | 作用域内的临时覆盖，析构时恢复 |
+| `set_frame(record, persist = false)` | Command | `persist` 为假时经 publisher 再写入本地图；为真时走持久化写入 |
+| `set_tool(side, record, persist = false)` | Command | `side` 为 `"left"` / `"right"`。先按标定权限写边，再登记该侧工具 |
+| `set_default_tool(side, tool, persist = true)` | Command | 不写边。空 `tool` 表示法兰。必须已连接机器人 |
+| `apply_calibration(record, persist = false)` | Command | 把 `authority` 设为 `UserCalibrated` 后调用 `set_frame` |
+| `scoped_frame(record)` | RAII | 作用域内的临时覆盖，析构时恢复，不持久化 |
 | `local()` | — | 本地图（`TransformBuffer`，即 `fabot::tf::FrameGraph`） |
 | `merged(latest_only)` | — | 共享/远端图叠加本地边后的合并图 |
 
@@ -108,13 +120,25 @@ record.publisher = "my_app";
 record.history.push_back({0, 0.1, 0.0, 0.2, 0.0, 0.0, 0.0, 1.0});
 // history 的 Sample 字段顺序：stamp_ns, tx, ty, tz, qx, qy, qz, qw
 
-auto status = robot.frames().set_frame(record);
+auto status = robot.frames().set_frame(record);          // persist 默认 false，只覆盖本地
 if (!status) {
     std::cerr << status.detail << '\n';
 }
+robot.frames().set_frame(record, /*persist=*/true);     // 写入机器人上的坐标树
 ```
 
-`set_frame` 先经 `Publisher` 发布（同机写共享区、跨机经 `fabot_tf.set_frame`），再写入本地图。
+`persist == false` 时，若安装了 `Publisher` 就先发布，再写入本地图。`persist == true` 走持久化写入；没有已连接机器人时返回「frame persistence requires a connected Robot」。持久化写入也可直接走 `robot.services().tf()`，见 [TF 服务](./services/tf.md)。客户端 `FrameSystem` 仍是本页主体。
+
+```cpp
+fabot::tf::EdgeRecord tool;
+tool.parent = "right_eef";
+tool.child = "right_tcp";
+tool.kind = fabot::tf::Kind::Static;
+tool.history.push_back({0, 0.0, 0.0, 0.18, 0.0, 0.0, 0.0, 1.0});
+robot.frames().set_tool("right", tool);                 // 写边并登记右侧 TCP
+robot.frames().set_default_tool("right", "right_tcp");  // 只指定机械臂跟踪的末端
+robot.frames().set_default_tool("right", "");           // 空串表示法兰
+```
 
 临时覆盖用 `scoped_frame`，离开作用域自动恢复：
 
@@ -161,25 +185,15 @@ TF 查询的失败码在 `fabot::tf` 命名空间下，与诊断码体系分开�
 
 ## 等待变换出现
 
-C++ 没有 `wait_for_transform`，用轮询实现：
-
 ```cpp
-bool wait_for(fabot::client::FrameSystem& frames,
-              std::string_view target, std::string_view source,
-              std::chrono::milliseconds budget)
-{
-    const auto deadline = std::chrono::steady_clock::now() + budget;
-    while (std::chrono::steady_clock::now() < deadline) {
-        if (frames.can_transform(target, source)) {
-            return true;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds{50});
-    }
-    return false;
+auto ready = robot.frames().wait_for_transform(
+    "left_tcp", "base_link", std::chrono::seconds{1});
+if (!ready) {
+    std::cerr << ready.status.detail << '\n';
 }
 ```
 
-跨机时每次 `can_transform` 都是一次往返，轮询间隔别设太小。
+同机时，帧名还没出现（`kFrameNotFound`）或这一次查询超时（`kFrameLookupTimeout`）会在时限内重试；其余错误立即返回。跨机时把整段时限交给一次查询。列出名字用 `list_frames()`，整棵最新树用 `tree()`。
 
 ## 相关
 

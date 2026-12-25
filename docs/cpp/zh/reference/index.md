@@ -1,24 +1,24 @@
 ---
 title: C++ API 参考总览
 status: draft
-description: fabot C++ SDK（fabot::Robot）的 API 参考总览：24 个槽位代理、16 个能力模块、技能 / 策略 / 服务 / 运行环境入口、类型化配置与 Mock，以及每个 Proxy 共有的骨架方法。
+description: fabot C++ SDK（fabot::Robot）的 API 参考总览：23 个槽位代理、15 个能力模块、技能 / 策略 / 服务 / 运行环境入口、类型化配置与 Mock，以及每个 Proxy 共有的骨架方法。
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-25
 ---
 
 # C++ API 参考总览
 
 本参考区覆盖 C++ SDK 的全部公开接口。入口与 Python 对应：
 
-| 入口 | 形态 | 数量 | 访问方式 |
-|------|------|------|----------|
-| 能力 Capability | 机器人上的领域功能单元，装在槽位上 | 16 个模块 / 24 个槽位 | `robot.<slot>()` |
-| 技能 Skill | 跨多个能力组合出的高层语义单元 | 2 个 | `robot.skills().<name>()` |
-| 策略 Strategy | 机器人侧的可切换行为策略 | 1 个 | `robot.strategies().<name>()` |
-| 平台服务 Service | 机器人上的常驻进程，开放启停与配置 | 4 个 | `robot.services().<name>()` |
-| 运行环境 Environment | 只读写配置的运行环境域 | 1 个 | `robot.environments().<name>()` |
+| 入口 | 形态 | 公开名称 | 访问方式 |
+|------|------|----------|----------|
+| 能力 Capability | 机器人上的领域功能单元，装在槽位上 | 15 个模块 / 23 个槽位 | `robot.<slot>()` |
+| 技能 Skill | 跨多个能力组合出的高层语义单元 | `camera_sync`、`frame_align`、`voice_aiui`、`joystick_teleop`、`vr_teleop`、`dataset_record` | `robot.skills().<name>()` |
+| 策略 Strategy | 急停恢复相关配置 | `recovery_strategy` | `robot.strategies().recovery_strategy()` |
+| 平台服务 Service | 机器人上的常驻进程 | `ros2`、`obs_collector`、`host`、`tf`、`urdf`、`ocs2`、`xrt` | `robot.services().<name>()` |
+| 运行环境 Environment | 只读写配置的运行环境域 | `environments.ros2` | `robot.environments().ros2()` |
 
-外加不占槽位的整机入口 `fabot::Robot`（连接、状态、急停、日志、指标、事件、坐标系、配置），以及类型化配置 `RobotConfig` / `SlotBinding`。
+外加不占槽位的整机入口 `fabot::Robot`（连接、`status()`、`info()`、急停、日志、指标、事件、`frames()`、`urdf()`、`align()`、`scenarios()`、`strategies()`、配置），以及类型化配置 `RobotConfig` / `SlotBinding`。SDK 版本是静态方法 `fabot::Robot::sdk_version()`；系统版本读 `robot.info().system_version`。
 
 :::note 与 Python 的关系
 两套 SDK 同源同版本，类型名与方法名大体一致。C++ 特有的取舍（`Result` / `Future`、运动接口只收 request 对象、坐标系缺口等）集中在 [与 Python 的差异](../usage/testing/migration.md)，读这段之前建议先看那一页。
@@ -32,6 +32,15 @@ updated: 2026-12-09
 | 理解 `Result` / `Future`、错误模型、Operation 与 Channel | [核心类型](../usage/basics/commands-operations.md) |
 | 查枚举维度与状态 / 日志 / 指标 / 自检结构体字段 | [核心类型与枚举](./types.md) |
 | 做坐标变换、读写帧 | [坐标系](./frames.md) |
+| 把多路数据按帧对齐 | [帧对齐 FrameAlign](./skills/frame_align.md) |
+| 手柄遥操作 | [joystick_teleop](./skills/joystick_teleop.md) |
+| VR 遥操作 | [vr_teleop](./skills/vr_teleop.md) |
+| 录制数据集 | [dataset_record](./skills/dataset_record.md) |
+| 启停 XRT 服务 | [xrt](./services/xrt.md) |
+| 读写场景库、预览并应用部署 | [Robot 门面 · scenarios](./robot.md#scenarios) |
+| 主机诊断、运控设置暂存与应用 | [主机服务 Host](./services/host.md) |
+| 查询或改写坐标边、工具、标定与动态流 | [坐标服务 Tf](./services/tf.md) |
+| 按需加载当前 URDF | [模型资源 Urdf](./services/urdf.md) |
 | 没有硬件时跑通完整流程 | [Mock](../examples/mock.md) |
 | 查某能力有哪些方法、默认超时、通道 | 下方模块页 |
 | 配置槽位绑定、技能 / 服务开关 | [技能、服务与类型化配置](../usage/configuration/services.md) |
@@ -52,7 +61,6 @@ updated: 2026-12-09
 | 运动 Motion | `robot.motion()` | `motion` | [下肢与整机](./motion.md) |
 | 底盘 Chassis | `robot.chassis()` | `chassis` | [下肢与整机](./motion.md) |
 | 升降柱 Lift | `robot.lift()` | `lift` | [下肢与整机](./motion.md) |
-| 遥操作 Teleop | `robot.teleop()` | `teleop` | [下肢与整机](./motion.md) |
 | 夹爪 Gripper | `robot.left_gripper()` / `robot.right_gripper()` | `gripper` | [末端执行器](./gripper.md) |
 | 灵巧手 Hand | `robot.left_hand()` / `robot.right_hand()` | `hand` | [末端执行器](./gripper.md) |
 
@@ -71,6 +79,8 @@ updated: 2026-12-09
 | 灯效 Light | `robot.light()` | `light` | [交互](./screen.md) |
 | 电源 Power | `robot.power_1()` / `robot.power_2()` | `power` | [IO 与电源](./io.md) |
 | IO | `robot.io()` | `io` | [IO 与电源](./io.md) |
+
+旧的 `teleop` 能力槽位已删除，说明见 [teleop](./teleop.md)。手柄与 VR 遥操作改走 [`joystick_teleop`](./skills/joystick_teleop.md) / [`vr_teleop`](./skills/vr_teleop.md)。
 
 ## 统一的 Proxy 骨架
 
@@ -109,6 +119,6 @@ updated: 2026-12-09
 
 ## 文档对应的 SDK 基线
 
-本站对应 **fabot-sdk 1.2.0-dev.16**。页面描述与已安装的包不一致时以已安装的头文件为准：`Robot::sdk_version()` 与 `<fabot/version.hpp>` 里的 `FABOT_SDK_VERSION` 给出实际版本。
+本站对应 **fabot-sdk 1.2.0-dev.19**。页面描述与已安装的包不一致时以已安装的头文件为准：`Robot::sdk_version()` 与 `<fabot/version.hpp>` 里的 `FABOT_SDK_VERSION` 给出实际版本。
 
 新增或调整接口后，可运行 `npm run check:api:cpp` 校验文档里出现的每个标题名在对应生成头中确实存在。

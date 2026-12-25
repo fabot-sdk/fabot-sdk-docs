@@ -1,9 +1,9 @@
 ---
 title: 升降柱 Lift
 status: draft
-description: 升降柱能力参考：高度与使能、速度/加速度/jerk/缺省时长、绝对与相对高度运动、回零与设零点。槽位 robot.lift；高度单位为米。三个运动 Operation 占用资源 lift（queue），默认服务端时限 60 秒；Command 使用各自的 timeout_ms，不进入该队列。
+description: 升降柱能力参考：高度、速度/加速度/jerk/缺省时长、绝对与相对高度运动、回零与高度点。槽位 robot.lift；高度单位为米。四个运动 Operation 占用资源 lift（queue），默认服务端时限 60 秒；Command 使用各自的 timeout_ms，不进入该队列。
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-24
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -17,10 +17,10 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   version="1.0.0"
   resource="lift (queue)"
   importPath="from fabot.capabilities.lift import HeightMove, HomeMove, LiftEvent, LiftState, Status"
-  summary="控制升降柱高度：读取高度与使能，设置速度、加速度、jerk 与缺省时长，下发绝对/相对高度运动与回零，并把当前位置标为零点。"
+  summary="控制升降柱高度：读取高度，设置速度、加速度、jerk 与缺省时长，下发绝对/相对高度运动与回零，并按名字保存、删除、召回高度点。"
   traits={[
     { label: '14 Commands', kind: 'command' },
-    { label: '3 Operations', kind: 'operation' },
+    { label: '4 Operations', kind: 'operation' },
     { label: '1 Channel', kind: 'channel' },
     { label: '支持 status()', kind: 'property' },
   ]}
@@ -28,21 +28,21 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
 
 ## 核心概念与工作模型
 
-升降柱只有一根竖直轴。读命令与短写命令直接到达控制器；三段高度运动进入同一把 `lift` 锁，按提交顺序排队。
+升降柱只有一根竖直轴。读命令与短写命令直接到达控制器；四段高度运动进入同一把 `lift` 锁，按提交顺序排队。
 
 ```mermaid
 flowchart LR
     Read["读状态与限值\nCommand · 无锁"] --> Ctrl["升降柱控制器"]
-    Servo["servo_height / stop / set_height_zero\nCommand · 无锁"] --> Ctrl
-    Motion["move_height / move_height_relative / move_home\nOperation"] --> Queue["资源锁 lift（queue）"]
+    Servo["servo_height / stop\nCommand · 无锁"] --> Ctrl
+    Motion["move_height / move_height_relative / move_home / move_height_point\nOperation"] --> Queue["资源锁 lift（queue）"]
     Queue --> Ctrl
     Ctrl --> Stream["height 通道\nLiftState"]
     Ctrl --> Ev["lift_state_changed"]
 ```
 
 - **单位**：高度 **米（m）**，速度 **m/s**，加速度 **m/s²**，jerk **m/s³**，运动时长与 `wait_timeout` 为 **秒（s）**。Command 的 `timeout_ms` 是毫秒，与 Operation 的服务端时限不是同一个数。
-- **两套超时**：Command 的 `timeout_ms` 只限制这一次 RPC。三个运动 Operation 调用后立即返回句柄，服务端默认时限 `default_timeout_ms` 为 **60000 ms**；到点由服务端把任务收成终态。客户端还要等多久，由句柄上的 `wait()` / `get()` 另计。
-- **使能**：位置命令和 [`move_home`](#move_home) 会让底层自行完成故障恢复并进入使能。平时不必先调用 [`set_enable(True)`](#set_enable)。`set_enable(False)` 只卸力矩，本身不产生位移。读到 `not_enabled` 时先查通信和急停。
+- **两套超时**：Command 的 `timeout_ms` 只限制这一次 RPC。四个运动 Operation 调用后立即返回句柄，服务端默认时限 `default_timeout_ms` 为 **60000 ms**；到点由服务端把任务收成终态。客户端还要等多久，由句柄上的 `wait()` / `get()` 另计。
+- **使能**：没有独立使能接口。位置命令、[`servo_height`](#servo_height) 与 [`move_home`](#move_home) 会自行完成故障恢复并使能。
 - **回零**：[`move_home`](#move_home) 成功后 [`LiftState.homed`](#liftstate) 为真。绝对高度在 `require_homed` 为真时要求该标志。标志写入机器人上的 `home.yaml`，整机断电后仍在，只在编码器故障 `0x7321`–`0x7328` 之后消失。模板行程为 `0`–`0.30` m。
 - **时序模式**（[`TimingMode`](./types.md)）：
   - `TimingMode.DEFAULT`（整数值 `0`）：沿用槽位限值与 [`get_default_duration()`](#运动限值与默认时长)。
@@ -83,12 +83,11 @@ with Robot.connect() as robot:
 
 ## API 速查索引
 
-### 状态、使能与限值
+### 状态与限值
 
 | 入口 | 类型 | 默认超时 | 说明 |
 |------|------|----------|------|
 | [`get_height`](#get_height) | <ApiBadge kind="command" /> | `1000 ms` | 读取 [`LiftState`](#liftstate)（含故障码与采样时间） |
-| [`get_enable`](#get_enable) / [`set_enable`](#set_enable) | <ApiBadge kind="command" /> | `1000 / 3000 ms` | 查询或切换使能；返回解包后的 `bool` |
 | [运动限值与默认时长（8 个读写命令）](#运动限值与默认时长) | <ApiBadge kind="command" /> | `1000 ms` | 速度、加速度、jerk 上限与 `TimingMode.DEFAULT` 的缺省时长 |
 
 ### 伺服、停止与高度运动
@@ -97,7 +96,10 @@ with Robot.connect() as robot:
 |------|------|-----------------|--------|------|
 | [`servo_height`](#servo_height) | <ApiBadge kind="command" /> | `timeout_ms=1000` | — | 下发一次高度目标，返回生效值 |
 | [`stop`](#stop) | <ApiBadge kind="command" /> | `timeout_ms=2000` | — | 停止当前运动，返回 [`Outcome`](./types.md) |
-| [`set_height_zero`](#set_height_zero) | <ApiBadge kind="command" /> | `timeout_ms=2000` | — | 把当前位置标为零点 |
+| [`get_height_points`](#get_height_points) | <ApiBadge kind="command" /> | `timeout_ms=1000` | — | 读取已保存的高度点 |
+| [`save_height_point`](#save_height_point) | <ApiBadge kind="command" /> | `timeout_ms=2000` | — | 把当前高度记到名字下 |
+| [`delete_height_point`](#delete_height_point) | <ApiBadge kind="command" /> | `timeout_ms=2000` | — | 按名字删除，返回 [`Outcome`](./types.md) |
+| [`move_height_point`](#move_height_point) | <ApiBadge kind="operation" /> | `default_timeout_ms=60000` | `lift` | 运动到已保存的高度点 |
 | [`move_height`](#move_height) | <ApiBadge kind="operation" /> | `default_timeout_ms=60000` | `lift` | 绝对高度 |
 | [`move_height_relative`](#move_height_relative) | <ApiBadge kind="operation" /> | `default_timeout_ms=60000` | `lift` | 相对当前高度，向上为正 |
 | [`move_home`](#move_home) | <ApiBadge kind="operation" /> | `default_timeout_ms=60000` | `lift` | 回零 |
@@ -116,7 +118,7 @@ Command 每次调用都可以用关键字参数 `timeout_ms` 覆盖默认超时�
 
 > 参数名与默认值以签名块为准。`*` 之后的参数只能按关键字传入。`Float64` 在代理层解包为 `float`，写命令返回的是控制器裁剪后的生效值。
 
-### 状态与使能
+### 状态
 
 #### get_height
 
@@ -129,35 +131,6 @@ get_height(*, timeout_ms: int = 1000) -> LiftState
 ```
 
 **返回**：[`LiftState`](#liftstate)
-
-#### get_enable
-
-<ApiMetaBar kind="command" timeout="1000 ms" />
-
-读取使能位。响应体 `Enable` 在代理层解包为 `bool`。
-
-```python
-get_enable(*, timeout_ms: int = 1000) -> bool
-```
-
-#### set_enable
-
-<ApiMetaBar kind="command" timeout="3000 ms" />
-
-设置使能。`True` 用于手动补一次使能，`False` 卸力矩。调用本身不产生运动，返回写入后的实际使能位。
-
-```python
-set_enable(enabled: bool, *, timeout_ms: int = 3000) -> bool
-```
-
-| 参数 | 类型 | 必填 / 默认 | 说明 |
-|------|------|-------------|------|
-| `enabled` | `bool` | <ApiBadge kind="required" /> | 目标使能 |
-| `timeout_ms` | `int` | `3000` | 单次 RPC 超时（毫秒） |
-
-:::note 一般不用手动使能
-下发位置命令或 `move_home` 时，底层会自行完成故障恢复并进入使能。业务代码里通常看不到 `set_enable(True)`。
-:::
 
 ### 运动限值与默认时长
 
@@ -180,7 +153,7 @@ applied = robot.lift.set_velocity_limit(0.05)
 seconds = robot.lift.get_default_duration()
 ```
 
-### 伺服、停止与零点
+### 伺服与停止
 
 #### servo_height
 
@@ -213,23 +186,61 @@ stop(*, timeout_ms: int = 2000) -> Outcome
 
 **返回**：[`Outcome`](./types.md)
 
-#### set_height_zero
+### 高度点
+
+高度点是回零之后柱行程上的一个米制高度，用名字记住。名字去掉首尾空白，是 1–64 字节的 UTF-8，不含控制字符。最多 8 个点；同名再次保存会原地覆盖。`move_home` 成功，或编码器故障，会清空这些点。保存记下的是当前高度，不另给目标。
+
+#### get_height_points
+
+<ApiMetaBar kind="command" timeout="1000 ms" />
+
+读取已保存的高度点。代理层把 `HeightPointList.points` 解包成列表。
+
+```python
+get_height_points(*, timeout_ms: int = 1000) -> list[HeightPoint]
+```
+
+**返回**：[`list[HeightPoint]`](#heightpoint)
+
+#### save_height_point
 
 <ApiMetaBar kind="command" timeout="2000 ms" />
 
-把当前位置标为零点。这是标定，既有高度读数会整体平移。不占用 `lift` 锁。
+把当前高度记到 `name` 下，返回记下的点。
 
 ```python
-set_height_zero(*, timeout_ms: int = 2000) -> Outcome
+save_height_point(*, name: str, timeout_ms: int = 2000) -> HeightPoint
 ```
 
-**返回**：[`Outcome`](./types.md)
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `name` | `str` | <ApiBadge kind="required" /> | 点名 |
+| `timeout_ms` | `int` | `2000` | 单次 RPC 超时（毫秒） |
+
+**返回**：[`HeightPoint`](#heightpoint)
+
+#### delete_height_point
+
+<ApiMetaBar kind="command" timeout="2000 ms" />
+
+按名字删除一个高度点。
+
+```python
+delete_height_point(*, name: str, timeout_ms: int = 2000) -> Outcome
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `name` | `str` | <ApiBadge kind="required" /> | 点名 |
+| `timeout_ms` | `int` | `2000` | 单次 RPC 超时（毫秒） |
+
+**返回**：[`Outcome`](./types.md)（`success` / `status_message`）
 
 ### 高度运动操作
 
-三个方法都立即返回 Operation 句柄，占用资源 `lift`，策略 `queue`，可取消，服务端默认时限 **60 秒**。句柄提供 `id` / `get()` / `wait()` / `cancel()` / `events()`，也可当迭代器和 `with` 上下文管理器。反馈为 [`Progress`](./types.md)，终态结果为 [`Outcome`](./types.md)。
+`move_height`、`move_height_relative`、`move_home` 与 `move_height_point` 都立即返回 Operation 句柄，占用资源 `lift`，策略 `queue`，可取消，服务端默认时限 **60 秒**。句柄提供 `id` / `get()` / `wait()` / `cancel()` / `events()`，也可当迭代器和 `with` 上下文管理器。反馈为 [`Progress`](./types.md)，终态结果为 [`Outcome`](./types.md)。前三个带下面的时序参数；`move_height_point` 只接收名字，沿用已锁存的速度、加速度和缺省到位容差、等待预算。
 
-:::note 三个运动 Operation 共用的时序参数
+:::note `move_height`、`move_height_relative`、`move_home` 共用的时序参数
 | 参数 | 类型 | 默认 | 说明 |
 |------|------|------|------|
 | `mode` | `TimingMode` | `TimingMode.DEFAULT` | `DEFAULT` 沿用槽位缺省；`DURATION` 使用 `duration`；`VELOCITY` 按速度约束求解 |
@@ -309,6 +320,22 @@ move_home(
 ```
 
 **返回**：`MoveHomeOperation`。请求体字段见 [`HomeMove`](#homemove)。
+
+#### move_height_point
+
+<ApiMetaBar kind="operation" resource="lift · queue" cancellable />
+
+运动到已保存的高度点。没有 `timeout_ms`，也不接收速度或容差；沿用已锁存的速度、加速度和缺省到位容差、等待预算。
+
+```python
+move_height_point(*, name: str) -> MoveHeightPointOperation
+```
+
+| 参数 | 类型 | 必填 / 默认 | 说明 |
+|------|------|-------------|------|
+| `name` | `str` | <ApiBadge kind="required" /> | 已保存的点名 |
+
+**返回**：`MoveHeightPointOperation`。请求体见 [`HeightPointName`](#heightpointname)。
 
 ## 数据通道
 
@@ -409,6 +436,23 @@ token.close()
 |------|------|------|------|
 | `tolerance` / `wait_timeout` / `mode` / `velocity` / `acceleration` / `jerk` / `duration` | 同 [`HeightMove`](#heightmove) | 同左 | 回零没有目标高度 |
 
+### HeightPoint
+
+已记住的高度点。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `name` | `str \| None` | `None` | 点名 |
+| `height` | `float` | `0.0` | 高度（米），相对当前回零后的柱行程 |
+
+### HeightPointName
+
+`save_height_point`、`delete_height_point`、`move_height_point` 共用的名字。`name` 必填。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `name` | `str \| None` | `None` | 点名 |
+
 ### Status
 
 `robot.lift.status()` 返回的轻量状态袋，并聚合进 `robot.status().lift`。没有 `fault_code` 和 `stamp_ns`。
@@ -433,7 +477,7 @@ token.close()
 
 | 资源 | 策略 | 占用成员 | 不占资源 |
 |------|------|----------|----------|
-| `lift` | `queue` | `move_height`、`move_height_relative`、`move_home` | 全部 Command，含 `servo_height`、`stop`、`set_height_zero` 与全部读写 |
+| `lift` | `queue` | `move_height`、`move_height_relative`、`move_home`、`move_height_point` | 全部 Command，含 `servo_height`、`stop` 与全部读写 |
 
 同一时间只有一个高度 Operation 在执行，后到的 Operation 排队。`stop()` 不进这把锁，可以用来打断当前运动。
 

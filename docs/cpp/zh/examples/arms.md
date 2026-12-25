@@ -2,7 +2,7 @@
 title: 双臂示例
 status: draft
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-24
 ---
 
 # 双臂示例
@@ -34,6 +34,7 @@ fabot::types::Pose3d right_pose = left_pose;
 right_pose.y = -0.2;
 
 arms.servo_pose(left_pose, right_pose);
+arms.servo_pose(left_pose, right_pose, "tool_tip");
 ```
 
 ## 同步轨迹
@@ -49,6 +50,12 @@ move.mode = fabot::types::TimingMode::DURATION;
 move.duration = 3.0;
 
 auto op = arms.move_joint(move);
+```
+
+## 笛卡尔刚度
+
+```cpp
+const auto stiffness = robot.arms().get_cartesian_impedance();
 ```
 
 ## 相关

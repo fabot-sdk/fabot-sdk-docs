@@ -3,7 +3,7 @@ title: Body
 status: draft
 description: C++ torso reference. BodyProxy Commands have dual overloads. Six motion Operations take request objects. WaistPose is x / z / phi, and BodyMode selects the constraint. Motion Operations take resource body (queue) with a 60-second default deadline.
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-24
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -19,7 +19,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   importPath="#include <fabot/capabilities/body/body_proxy.hpp>"
   summary="fabot::body::BodyProxy covers torso joints, the degenerate waist pose, and velocity servo. Commands have convenience and request overloads. Six motion Operations take a request, use resource body (queue), and have default_timeout_ms 60000."
   traits={[
-    { label: '24 Commands · Dual Overloads', kind: 'command' },
+    { label: '25 Commands · Dual Overloads', kind: 'command' },
     { label: '6 Operations · Request Objects', kind: 'operation' },
     { label: '2 Channels', kind: 'channel' },
   ]}
@@ -32,7 +32,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
 ```mermaid
 flowchart LR
     Read["State, mode, and limits\nCommand (dual overload) · no lock"] --> Ctrl["Torso controller"]
-    Servo["Waist servo\nservo_pose / servo_waist_twist\nCommand · no lock"] --> Ctrl
+    Servo["Waist servo\nservo_pose / servo_twist / servo_waist_twist\nCommand · no lock"] --> Ctrl
     Motion["Joint and waist motion\nmove_*\nOperation (request)"] --> Queue["Resource body (queue, 60 s)"]
     Queue --> Ctrl
     Ctrl --> Streams["Typed channels\njoint / pose"]
@@ -40,7 +40,7 @@ flowchart LR
 
 - **Constraint mode**: `BodyMode` selects how the torso joins whole-body control. `FREE` is a redundant degree of freedom. `RELATIVE` holds an upright or relative orientation. `TRACKING` follows a 6D pose. `LOCK` freezes the current joints and pose. `HEAD_COUPLED` moves with the head. `CUSTOM_LOCK` locks degrees of freedom with a custom axis mask. The header has no separate function that writes that mask.
 - **Velocity servo**: `lift`, `turn`, and `pitch` on `WaistTwist` are normalized ratios in [-1, 1]. Positive means up, turn left, and pitch forward.
-- **Frames and units**: an empty `frame_id` uses `base_link`. An empty `end_frame` uses the active TCP, or the flange when no tool is mounted. Command timeouts are `std::chrono::milliseconds`. Motion duration fields are seconds.
+- **Frames and units**: `base_frame()` returns `base_link`; an empty `frame_id` uses that base. An empty `end_frame` uses the active TCP, or the flange when no tool is mounted. Command timeouts are `std::chrono::milliseconds`. Motion duration fields are seconds.
 - **Arrival thresholds**: [`ArrivalThresholds`](#arrivalthresholds) stores only `joint_tolerance` and `wait_timeout`. Pose requests can still carry `position_tolerance` / `orientation_tolerance`. `0` keeps the default.
 - **Call shape**: Operations take a request only. `move_waist` and `move_waist_relative` both take `WaistMove`. `move_pose` and `move_pose_relative` both take `PoseMove`. Nested targets are `std::unique_ptr`; check them before use. Handles expose `id()`, `get()`, `cancel()`, and `on_event(...)`.
 - **Resource**: the six `move_*` calls take `body` with policy `queue`. `default_timeout_ms` is **60000**. Queries, mode, limits, and both servos do not take the lock.
@@ -107,6 +107,7 @@ int main() {
 |-------|------|-----------------|-------------|
 | [`servo_waist_twist`](#servo_waist_twist) | <ApiBadge kind="command" /> | `1000 ms` | Lift / turn / pitch speed ratios |
 | [`servo_pose`](#servo_pose) | <ApiBadge kind="command" /> | `1000 ms` | Component overload or a `Pose3d` request |
+| [`servo_twist`](#servo_twist) | <ApiBadge kind="command" /> | `1000 ms` | End-effector velocity servo |
 
 ### Motion, Channels & Events
 
@@ -286,6 +287,30 @@ A servo sends one target and does not enter the `body` queue. Stop tracking by s
 
 [[nodiscard]] ::fabot::types::Pose3d servo_pose(
     const ::fabot::types::Pose3d& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::types::Pose3d servo_pose(
+    const ::fabot::types::Pose3d& request,
+    const std::string& end_frame,
+    std::chrono::milliseconds timeout) const;
+```
+
+An empty `end_frame` sends the original request. `servo_pose(pose, {})` still treats `{}` as the timeout.
+
+#### servo_twist
+
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+
+```cpp
+[[nodiscard]] ::fabot::types::Twist3d servo_twist(
+    const ::fabot::types::Vector3d& linear,
+    const ::fabot::types::Vector3d& angular,
+    const std::string& frame_id = "",
+    std::uint64_t stamp_ns = 0,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::types::Twist3d servo_twist(
+    const ::fabot::types::Twist3d& request,
     std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
 ```
 
@@ -517,7 +542,7 @@ This module has no status bag. Read kinematics with `get_joint()` / `get_pose()`
 
 | Resource | Policy | Default deadline | Holders | Unlocked |
 |----------|--------|------------------|---------|----------|
-| `body` | `queue` | `60000 ms` | All 6 `move_*` Operations | Queries, mode, limits, arrival thresholds, both servos |
+| `body` | `queue` | `60000 ms` | All 6 `move_*` Operations | Queries, mode, limits, arrival thresholds, `servo_pose`, `servo_twist`, `servo_waist_twist` |
 
 Motions on the lock run in submission order. Handles accept `cancel()`. Typical failures: `duration <= 0` under `DURATION`, `velocity <= 0` under `VELOCITY`, or fewer than 2 waypoints.
 

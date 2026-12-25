@@ -1,0 +1,42 @@
+---
+title: Orbbec Camera Launch Files
+status: draft
+description: The standalone Orbbec ROS camera service handle is no longer on the C++ SDK. Before binding a camera slot, list launch files with robot.services().host().orbbec_launch_files or robot.configuration().camera().orbbec_launch_files.
+owner: fabot-core
+updated: 2026-12-17
+---
+
+import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
+
+# Orbbec Camera Launch Files
+
+<ApiHeader
+  id="host_orbbec_launch_files"
+  slots={['robot.services().host()']}
+  domain="perception"
+  version="1.2.0"
+  importPath="#include <fabot/robot.hpp>"
+  summary="The SDK no longer exposes a separate Orbbec camera service handle. Ask the host service for the launch files before binding a camera slot."
+  traits={[
+    { label: '1 Command · dual overload', kind: 'command' },
+    { label: 'No process control', kind: 'neutral' },
+  ]}
+/>
+
+`robot.services()` has no Orbbec camera service handle. The host service lists launch files. The robot-configuration entry forwards the same call.
+
+```cpp
+auto files = robot.services().host().orbbec_launch_files();
+// same call: robot.configuration().camera().orbbec_launch_files()
+for (const auto& item : files) {
+    if (item) {
+        std::cout << item->path << ' ' << item->camera_name << '\n';
+    }
+}
+```
+
+### orbbec_launch_files
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="dual" />
+
+The convenience overload returns `std::vector<std::unique_ptr<fabot::host_service::HostOrbbecLaunchFile>>`. Each item has `path` and `camera_name`. The request overload returns `HostOrbbecLaunchFiles`.
