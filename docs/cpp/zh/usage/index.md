@@ -3,7 +3,7 @@ title: 常规操作总览
 status: draft
 description: C++ SDK 的常规操作章节导览：连接、命令与长时操作、事件与通道、状态与故障、配置、Mock 与从 Python 迁移。
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
 # 常规操作总览
@@ -43,8 +43,8 @@ updated: 2026-12-24
 | 页面 | 内容 |
 |------|------|
 | [配置管理](./configuration/configuration.md) | 无类型与类型化配置、CAS |
-| [技能与扩展](./configuration/skills.md) | `robot.skills()` 的六个技能，含 [帧对齐](../reference/skills/frame_align.md)、[手柄遥操作](../reference/skills/joystick_teleop.md)、[VR 遥操作](../reference/skills/vr_teleop.md) 与 [数据集录制](../reference/skills/dataset_record.md) |
-| [平台服务管理](./configuration/services.md) | `ros2`、`obs_collector`、[host](../reference/services/host.md)、[tf](../reference/services/tf.md)、[urdf](../reference/services/urdf.md)、`ocs2`、[`xrt`](../reference/services/xrt.md) 的启停与配置 |
+| [技能与扩展](./configuration/skills.md) | `robot.skills()` 的五个技能，含 [帧对齐](../reference/skills/frame_align.md)、[手柄遥操作](../reference/skills/joystick_teleop.md)、[VR 遥操作](../reference/skills/vr_teleop.md) 与 [数据集录制](../reference/skills/dataset_record.md) |
+| [平台服务管理](./configuration/services.md) | [全部 14 个服务句柄](../reference/services/index.md) 的启停与配置 |
 
 ### 测试与迁移
 

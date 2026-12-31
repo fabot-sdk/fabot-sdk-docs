@@ -1,11 +1,12 @@
 ---
-title: Shared Types & Enums
+title: Types & Enums
 status: draft
+description: "Shared Python SDK data types and enum index: Pose3d / Twist3d / Wrench3d / JointPositions / Outcome / Progress, scalar wrappers, fabot.core transport and state types, and per-capability enum lookup."
 owner: fabot-core
-updated: 2026-11-02
+updated: 2026-12-31
 ---
 
-# Shared Types & Enums
+# Types & Enums
 
 The data types reused across capability requests and responses live in `fabot.types` (importable from `fabot` directly). They are FlatBuffers object-API dataclasses whose fields use snake_case, while the original camelCase aliases (`frame_id` ↔ `frameId`) are also accepted.
 
@@ -38,7 +39,7 @@ The data types reused across capability requests and responses live in `fabot.ty
 | Type | Fields | Description |
 |------|--------|-------------|
 | `JointPositions` | `positions: list[float]` | Joint angles in radians |
-| `JointState` | `positions` / `velocities` / `efforts` / `stamp_ns` | One joint sample; the three arrays share a length |
+| `JointState` | `names` / `positions` / `velocities` / `efforts` / `stamp_ns` | Match positions by name within a sample. Older versions may omit names. Velocity and effort arrays can be empty. |
 | `Doubles` | `values: list[float]` | Scalar list; **an absent table differs from an empty list** |
 | `Rgb8` | `r` / `g` / `b` | Color, each 0–255 |
 | `Empty` | — | Empty request |
@@ -92,3 +93,9 @@ Each capability defines its own request / response tables under `fabot.capabilit
 | `CaptureEnd` / `PlaybackState` | see page | [Voice](./voice.md) |
 
 Enum values are integer constants defined in the capability `types` module; some also expose name constants, and they compare directly against integers.
+
+## See Also
+
+- [Frames](./frames.md): `Transform3d` algebra and coordinate transforms
+- [Status, Faults & Lifecycle](../usage/data/status-faults.md): robot and slot health model
+- [C++ Types & Enums](../../cpp/reference/types.md)

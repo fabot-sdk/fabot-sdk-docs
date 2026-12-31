@@ -3,29 +3,28 @@ title: Teleop
 status: draft
 description: "C++ teleop entry notes. The former teleop capability slot is gone. Joystick teleop now uses robot.skills().joystick_teleop(), and VR teleop uses robot.skills().vr_teleop(). Preview sends no motion commands. Real-robot follow is off by default."
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-29
 ---
 
 # Teleop
 
-The former `teleop` capability slot has been removed. Joystick teleop now uses the skill `robot.skills().joystick_teleop()`. VR teleop uses the skill `robot.skills().vr_teleop()`. This page stays in the sidebar and points at those two skill references.
-
-Preview does not send motion commands. Real-robot follow is off by default; takeover steps need on-site authorization.
+> Joystick and VR share a target manager. Use one input source at a time and never send concurrent SDK motion commands. Release the sticks, return to HOLD per site procedure (LB+B on the gamepad or X in VR) and verify physical standstill before switching. Unplugging, closing the page or stopping the skill cannot guarantee a stop. Use the site emergency stop in an emergency.
 
 ## Joystick
 
-Read capabilities and status first. Do not treat takeover as a default runnable step.
-
 ```cpp
 auto& joy = robot.skills().joystick_teleop();
-const auto caps = joy.get_capabilities();
-std::cout << caps.backend << ' ' << caps.mode << ' ' << caps.can_control << '\n';
-if (const auto status = joy.status()) {
-    std::cout << status->phase << '\n';
+if (joy.is_available()) {
+    if (const auto state = joy.status()) {
+        std::cout << state->phase << ' ' << state->connected << ' ' << state->driver << std::endl;
+        if (state->mode_known) {
+            std::cout << state->control_mode << ' ' << state->speed_level << std::endl;
+        }
+    }
 }
 ```
 
-The full method list is in [Joystick Teleop JoystickTeleop](./skills/joystick_teleop.md).
+See [Joystick teleop](./skills/joystick_teleop.md).
 
 ## VR
 
@@ -38,11 +37,11 @@ std::cout << caps.protocol_major << ' ' << static_cast<int>(caps.available_grant
 std::cout << static_cast<int>(vr.get_session().phase) << '\n';
 ```
 
-The full method list is in [VR Teleop VrTeleop](./skills/vr_teleop.md). Onboard PICO preview needs the `xrt` platform service. See [XRT](./services/xrt.md).
+The full method list is in [VR Teleop (VrTeleop)](./skills/vr_teleop.md). Onboard PICO preview needs the `xrt` platform service. See [Headset Receiver Service (Xrt)](./services/xrt.md).
 
-## See also
+## See Also
 
-- [Joystick Teleop JoystickTeleop](./skills/joystick_teleop.md)
-- [VR Teleop VrTeleop](./skills/vr_teleop.md)
+- [Joystick Teleop (JoystickTeleop)](./skills/joystick_teleop.md)
+- [VR Teleop (VrTeleop)](./skills/vr_teleop.md)
 - [Teleop example](../examples/teleop.md)
 - [Python Teleop](../../python/reference/teleop.md)

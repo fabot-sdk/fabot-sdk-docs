@@ -1,50 +1,44 @@
 ---
-title: VR Teleop VrTeleop
+title: VR Teleop (VrTeleop)
 status: draft
-description: "C++ VR teleop skill reference: robot.skills().vr_teleop(). open_session requires protocol_major on OpenSessionOptions. The default grant is preview. Onboard PICO preview needs the xrt platform service."
+description: VR teleop protocol 3.14 defaults to preview and supports explicit following, controller poses and mobile recording diagnostics.
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
 
-# VR Teleop VrTeleop
+# VR Teleop (VrTeleop)
 
 <ApiHeader
   id="fabot_vr_teleop"
   slots={['robot.skills().vr_teleop()']}
   domain="motion"
-  version="1.2.0"
+  version="2.0.0"
   resource="session_transition"
   importPath="#include <fabot/skills.hpp>"
-  summary="fabot::skills_impl::VrTeleop derives from FabotVrTeleopProxy. open_session, calibrate, and acquire_control take a request struct only. The default grant is preview."
-  traits={[
-    { label: '8 Commands · 2 overloads', kind: 'command' },
-    { label: '3 Operations', kind: 'operation' },
-    { label: '1 Channel', kind: 'channel' },
-    { label: 'status()', kind: 'property' },
-  ]}
+  summary="VR teleop protocol 3.14 defaults to preview and supports explicit following, controller poses and mobile recording diagnostics."
+  traits={[{ label: '9 Commands', kind: 'command' }, { label: '1 Operation', kind: 'operation' }, { label: '1 Channel', kind: 'channel' }]}
 />
 
-## Concepts
+## Core Concepts & Working Model
 
-`robot.skills().vr_teleop()` returns `fabot::skills_impl::VrTeleop&`. `kSkillId` is `fabot_vr_teleop`. Read `get_capabilities().protocol_major` and write it to `OpenSessionOptions.protocol_major`. `requested_grant` defaults to `PREVIEW_ONLY`.
+> Development builds after 1.2.0-alpha.5 · Protocol 3.14 adds onboard capture binding. Check the actual protocol version with `get_capabilities()` first.
+
+Onboard PICO capture requires [XRT](../services/xrt.md). Open a session with `protocol_major=3`. The default `PREVIEW` captures input only. Publishing starts when you explicitly select `ROS_NODE_FOLLOW` or the preview owner calls `request_follow`. Ordinary sessions require no heartbeat. Emergency stop closes the session.
 
 ```mermaid
 flowchart LR
-    Caps["get_capabilities"] --> Open["open_session"]
-    Open --> Preview["Preview"]
-    Preview --> Cal["calibrate"]
-    Cal --> Acquire["acquire_control"]
-    Acquire --> Follow["request_follow"]
-    Preview --> Close["close_session"]
+    IDLE -->|open_session| PREVIEW
+    PREVIEW -->|request_follow| ACTIVE
+    ACTIVE -->|release_control| PREVIEW
+    PREVIEW -->|close_session| IDLE
 ```
 
-- **Preview does not send motion commands.** Real-robot follow is off by default; `acquire_control` and `request_follow` need on-site authorization.
-- **Onboard PICO preview** needs the `xrt` platform service. See [XRT](../services/xrt.md). When special capture flags are omitted, the SDK still uses this skill session.
-- **`onboard_session` / `onboard_lease`** default to `false`.
+> Joystick and VR share a target manager. Use one input source at a time and never send concurrent SDK motion commands. Release the sticks, return to HOLD per site procedure (LB+B on the gamepad or X in VR) and verify physical standstill before switching. Unplugging, closing the page or stopping the skill cannot guarantee a stop. Use the site emergency stop in an emergency.
 
-## Quick start
+Use the right stick button to return from UPDATE to STORAGE before handoff. `release_control` ends local publishing and returns to preview. `close_session` closes the session. Neither acknowledgment confirms physical standstill.
+## Quick Start
 
 ```cpp
 auto& vr = robot.skills().vr_teleop();
@@ -64,23 +58,25 @@ Open a preview session:
 request.protocol_major = robot.skills().vr_teleop().get_capabilities().protocol_major;
 auto op = robot.skills().vr_teleop().open_session(request);
 const auto opened = op.wait(std::chrono::seconds{15});
+if (opened) {
+    (void)robot.skills().vr_teleop().close_session(opened->session_id);
+}
 ```
 
-## API index
+## API Quick Index
 
-| Entry | Kind | Default timeout | Lock | Description |
-|------|------|----------|--------|------|
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
 | [`get_capabilities`](#get_capabilities) | <ApiBadge kind="command" /> | `1000 ms` | — | Protocol and grant |
 | [`get_session`](#get_session) | <ApiBadge kind="command" /> | `1000 ms` | — | Session snapshot |
 | [`keep_alive`](#keep_alive) | <ApiBadge kind="command" /> | `200 ms` | — | Heartbeat |
 | [`get_capture_status`](#get_capture_status) | <ApiBadge kind="command" /> | `1000 ms` | — | Capture summary |
 | [`get_capture_diagnostics`](#get_capture_diagnostics) | <ApiBadge kind="command" /> | `1000 ms` | — | Capture diagnostics |
-| [`release_control`](#release_control) | <ApiBadge kind="command" /> | `2500 ms` | — | Release takeover |
+| [`release_control`](#release_control) | <ApiBadge kind="command" /> | `2500 ms` | — | Stop publishing and return to preview |
 | [`close_session`](#close_session) | <ApiBadge kind="command" /> | `2500 ms` | — | Close the session |
 | [`request_follow`](#request_follow) | <ApiBadge kind="command" /> | `1000 ms` | — | Request follow |
-| [`open_session`](#open_session) | <ApiBadge kind="operation" /> | — | `session_transition` | Open a session; set `protocol_major` |
-| [`calibrate`](#calibrate) | <ApiBadge kind="operation" /> | — | `session_transition` | Calibrate |
-| [`acquire_control`](#acquire_control) | <ApiBadge kind="operation" /> | — | `session_transition` | Request takeover |
+| [`get_controller_positions`](#get_controller_positions) | <ApiBadge kind="command" /> | `200 ms` | — | Query relative controller positions and orientations (owner-only visualization) |
+| [`open_session`](#open_session) | <ApiBadge kind="operation" /> | `5000 ms` | `session_transition` | Open a session; set `protocol_major` |
 | [`telemetry`](#telemetry) | <ApiBadge kind="channel" /> | — | — | Telemetry frames |
 
 ## Methods
@@ -96,7 +92,7 @@ Types live in `fabot::vr_teleop`. Commands have a convenience overload and a req
     std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
 ```
 
-**Returns** [`Capabilities`](#capabilities). `protocol_major` defaults to `2`.
+**Returns** [`Capabilities`](#capabilities). The current skill reports protocol version `3.14`.
 
 ### get_session
 
@@ -164,7 +160,7 @@ Types live in `fabot::vr_teleop`. Commands have a convenience overload and a req
 
 <ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
 
-Real-robot follow is off by default. This step needs on-site authorization.
+Only the session owner can request following. Use the current session ID, profile revision and generation.
 
 ```cpp
 [[nodiscard]] ::fabot::vr_teleop::SessionSnapshot request_follow(
@@ -175,7 +171,21 @@ Real-robot follow is off by default. This step needs on-site authorization.
     std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
 ```
 
+### get_controller_positions
+
+<ApiMetaBar kind="command" timeout="200 ms" overloads="2 overloads" />
+
+Owner-only observation for visualization in the robot basis (meters). Never use as a motion target.
+
+```cpp
+[[nodiscard]] ::fabot::vr_teleop::ControllerPositions get_controller_positions(
+    const ::fabot::vr_teleop::ControllerPositionQuery& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{200}) const;
+```
+
 ### open_session
+
+Development builds after 1.2.0-alpha.5 · Onboard capture uses protocol 3.14. Request `skills/fabot_vr_teleop` and `services/fabot_xrt` together in a [temporary scenario](../scenarios.md#enter) with `bind_to="skills/fabot_vr_teleop"`. Pass the returned `binding` as `temporary_binding`. Unclaimed sessions expire 60 seconds after readiness. Closing bound capture releases its requirements. Following still requires explicit confirmation.
 
 <ApiMetaBar kind="operation" resource="session_transition" cancellable />
 
@@ -186,27 +196,7 @@ Request overload only. `protocol_major` defaults to `0` and must be set to the m
     const ::fabot::vr_teleop::OpenSessionOptions& request) const;
 ```
 
-Main `OpenSessionOptions` fields: `protocol_major`, `requested_grant` (default `PREVIEW_ONLY`), `convention`, `clock_sync_mode`, `onboard_lease`, `onboard_session`. A successful result is `OpenedSession`.
-
-### calibrate
-
-<ApiMetaBar kind="operation" resource="session_transition" cancellable />
-
-```cpp
-[[nodiscard]] CalibrateOperation calibrate(
-    const ::fabot::vr_teleop::CalibrationSpec& request) const;
-```
-
-### acquire_control
-
-<ApiMetaBar kind="operation" resource="session_transition" cancellable />
-
-Real-robot follow is off by default. This step needs on-site authorization.
-
-```cpp
-[[nodiscard]] AcquireControlOperation acquire_control(
-    const ::fabot::vr_teleop::AcquireControlOptions& request) const;
-```
+Keep `requested_grant=PREVIEW_ONLY` and leave `controller_takeover`, `onboard_lease` and `onboard_session` false or the request will fail. Select `PREVIEW` or `ROS_NODE_FOLLOW` with `execution_path`. Both `translation_scale` and `rotation_scale` default to `1.0`. Following excludes diagnostic preview and local preview recording.
 
 ## Channels
 
@@ -225,25 +215,35 @@ Real-robot follow is off by default. This step needs on-site authorization.
 
 Business events are `arm_teleop_failed` and `arm_teleop_stopped`. Platform events are also available.
 
-## Types and enums
+## Types & Enums
 
 Check pointer members before use.
 
 ### Capabilities
 
-`protocol_major` defaults to `2`, `protocol_minor` to `0`, `onboard_capture` to `SERVICE_STOPPED`, `available_grant` to `PREVIEW_ONLY`, `max_translation_scale` to `1.0`, `max_controller_range_m` to `4.0`, `grip_threshold` to `0.65`, `supervised_auto_update` to `false`.
+The current skill reports `protocol_major = 3` and `protocol_minor = 13`. Check `onboard_capture` and `supported_paths` before opening a session. Read `max_translation_scale`, `max_controller_range_m` and `grip_threshold` for the current limits.
 
 ### OpenSessionOptions
 
-`protocol_major` defaults to `0`. `requested_grant` defaults to `PREVIEW_ONLY`. `onboard_lease` / `onboard_session` default to `false`.
+Set `protocol_major = 3`. See [open_session](#open_session) for options.
 
 ### OpenedSession
 
-`session_id`, `protocol_major` (default `2`), `snapshot`, `execution_path` (default `PREVIEW`).
+`session_id`, `protocol_major`, `snapshot`, `execution_path` (default `PREVIEW`).
 
 ### SessionSnapshot
 
-Main fields: `session_ref`, `phase`, `gate_state`, `grant`, `attempt_id`, `generation`, `connected`, `input_valid`, `onboard_lease`, `onboard_session`, `follow_revision`, `execution_path`.
+`coupling_shortcut`, `base_lock_shortcut`, `home_reference_shortcut`, `waist_plane`, `head_follow`, `left_tool`, `right_tool` report available actions. Hide hints when feedback is missing. Tools refer to robot sides before mirroring. Hints grant no authority and cannot confirm execution.
+
+`node_follow_mode` reports the current follow mode (`UNKNOWN`, `STORAGE` or `UPDATE`).
+
+`fsm_state` is `-1` until a state arrives. In ACTIVE and UPDATE, check `chassis_source` for fresh paired actions. The value is `BRIDGE` for the chassis bridge, `SIMULATION` for isolated simulation or `DISABLED` without fresh pairs. It reports the observation source only.
+
+Main fields: `session_ref`, `phase`, `gate_state`, `grant`, `attempt_id`, `generation`, `connected`, `input_valid`, `onboard_lease`, `onboard_session`, `controller_takeover`, `controller_body`, `controller_home`, `home_mode`, `home_arrived`, `follow_revision`, `execution_path`, `supports_controller_positions`, `supports_recording_shortcuts`, `recording_shortcuts` (`RecordingShortcut`: `sequence`, `stamp_ns`, `code`, `update`).
+
+### ControllerPositions
+
+`session_ref`, `accepted_seq`, `left` / `right` (`Vector3d`), `left_orientation` / `right_orientation` (`Quaterniond`).
 
 ### ControlGrant
 
@@ -255,13 +255,15 @@ Main fields: `session_ref`, `phase`, `gate_state`, `grant`, `attempt_id`, `gener
 
 ### VrTeleopConfig
 
-The config domain is `pico`: `max_scale` defaults to `1.0`, `max_controller_range_m` to `4.0`, `grip_threshold` to `0.65`, `supervised_auto_update` to `false`.
+The `pico` defaults are `convention=openxr`, `max_scale=1.0`, `max_controller_range_m=4.0` and `grip_threshold=0.65`. Set the alignment quaternion with `alignment_qx`, `alignment_qy`, `alignment_qz` and `alignment_qw`. The default for `alignment_ready` is false. Optical hands require `optical_model`.
 
-## Status, faults, and resources
+`pico.chassis_source` defaults to `disabled`. Use `bridge` for the physical chassis or `simulation` in isolation. Legacy `mobile_recording` is mapped on read without rewriting the file. The new field wins. Explicitly select `chassis/sim_twist_target` and `chassis/sim_odom` for simulated [recordings](./dataset_record.md).
+
+## Status, Faults & Resources
 
 | Resource | Policy | Held by | Does not lock |
 |------|------|----------|----------|
-| `session_transition` | as declared on the robot | `open_session`, `calibrate`, `acquire_control` | Other Commands and `telemetry` |
+| `session_transition` | as declared on the robot | `open_session` | Other Commands and `telemetry` |
 
 <ApiDetails summary="Common proxy members">
 
@@ -271,7 +273,7 @@ The config domain is `pico`: `max_scale` defaults to `1.0`, `max_controller_rang
 
 </ApiDetails>
 
-## See also
+## See Also
 
 - [Skills Overview](./index.md)
 - [Teleop](../teleop.md)

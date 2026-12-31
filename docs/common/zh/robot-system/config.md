@@ -2,7 +2,7 @@
 title: 机器人系统配置
 status: draft
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-30
 ---
 
 # 机器人系统配置
@@ -50,7 +50,7 @@ data/config/current/
 └── subsystems/motion_control/robot.local.yaml
 ```
 
-`robot_spec.yaml` / `robot_config.yaml` 是可选的顶层覆盖：文件不存在时用包内默认，存在时只覆盖写到的部分，可分别用 `fabot config show` 查看、`fabot config clean` 删除（会连 `robot_spec.yaml` 一起删）。其余目录按需要生成——某个配置域第一次被绑定时，会从包内模板复制一份到用户目录。
+`robot_spec.yaml` / `robot_config.yaml` 是可选的顶层覆盖：文件不存在时用包内默认，存在时只覆盖写到的部分，可分别用 `fabot config show` 查看、`fabot config reset --top-level` 删除（会连 `robot_spec.yaml` 一起删）。其余目录按需要生成——某个配置域第一次被绑定时，会从包内模板复制一份到用户目录。
 
 :::note 用户副本不会跟着升级刷新
 配置域的用户副本只在首次绑定时从模板复制，升级后不会自动合并新模板。包里删掉或改名的键仍留在文件里，加载时会报 `unexpected config field`，见 [故障排除](../python/troubleshooting.md)。需要回到默认值时，用控制台详情页的「恢复默认值」，或删除对应域的文件让它下次重新复制。
@@ -121,7 +121,7 @@ $ fabot start           # 新装后业务空闲时，按当前配置启动业务
 - 身体 CAN 接口只在机型描述声明了它时出现，S2 这类写死 `can0` 的机型不显示；
 - 末端驱动决定显示串口还是末端 CAN；`usb` / `usb_rs485` 用串口，`usb_can` 用末端 CAN。
 
-保存后要重新启动运控才生效（控制台工具栏的「停止运控」→「启动运控」，或 `fabot motion stop` / `fabot motion start`）。
+保存后重启运控生效。用 `fabot unit status fabot_ocs2` 核对影响范围，确认安全后执行 `fabot unit restart fabot_ocs2`。
 
 :::warning CAN 与串口要事先准备好
 CAN 接口必须已经由系统拉起，适配器只使用接口、不负责设置波特率。串口建议用 `/dev/serial/by-id/...` 这类固定名字，避免 USB 重新枚举后 `/dev/ttyUSB0` 换了设备。
@@ -149,11 +149,11 @@ CAN 接口必须已经由系统拉起，适配器只使用接口、不负责设�
 ## 日志与观测
 
 ```console
-$ fabot logs -f                     # 跟随 fabot.service 的 journal
-$ fabot logs --unit fabot_ocs2      # 读某个单元的采集日志
-$ fabot obs status                  # 各单元占用、冻结记录与配额
-$ fabot obs export                  # 打包指定范围的日志
-$ fabot obs clean                   # 清理超过保留期的记录
+$ fabot obs logs --daemon -f                     # 跟随 fabot.service 的 journal
+$ fabot obs logs --unit fabot_ocs2      # 读某个单元的采集日志
+$ fabot obs store status                  # 各单元占用、冻结记录与配额
+$ fabot obs store export                  # 打包指定范围的日志
+$ fabot obs store clean                   # 清理超过保留期的记录
 ```
 
 - 采集日志在 `$OBS_ROOT/<unit>/<日期>/log.jsonl`；原始 `stdout` / `stderr` 只在 `FABOT_LOG_RAW_FILES` 打开时才写。
@@ -165,7 +165,7 @@ $ fabot obs clean                   # 清理超过保留期的记录
 升级会保留用户配置，并在升级前写一份配置快照。升级后留意两件事：
 
 1. **配置项被改名或删除**：日志里出现 `unexpected config field` 时，说明用户副本里还有旧键。删掉对应域文件或用控制台的「恢复默认值」，下次启动会按当前模板重建。
-2. **行为异常**：用 `fabot boot rollback` 回到上一版本，配置快照会一起恢复，见 [机器人系统安装与升级](./install.md)。
+2. **行为异常**：用 `fabot system rollback` 回到上一版本，配置快照会一起恢复，见 [机器人系统安装与升级](./install.md)。
 
 运行模式、健康度与故障的读取方式在 SDK 侧，见 [状态、故障与生命周期](../python/usage/data/status-faults.md)。
 

@@ -3,7 +3,7 @@ title: Light
 status: draft
 description: "C++ light-strip reference: both overloads of each of the five LightProxy Commands, the four-field appearance model, and LightStatus / LightMode. No resource lock and no field-bearing status bag. The Python get_state alias is not generated on this proxy."
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,7 +14,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="light"
   slots={['robot.light()']}
   domain="light"
-  version="1.1.0"
+  version="1.2.0"
   resource="none"
   importPath="#include <fabot/capabilities/light/light_proxy.hpp>"
   summary="fabot::light::LightProxy controls strip mode, color, brightness, and animation period. Every Command has a convenience overload and a request-struct overload."
@@ -97,8 +97,8 @@ int main() {
 
 ## API Quick Index
 
-| Entry | Kind | Default timeout | Resource | Summary |
-|-------|------|-----------------|----------|---------|
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
 | [`set_mode`](#set_mode) | <ApiBadge kind="command" /> | `1000 ms` | — | Switch mode and set color plus period; brightness stays |
 | [`set_color`](#set_color) | <ApiBadge kind="command" /> | `1000 ms` | — | Change color only |
 | [`set_brightness`](#set_brightness) | <ApiBadge kind="command" /> | `1000 ms` | — | Change brightness only (`0`–`255`) |
@@ -322,7 +322,7 @@ Request-struct overloads take one of the following:
 
 </ApiDetails>
 
-## Status, Faults & Concurrency
+## Status, Faults & Resources
 
 ### Resource Locking
 

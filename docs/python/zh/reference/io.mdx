@@ -3,7 +3,7 @@ title: IO（GPIO 线与芯片）
 status: draft
 description: GPIO 能力参考：占用、释放 GPIO 线并读写电平。槽位 robot.io。一条线由芯片 chip 与片内线号 line 共同寻址。五条 Command 都没有资源锁，也没有状态袋。UNKNOWN 不是合法方向。
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,7 +14,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="io"
   slots={['robot.io']}
   domain="io"
-  version="1.1.0"
+  version="1.2.0"
   resource="无"
   importPath="from fabot.capabilities.io import PinDirection, LineApplied, LineLevelApplied, Chips, Chip, ChipLine"
   summary="占用、释放 GPIO 线并读写数字电平。先用 chips() 确认芯片与线号，acquire 之后才能读写，用完 release。"

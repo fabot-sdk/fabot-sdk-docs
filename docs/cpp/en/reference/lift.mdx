@@ -3,7 +3,7 @@ title: Lift
 status: draft
 description: "C++ lift reference: dual-overload Commands on LiftProxy, four request-only height Operations, HeightChannel, the lift queue, the 60 s server deadline, and fault codes."
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,7 +14,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="lift"
   slots={['robot.lift()']}
   domain="motion"
-  version="1.0.0"
+  version="1.2.0"
   resource="lift (queue)"
   importPath="#include <fabot/capabilities/lift/lift_proxy.hpp>"
   summary="fabot::lift::LiftProxy drives the lift. Every Command has a convenience overload and a request-struct overload. move_height, move_height_relative, move_home, and move_height_point take only a request struct."
@@ -105,15 +105,15 @@ int main() {
 
 ### State and Limits
 
-| Entry | Kind | Default timeout | Description |
-|-------|------|-----------------|-------------|
-| [`get_height`](#get_height) | <ApiBadge kind="command" /> | `1000 ms` | Both overloads return [`LiftState`](#liftstate) |
-| [Motion limits and default duration (8 commands)](#motion-limits-and-default-duration) | <ApiBadge kind="command" /> | `1000 ms` | Convenience uses `double`; the request overload uses `Float64` |
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`get_height`](#get_height) | <ApiBadge kind="command" /> | `1000 ms` | — | Both overloads return [`LiftState`](#liftstate) |
+| [Motion limits and default duration (8 commands)](#motion-limits-and-default-duration) | <ApiBadge kind="command" /> | `1000 ms` | — | Convenience uses `double`; the request overload uses `Float64` |
 
 ### Servo, Stop, and Height Moves
 
-| Entry | Kind | Timeout / deadline | Resource | Description |
-|-------|------|--------------------|----------|-------------|
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
 | [`servo_height`](#servo_height) | <ApiBadge kind="command" /> | `1000 ms` | — | Convenience returns `double` |
 | [`stop`](#stop) | <ApiBadge kind="command" /> | `2000 ms` | — | Returns `fabot::types::Outcome` |
 | [`get_height_points`](#get_height_points) | <ApiBadge kind="command" /> | `1000 ms` | — | Convenience returns `vector<unique_ptr<HeightPoint>>` |
@@ -126,13 +126,13 @@ int main() {
 
 ### Channel and Events
 
-| Entry | Kind | Description |
-|-------|------|-------------|
-| [`height`](#height) | <ApiBadge kind="channel" /> | `HeightChannel` via `on_frame`; payload is [`LiftState`](#liftstate) |
-| [`lift_state_changed`](#events) | <ApiBadge kind="event" /> | `Result<LiftStateChangedEvent>` |
-| [`fault_changed`](#events) / [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | Fault set and lifecycle |
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`height`](#height) | <ApiBadge kind="channel" /> | — | — | `HeightChannel` via `on_frame`; payload is [`LiftState`](#liftstate) |
+| [`lift_state_changed`](#events) | <ApiBadge kind="event" /> | — | — | `Result<LiftStateChangedEvent>` |
+| [`fault_changed`](#events) / [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | — | Fault set and lifecycle |
 
-## Methods & Operations
+## Methods
 
 > Namespace `fabot::lift`, proxy `LiftProxy`, from `robot.lift()`. Every timeout is `std::chrono::milliseconds`.
 
@@ -458,7 +458,7 @@ Lightweight bag in `<fabot/capabilities/lift/lift_status.hpp>`. Parse `get_slot_
 | `homed` | `bool` | `false` | Homed |
 | `moving` | `bool` | `false` | Moving |
 
-## Status, Faults & Concurrency
+## Status, Faults & Resources
 
 ### Status Bag
 

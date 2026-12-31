@@ -3,30 +3,29 @@ title: Teleop
 status: draft
 description: "Teleop entry notes. The former teleop capability slot is gone. Joystick teleop now uses robot.skills.joystick_teleop, and VR teleop uses robot.skills.vr_teleop. Preview sends no motion commands. Real-robot follow is off by default."
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-29
 ---
 
 # Teleop
 
-The former `teleop` capability slot has been removed. Joystick teleop now uses the skill `robot.skills.joystick_teleop`. VR teleop uses the skill `robot.skills.vr_teleop`. This page stays in the sidebar and points at those two skill references.
-
-Preview does not send motion commands. Real-robot follow is off by default; takeover steps need on-site authorization.
+> Joystick and VR share a target manager. Use one input source at a time and never send concurrent SDK motion commands. Release the sticks, return to HOLD per site procedure (LB+B on the gamepad or X in VR) and verify physical standstill before switching. Unplugging, closing the page or stopping the skill cannot guarantee a stop. Use the site emergency stop in an emergency.
 
 ## Joystick
-
-Read capabilities and status first. Do not treat takeover as a default runnable step.
 
 ```python
 from fabot import Robot
 
 with Robot.connect() as robot:
     joy = robot.skills.joystick_teleop
-    caps = joy.get_capabilities()
-    print(caps.backend, caps.mode, caps.canControl)
-    print(joy.status())
+    if joy.is_available:
+        state = joy.status()
+        if state is not None:
+            print(state.phase, state.connected, state.driver)
+            if state.mode_known:
+                print(state.control_mode, state.speed_level)
 ```
 
-The full method list is in [Joystick Teleop JoystickTeleop](./skills/joystick_teleop.md).
+See [Joystick teleop](./skills/joystick_teleop.md).
 
 ## VR
 
@@ -42,11 +41,11 @@ with Robot.connect() as robot:
     print(vr.get_session().phase, vr.get_capture_status().phase)
 ```
 
-The full method list is in [VR Teleop VrTeleop](./skills/vr_teleop.md). Onboard PICO preview needs `robot.services.xrt`. See [XRT](./services/xrt.md).
+The full method list is in [VR Teleop (VrTeleop)](./skills/vr_teleop.md). Onboard PICO preview needs `robot.services.xrt`. See [Headset Receiver Service (Xrt)](./services/xrt.md).
 
-## See also
+## See Also
 
-- [Joystick Teleop JoystickTeleop](./skills/joystick_teleop.md)
-- [VR Teleop VrTeleop](./skills/vr_teleop.md)
+- [Joystick Teleop (JoystickTeleop)](./skills/joystick_teleop.md)
+- [VR Teleop (VrTeleop)](./skills/vr_teleop.md)
 - [Teleop example](../examples/teleop.md)
 - [C++ Teleop](../../cpp/reference/teleop.md)

@@ -1,20 +1,20 @@
 ---
-title: Host Service
+title: Host Service (Host)
 status: draft
 description: C++ host service reference. Robot-host diagnostics and staged motion settings. Entry robot.services().host().
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
 
-# Host Service
+# Host Service (Host)
 
 <ApiHeader
   id="fabot_hostd"
   slots={['robot.services().host()']}
   domain="service"
-  version="0.1.0"
+  version="1.2.0"
   importPath="#include <fabot/services.hpp>"
   summary="HostdServiceHandle derives from FabotHostdProxy. It exposes host diagnostics, a camera shared-memory probe, staged motion settings, and process control. Struct fields are snake_case."
   traits={[
@@ -24,9 +24,16 @@ import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
   ]}
 />
 
-## Concepts
+## Core Concepts & Working Model
 
 `robot.services().host()` has service id `fabot_hostd` (`kServiceId`). Each business method has a convenience overload and a request-object overload. Field lists below are the native structs (`HostDiagnostics` is `HostDiagnosticsT`), with snake_case members.
+
+```mermaid
+flowchart LR
+    Client["Client robot.services.host"] --> Diag["Diagnostics & Probe\ndiagnostics / camera_shm_probe"]
+    Client --> Stage["Staged Motion Settings\nmotion_plan / motion_settings / motion_stage / motion_apply"]
+    Client --> Proc["Process Lifecycle\nstart / stop / restart / status"]
+```
 
 `HostdConfig` has no config domains. The handle's `get_config` / `set_config` / `edit_config` hide the proxy's private string-map config API.
 
@@ -48,20 +55,20 @@ int main() {
 }
 ```
 
-## API Index
+## API Quick Index
 
-| Entry | Kind | Default timeout | Description |
-|------|------|----------|------|
-| [`diagnostics`](#diagnostics) | <ApiBadge kind="command" /> | `3000 ms` | Host snapshot |
-| [`camera_shm_probe`](#camera_shm_probe) | <ApiBadge kind="command" /> | `3000 ms` | Camera shared-memory probe |
-| [`motion_plan`](#motion_plan) | <ApiBadge kind="command" /> | `5000 ms` | Motion plan |
-| [`motion_settings`](#motion_settings) | <ApiBadge kind="command" /> | `5000 ms` | Read the stage |
-| [`motion_stage`](#motion_stage) | <ApiBadge kind="command" /> | `10000 ms` | Write the stage |
-| [`motion_apply`](#motion_apply) | <ApiBadge kind="command" /> | `20000 ms` | Commit a stage |
-| [`start`](#start) / [`stop`](#stop) / [`restart`](#restart) | <ApiBadge kind="command" /> | — | Process control |
-| [`status`](#status) | <ApiBadge kind="command" /> | — | `ServiceState` |
-| [`is_running`](#is_running) | <ApiBadge kind="command" /> | — | Whether it is running |
-| [`get_config`](#get_config) / [`set_config`](#set_config) / [`edit_config`](#edit_config) | <ApiBadge kind="command" /> | — | Config |
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`diagnostics`](#diagnostics) | <ApiBadge kind="command" /> | `3000 ms` | — | Host snapshot |
+| [`camera_shm_probe`](#camera_shm_probe) | <ApiBadge kind="command" /> | `3000 ms` | — | Camera shared-memory probe |
+| [`motion_plan`](#motion_plan) | <ApiBadge kind="command" /> | `5000 ms` | — | Motion plan |
+| [`motion_settings`](#motion_settings) | <ApiBadge kind="command" /> | `5000 ms` | — | Read the stage |
+| [`motion_stage`](#motion_stage) | <ApiBadge kind="command" /> | `10000 ms` | — | Write the stage |
+| [`motion_apply`](#motion_apply) | <ApiBadge kind="command" /> | `20000 ms` | — | Commit a stage |
+| [`start`](#start) / [`stop`](#stop) / [`restart`](#restart) | <ApiBadge kind="command" /> | — | — | Process control |
+| [`status`](#status) | <ApiBadge kind="command" /> | — | — | `ServiceState` |
+| [`is_running`](#is_running) | <ApiBadge kind="command" /> | — | — | Whether it is running |
+| [`get_config`](#get_config) / [`set_config`](#set_config) / [`edit_config`](#edit_config) | <ApiBadge kind="command" /> | — | — | Config |
 
 Header `<fabot/services.hpp>`. The proxy is `fabot::fabot_hostd`. Data types are `fabot::host_service`.
 
@@ -228,7 +235,15 @@ Returns `void`. There is no `only_domains` argument.
 void edit_config(const std::function<void(fabot::services::hostd::HostdConfig&)>& change) const;
 ```
 
-## Types
+## Channels
+
+No data channel.
+
+## Events
+
+`events()` provides `fault_changed` and `lifecycle_changed`. Process transitions also use the robot-wide `service_state_changed`.
+
+## Types & Enums
 
 ### HostDiagnostics
 
@@ -258,13 +273,11 @@ String members: `model`, `overlay`, `spawn`, `entry`, `description`, `driver`, `
 
 `HostMotionStage`: `id`, `manager_instance_id`, `revision`, `fields`, `plan`.
 
-## Channels
+## Status, Faults & Resources
 
-No data channel.
-
-## Events
-
-`events()` provides `fault_changed` and `lifecycle_changed`. Process transitions also use the robot-wide `service_state_changed`.
+- **Status**: Exposes process-level `status()` (`ServiceState`) and `is_running()`, plus proxy-level `health()` and `faults()`.
+- **Concurrency & resources**: All process-control and diagnostic commands are lock-free and hold no capability resource lock.
+- **Common failures**: Timeouts, unreachable service, or configuration CAS conflicts (see [Platform Services Overview](./index.md)).
 
 ## See Also
 

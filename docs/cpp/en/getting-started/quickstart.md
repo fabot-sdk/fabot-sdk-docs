@@ -3,7 +3,7 @@ title: Your First C++ Program
 status: draft
 description: A from-scratch C++ walkthrough with the fabot SDK — create a CMake project, smoke-test with Robot::mock(), connect with Robot::connect, wait for slots, read robot state and call a capability.
 owner: fabot-core
-updated: 2026-12-25
+updated: 2026-12-31
 ---
 
 # Your First C++ Program
@@ -66,7 +66,7 @@ $ ./build/hello_fabot
 Expected output looks like:
 
 ```console
-sdk version: 1.2.0-dev.19
+sdk version: 1.2.0-alpha.5
 voice adapter: true
 ```
 
@@ -123,8 +123,8 @@ const char* mode_name(fabot::client::RobotMode mode)
 Expected output (values follow the live state):
 
 ```console
-system: 1.2.0-dev.19
-sdk: 1.2.0-dev.19
+system: 1.2.0-alpha.5
+sdk: 1.2.0-alpha.5
 mode: 1 health: 1
 ```
 

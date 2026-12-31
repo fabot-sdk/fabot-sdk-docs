@@ -3,29 +3,28 @@ title: 遥操作 Teleop
 status: draft
 description: C++ 遥操作入口说明。原先的 teleop 能力槽位已删除。手柄改用 robot.skills().joystick_teleop()，VR 改用 robot.skills().vr_teleop()。预览不发运动指令，真机跟随默认关闭。
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-29
 ---
 
 # 遥操作 Teleop
 
-原先的 `teleop` 能力槽位已经删除。手柄遥操改用技能 `robot.skills().joystick_teleop()`，VR 遥操改用技能 `robot.skills().vr_teleop()`。侧栏仍保留本页，用来指向这两份技能参考。
-
-预览不发运动指令。真机跟随默认关闭，接管步骤需要现场授权。
+> 手柄与 VR 共用目标管理器。一次只允许一个输入源，禁止并行发送 SDK 运动指令。切换前先松开摇杆，按现场规程退回 HOLD（手柄 LB+B，VR X），核对实体停稳。拔线、关闭页面或停止技能都不能保证停稳。异常时使用现场急停。
 
 ## 手柄
 
-先读能力与状态，不要把接管写成默认可跑通的步骤。
-
 ```cpp
 auto& joy = robot.skills().joystick_teleop();
-const auto caps = joy.get_capabilities();
-std::cout << caps.backend << ' ' << caps.mode << ' ' << caps.can_control << '\n';
-if (const auto status = joy.status()) {
-    std::cout << status->phase << '\n';
+if (joy.is_available()) {
+    if (const auto state = joy.status()) {
+        std::cout << state->phase << ' ' << state->connected << ' ' << state->driver << std::endl;
+        if (state->mode_known) {
+            std::cout << state->control_mode << ' ' << state->speed_level << std::endl;
+        }
+    }
 }
 ```
 
-完整方法见 [手柄遥操 JoystickTeleop](./skills/joystick_teleop.md)。
+见[手柄遥操](./skills/joystick_teleop.md)。
 
 ## VR
 

@@ -1,20 +1,20 @@
 ---
-title: Voice Semantics VoiceAiui
+title: Voice AIUI (VoiceAiui)
 status: draft
 description: "VoiceAiui skill reference: transcript, intent, and spoken replies. speak holds speaker with policy reject, a 30000 ms deadline, and cancellation."
 owner: fabot-core
-updated: 2026-12-16
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
 
-# Voice Semantics VoiceAiui
+# Voice AIUI (VoiceAiui)
 
 <ApiHeader
   id="fabot_voice_aiui"
   slots={['robot.skills.voice_aiui']}
   domain="interaction"
-  version="1.0.0"
+  version="1.2.0"
   resource="speaker (reject)"
   importPath="from fabot.skills.voice_aiui import SpeakerList, StatusApplied, SettingsApplied"
   summary="Adds transcript, intent, and spoken replies on top of the voice hardware. Capture and playback of the microphone and speaker stay on the voice capability; this skill owns the semantics."
@@ -26,7 +26,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   ]}
 />
 
-## Core Concepts & Speech Model
+## Core Concepts & Working Model
 
 The skill sits on the `voice` slot. Recognition leaves through two channels. Sending text to be synthesized and played is a cancellable operation that exclusively holds `speaker`.
 
@@ -62,8 +62,8 @@ with Robot.connect() as robot:
 
 ## API Quick Index
 
-| Entry | Kind | Default timeout | Resource | Description |
-|------|------|----------|--------|------|
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
 | [`speak`](#speak) | <ApiBadge kind="operation" /> | `30000 ms` | `speaker` | Spoken reply; cancellable; policy `reject` |
 | [`stop`](#stop) | <ApiBadge kind="command" /> | `1000 ms` | — | Interrupt the current utterance |
 | [`set_speaker`](#set_speaker) | <ApiBadge kind="command" /> | `1000 ms` | — | Select a speaker |
@@ -366,7 +366,7 @@ The only config domain is `aiui`. `get_config()` returns `VoiceAiuiConfig`. Comm
 
 </ApiDetails>
 
-## Status, Faults & Concurrency
+## Status, Faults & Resources
 
 There is no skill-specific fault catalog. `faults()` returns `Faults`. Format records with [Catalogs](../catalogs.md).
 

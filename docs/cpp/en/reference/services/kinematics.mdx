@@ -1,0 +1,242 @@
+---
+title: Kinematics Service (Kinematics)
+status: draft
+description: C++ read-only kinematics and trajectory preview service reference — compute_fk, compute_ik, get_motion_limits, check_collision, validate_trajectory, and L1 / L2 / L3 confidence levels. Accessed via robot.kinematics() or robot.services().kinematics().
+owner: fabot-core
+updated: 2026-12-31
+---
+
+import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
+
+# Kinematics Service (Kinematics)
+
+<ApiHeader
+  id="fabot_kinematics"
+  slots={['robot.kinematics()', 'robot.services().kinematics()']}
+  domain="service"
+  version="1.2.0"
+  importPath="#include <fabot/services.hpp>"
+  summary="C++ read-only kinematics and trajectory preview service: forward/inverse kinematics, motion limits, self and obstacle collision checks, and trajectory validation. Creates no ROS node, acquires no control lock, and sends no motion commands."
+  traits={[
+    { label: '5 Commands · Dual Overloads', kind: 'command' },
+    { label: 'No Operation', kind: 'neutral' },
+    { label: 'No Channel', kind: 'neutral' },
+    { label: 'Start/Stop', kind: 'neutral' },
+  ]}
+/>
+
+## Core Concepts & Working Model
+
+> Since 1.2.0-alpha.4 · All service handles expose `start()`, `stop()`, `restart()`, `status()` and `is_running()`. Dependency and interlock checks still apply. To start dependencies too, use `start(true)`. After checking downstream impact, use `stop(true)` to stop dependents. Check the final result using the operation receipt.
+
+`robot.kinematics()` (equivalent to `robot.services().kinematics()`) is a robot-side read-only kinematics service depending on [Model Service (Urdf)](./urdf.md) and optionally reading [Frame Service (Tf)](./tf.md). It holds no motion locks and sends no commands; active controllers and e-stop states do not block geometric queries.
+
+```mermaid
+flowchart LR
+    Model["Pin snapshot via robot.urdf().load()"] --> Limits["get_motion_limits\\nFetch joint order & bounds"]
+    Limits --> FK["compute_fk / compute_ik\\nFK & IK solving"]
+    Limits --> Col["check_collision\\nSelf & obstacle checks"]
+    Limits --> Traj["validate_trajectory\\nDiscrete limit & collision preview"]
+    FK --> Prov["Check status & provenance.confidence_level"]
+    Col --> Prov
+    Traj --> Prov
+```
+
+- **Units and ordering**: Pin a model snapshot (`model.snapshot`) and order joint vectors strictly by `get_motion_limits().joint_names`. Units are **meters (m)**, **radians (rad)**, and **seconds (s)**.
+- **Supported groups**: Single slots (`left_arm`, `right_arm`, `body`, `head`), `both_arms`, and `whole_body`. For `both_arms`, pass the left goal in `target` and the right goal in the single-element vector `secondary_target` (outputs map to `pose` and `secondary_pose`).
+- **Solver and tolerances**: `solver="auto"` tries adaptive damped least squares (`dls`) first and falls back to bounded projected `bfgs` from the original seed; `"dls"` or `"bfgs"` can also be selected explicitly. Defaults: `1500` iterations, `0.01` damping, `0.0001 m` position and `0.0001 rad` orientation tolerances.
+- **Head coupling and trajectory sampling**: When head coupling is enabled, yaw is bounded to `±80°` and pitch to `-23°..30°`, tightening upper pitch to `14°` when `|yaw| > 40°` (violations report `head_coupling`). `validate_trajectory` requires strictly increasing timestamps and samples linear segments at steps up to `0.025 rad` or `0.005 m`; pass `scene_provided = true` for an empty scene.
+
+## Quick Start
+
+```cpp
+#include <fabot/robot.hpp>
+#include <algorithm>
+#include <iostream>
+#include <vector>
+
+auto model = robot.urdf().load();
+auto& kin = robot.kinematics();
+
+fabot::kinematics::MotionLimitsQuery lim_req;
+lim_req.group = "left_arm";
+lim_req.model_snapshot = model.snapshot;
+const auto limits = kin.get_motion_limits(lim_req);
+
+if (limits.status == fabot::kinematics::SolveStatus::OK) {
+    std::vector<double> q(limits.lower_positions.size(), 0.0);
+    for (std::size_t i = 0; i < q.size(); ++i) {
+        q[i] = std::clamp(0.0, limits.lower_positions[i], limits.upper_positions[i]);
+    }
+    fabot::kinematics::ForwardKinematicsQuery fk_req;
+    fk_req.group = "left_arm";
+    fk_req.joints = q;
+    fk_req.model_snapshot = model.snapshot;
+    const auto fk = kin.compute_fk(fk_req);
+    if (fk.status == fabot::kinematics::SolveStatus::OK && fk.pose) {
+        fabot::kinematics::InverseKinematicsQuery ik_req;
+        ik_req.group = "left_arm";
+        ik_req.target = std::make_unique<fabot::types::Pose3dT>(*fk.pose);
+        ik_req.seed = q;
+        ik_req.solver = "auto";
+        ik_req.model_snapshot = model.snapshot;
+        const auto ik = kin.compute_ik(ik_req);
+        std::cout << ik.used_solver << ' '
+                  << static_cast<int>(ik.provenance->confidence_level) << '\n';
+    }
+}
+```
+
+## API Quick Index
+
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`compute_fk`](#compute_fk) | <ApiBadge kind="command" /> | `10000 ms` | — | Compute forward kinematics for a joint vector |
+| [`compute_ik`](#compute_ik) | <ApiBadge kind="command" /> | `10000 ms` | — | Solve inverse kinematics (`auto`, `dls`, or `bfgs`) |
+| [`get_motion_limits`](#get_motion_limits) | <ApiBadge kind="command" /> | `10000 ms` | — | Query ordered joint names, joint limits, and Cartesian limits |
+| [`check_collision`](#check_collision) | <ApiBadge kind="command" /> | `10000 ms` | — | Check self-collision and root-frame scene obstacles |
+| [`validate_trajectory`](#validate_trajectory) | <ApiBadge kind="command" /> | `10000 ms` | — | Validate limits, kinematics differences, and discrete collisions |
+
+## Methods
+
+> All calls are synchronous and throw `fabot::client::SdkError` on transport failure. Each command provides both a request-struct overload and a convenience overload with a `10000 ms` default timeout.
+
+### compute_fk
+
+<ApiMetaBar kind="command" timeout="10000 ms" />
+
+```cpp
+fabot::kinematics::ForwardKinematicsPose compute_fk(
+    const fabot::kinematics::ForwardKinematicsQuery& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000});
+```
+
+Required fields: `group`, `joints`. Optional: `base_frame`, `tip_frame`, `model_snapshot`. Returns [`ForwardKinematicsPose`](#forwardkinematicspose).
+
+### compute_ik
+
+<ApiMetaBar kind="command" timeout="10000 ms" />
+
+```cpp
+fabot::kinematics::InverseKinematicsSolution compute_ik(
+    const fabot::kinematics::InverseKinematicsQuery& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000});
+```
+
+Required fields: `group`, `target`. Optional: `seed`, `secondary_target`, `base_frame`, `tip_frame`, `solver` (`"auto"` / `"dls"` / `"bfgs"`), `max_iterations` (`1500`), `position_tolerance_m` (`0.0001`), `orientation_tolerance_rad` (`0.0001`), `dls_damping` (`0.01`), `enable_random_restart` (`false`), `check_collision` (`false`), `model_snapshot`. Returns [`InverseKinematicsSolution`](#inversekinematicssolution).
+
+### get_motion_limits
+
+<ApiMetaBar kind="command" timeout="10000 ms" />
+
+```cpp
+fabot::kinematics::GroupMotionLimits get_motion_limits(
+    const fabot::kinematics::MotionLimitsQuery& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000});
+```
+
+Required fields: `group`. Optional: `model_snapshot`. Returns [`GroupMotionLimits`](#groupmotionlimits).
+
+### check_collision
+
+<ApiMetaBar kind="command" timeout="10000 ms" />
+
+```cpp
+fabot::kinematics::CollisionReport check_collision(
+    const fabot::kinematics::CollisionCheckQuery& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000});
+```
+
+Required fields: `group`, `joint_names`, `positions`. Optional: `obstacles`, `scene_provided` (`false`), `check_self` (`true`), `model_snapshot`. Returns [`CollisionReport`](#collisionreport).
+
+### validate_trajectory
+
+<ApiMetaBar kind="command" timeout="10000 ms" />
+
+```cpp
+fabot::kinematics::TrajectoryReport validate_trajectory(
+    const fabot::kinematics::TrajectoryValidationQuery& request,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{10000});
+```
+
+Required fields: `group`, `points` (strictly increasing timestamps). Optional: `obstacles`, `scene_provided` (`false`), `check_limits` (`true`), `check_collision` (`true`), `model_snapshot`. Returns [`TrajectoryReport`](#trajectoryreport).
+
+## Channels
+
+This service exposes no data channels.
+
+## Events
+
+`events()` exposes `fault_changed` and `lifecycle_changed`. Subscribe to model snapshot updates via `robot.events().model_changed(callback)` (see [Robot Entry](../robot.md#urdf) and [Model Service (Urdf)](./urdf.md#model_changed)).
+
+## Types & Enums
+
+### ConfidenceLevel
+
+| Value | Name | Criteria & Usage |
+|-------|------|------------------|
+| `0` | `UNVERIFIABLE` | Required evidence missing or budget exceeded; inspect `detail` |
+| `1` | `L1_GEOMETRIC` | URDF, hard limits, and static calibration |
+| `2` | `L2_CONTROLLER_ALIGNED` | Verified 1.6.37 runtime model with aligned config, TF generation, and live joint limits |
+| `3` | `L3_TRAJECTORY_VALIDATED` | L2 with limits and collision checks enabled and passing; preview only, not a hardware safety guarantee |
+
+### SolveStatus
+
+| Value | Name | Description |
+|-------|------|-------------|
+| `0` | `OK` | Solve or validation passed |
+| `1` | `OUT_OF_REACH` | Target outside workspace |
+| `2` | `JOINT_LIMIT_VIOLATION` | Exceeds joint limits or head coupling |
+| `3` | `SINGULARITY` | Singular pose |
+| `4` | `COLLISION` | Self-collision, obstacle contact, or planning clearance violation |
+| `5` | `NO_CONVERGENCE` | IK did not converge |
+| `6` | `INVALID_GROUP` | Unsupported group |
+| `7` | `SNAPSHOT_MISMATCH` | `model_snapshot` does not match active model |
+| `8` | `UNVERIFIABLE` | Missing scene, geometry, unsupported mesh, or budget exceeded |
+| `9` | `INVALID_INPUT` | Invalid input |
+
+### KinematicsProvenance
+
+Members: `model_snapshot`, `tf_generation`, `config_digest`, `consistency`, `solver_id`, `confidence_level` ([`ConfidenceLevel`](#confidencelevel)).
+
+### ForwardKinematicsPose
+
+Members: `status` (`SolveStatus`), `pose`, `secondary_pose`, `computation_time_ms`, `provenance`, `detail`.
+
+### InverseKinematicsSolution
+
+Members: `status`, `joints`, `used_solver`, `position_error_m`, `orientation_error_rad`, `iterations`, `computation_time_ms`, `provenance`, `detail`.
+
+### GroupMotionLimits
+
+Members: `status`, `group`, `joint_names`, `lower_positions`, `upper_positions`, `max_joint_velocities`, `max_joint_accelerations`, `max_joint_efforts`, `max_joint_jerks`, `max_linear_velocity`, `max_angular_velocity`, `max_linear_acceleration`, `max_angular_acceleration`, `runtime_limits_available`, `provenance`.
+
+### Obstacle
+
+Members: `name`, `shape` (sphere, box, cylinder, capsule), `pose`, `size` (radius for sphere, full lengths for box, radius and length for cylinder/capsule).
+
+### CollisionReport
+
+Members: `status`, `in_collision`, `min_distance_m`, `pairs` (`CollisionPair`: `link_a`, `link_b`, `distance_m`), `provenance`, `detail`.
+
+### TrajectoryPoint
+
+Members: `time_s`, `positions`, `velocities`.
+
+### TrajectoryReport
+
+Members: `status`, `valid`, `detail`, `violations` (`TrajectoryViolation`: `point_index`, `time_s`, `kind`, `joint_or_link`, `detail`), `provenance`.
+
+## Status, Faults & Resources
+
+- Read process state with `status()` and check `is_running()` for a running process.
+- **Concurrency & resources**: Lock-free read-only service; remains available at `L1_GEOMETRIC` even when e-stop is latched.
+- **Common failures**: Reload via `robot.urdf().load()` on `SNAPSHOT_MISMATCH`; inspect `detail` on `UNVERIFIABLE`. Passing preview validation does not constitute a hardware safety guarantee.
+
+## See Also
+
+- [Model Service (Urdf)](./urdf.md): pinned model snapshots and joint metadata
+- [Frame Service (Tf)](./tf.md): static calibration and active TCP frames
+- [Robot Entry](../robot.md): `robot.kinematics()`, `robot.urdf()`, and `robot.events().model_changed`
+- [Platform Services Overview](./index.md)
+- [Python Kinematics Service](../../../python/reference/services/kinematics.md)

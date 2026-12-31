@@ -2,7 +2,7 @@
 title: Usage Overview
 status: draft
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
 # Usage Overview
@@ -44,14 +44,14 @@ Classify, locate and observe failures:
 ### Configuration, Skills & Services
 
 12. [Configuration](./configuration/configuration.md) — robot bindings and capability / skill config domains, CAS conflicts.
-13. [Skills & Extensions](./configuration/skills.md) — six skills on `robot.skills`: multi-camera sync, [frame alignment](../reference/skills/frame_align.md), voice semantics, [joystick teleoperation](../reference/skills/joystick_teleop.md), [VR teleoperation](../reference/skills/vr_teleop.md) and [dataset recording](../reference/skills/dataset_record.md).
-14. [Platform Services](./configuration/services.md) — `ros2`, `obs_collector`, [host](../reference/services/host.md), [tf](../reference/services/tf.md), [urdf](../reference/services/urdf.md), `ocs2`, [`xrt`](../reference/services/xrt.md), and the `environments.ros2` runtime.
+13. [Skills & Extensions](./configuration/skills.md) — five skills on `robot.skills`: [frame alignment](../reference/skills/frame_align.md), voice semantics, [joystick teleoperation](../reference/skills/joystick_teleop.md), [VR teleoperation](../reference/skills/vr_teleop.md) and [dataset recording](../reference/skills/dataset_record.md).
+14. [Platform Services](./configuration/services.md) — [all 14 service handles](../reference/services/index.md), and the `environments.ros2` runtime.
 
 ### Testing, Migration & Background
 
 15. [Mock Testing](./testing/mock.md) — offline development and its limits.
 16. [Migrating from 1.0.x to 1.1.0](./testing/migration.md) — symbol mapping and a checklist for upgrades.
-17. [Robot System Operations & Local Console](../../robot-system/operations.md) — the `fabot` command, the `fabot console` UI and service start/stop; installation, upgrades and configuration live in Getting Started.
+17. [Robot System Operations & Local Console](../../robot-system/operations.md) — the `fabot` command, the `fabot open` UI and service start/stop; installation, upgrades and configuration live in Getting Started.
 
 ## Cheat sheet
 
@@ -65,4 +65,4 @@ Classify, locate and observe failures:
 - **Catch and classify failures**: catch the `FabotError` hierarchy, check `retryable` and follow `trace_id`, see [Error Handling](./diagnostics/errors.md).
 - **Show localized text**: `Catalogs.load()` then `format_error` / `format_log` / `format_fault` / `format_metric`, see [Catalogs](./diagnostics/catalogs.md).
 - **Develop without hardware**: `Robot.mock()`, see [Mock Testing](./testing/mock.md).
-- **Start, stop or inspect the robot system on site**: `fabot start` / `stop` / `status` / `enable` / `disable` and `fabot console`, see [Robot System Operations & Local Console](../../robot-system/operations.md); for installation, upgrades and configuration see [Installing & Upgrading the Robot System](../../robot-system/install.md) and [Configuring the Robot System](../../robot-system/config.md).
+- **Start, stop or inspect the robot system on site**: `fabot start` / `stop` / `status` / `fabot daemon enable` / `fabot daemon disable` and `fabot open`, see [Robot System Operations & Local Console](../../robot-system/operations.md); for installation, upgrades and configuration see [Installing & Upgrading the Robot System](../../robot-system/install.md) and [Configuring the Robot System](../../robot-system/config.md).

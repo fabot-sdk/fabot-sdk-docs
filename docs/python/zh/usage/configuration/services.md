@@ -2,12 +2,14 @@
 title: 平台服务管理
 status: draft
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
 # 平台服务管理
 
-机器人上的平台服务从 `robot.services` 进入。`host`、`ros2`、`obs_collector`、`ocs2`、`xrt` 可以启停并读写配置。`tf` 与 `urdf` 是机器人侧服务，没有进程启停。独立的 Orbbec 相机服务句柄已经不在 SDK 里。
+> 自 1.2.0-alpha.4 起 · 所有服务句柄均提供 `start()`、`stop()`、`restart()`、`status()` 和 `is_running()`。启停仍受依赖和联锁检查约束。
+
+需要连同依赖启动时用 `start(with_deps=True)`。确认下游影响后可用 `stop(cascade=True)` 级联停止。返回操作回执后检查最终结果。
 
 ## 入口与服务列表
 
@@ -20,9 +22,18 @@ updated: 2026-12-24
 | `robot.services.obs_collector` | `fabot_obs_collector` | `ObsCollectorServiceHandle` | `ObsCollectorConfig` |
 | `robot.services.ocs2` | `fabot_ocs2` | `Ocs2ServiceHandle` | `Ocs2Config` |
 | `robot.services.xrt` | `fabot_xrt` | `XrtServiceHandle` | `XrtConfig` |
+| `robot.services.inex` | `fabot_inex` | `InexServiceHandle` | `InexConfig` |
+| `robot.services.media` | `fabot_media` | `MediaServiceHandle` | `MediaConfig` |
+| `robot.services.mediamtx` | `fabot_mediamtx` | `MediamtxServiceHandle` | `MediamtxConfig` |
+| `robot.services.rmw_zenohd` | `fabot_rmw_zenohd` | `RmwZenohdServiceHandle` | `RmwZenohdConfig` |
+| `robot.services.time_sync` | `fabot_time_sync` | `TimeSyncServiceHandle` | `TimeSyncConfig` |
+| `robot.services.vr_video` | `fabot_vr_video` | `VrVideoServiceHandle` | `VrVideoConfig` |
 | `robot.services.host.orbbec_launch_files` | — | 主机服务方法 | `list[HostOrbbecLaunchFile]` |
-| `robot.services.tf` | — | `TfServiceHandle` | — |
-| `robot.services.urdf` | — | `UrdfServiceHandle` | — |
+| `robot.services.tf` | `fabot_tf` | `TfServiceHandle` | `TfConfig` |
+| `robot.services.urdf` | `fabot_urdf` | `UrdfServiceHandle` | `UrdfConfig` |
+| `robot.services.kinematics` | `fabot_kinematics` | `KinematicsServiceHandle` | `KinematicsConfig` |
+
+[`robot.services.inex`](../../reference/services/inex.md) 支持查询监测状态和读写本机 `runtime` 配置。启停规则随场景保存。仅在业务空闲、运控和监测均已停止且没有待生效配置时单独提交。
 
 - `host` 是机器人主机侧的诊断和运控设置暂存入口，见下文「主机服务」。
 - `ros2` 提供节点、话题、服务、动作与参数的查询和调用，见下文「ROS 2 图访问」。
@@ -31,9 +42,10 @@ updated: 2026-12-24
 - `xrt` 是按需启停的头显接收服务，给 VR 技能的机载采集用，见下文「头显接收服务」。
 - 相机 launch 文件用 `robot.services.host.orbbec_launch_files()`，见 [Orbbec 相机 launch 文件](../../reference/services/orbbec_sdk_ros2.md)。
 - `tf` 是机器人侧坐标服务，见下文「坐标服务」。客户端读树用 `robot.frames`。
-- `urdf` 读模型清单和资源片段，见下文「模型资源」。整份模型用 `robot.urdf.load()`。
+- `urdf` 读模型清单、按范围读资源并推送 `model_changed`，见下文「模型与运动学」。整份模型用 `robot.urdf.load()`。
+- `kinematics` 提供只读正逆运动学、限位、碰撞检测与轨迹预演（快捷入口 `robot.kinematics`），见 [kinematics](../../reference/services/kinematics.md)。
 
-下面的 `start` / `stop` / `status` / 配置读写属于 `host`、`ros2`、`obs_collector`、`ocs2`、`xrt`。`tf` 与 `urdf` 没有这些方法。`orbbec_launch_files` 只是主机服务上的查询。
+服务均可读取配置。没有配置域的句柄没有可写参数。
 
 ## 平台操作
 
@@ -176,11 +188,13 @@ print(xrt.status(), xrt.get_config().capture.stop_timeout_ms)
 
 ## 坐标服务
 
-`robot.services.tf` 读写机器人侧坐标：`get_tree`、`lookup_transform`、`set_frame`、`remove_frame`、`set_tool`、`apply_calibration`、`dynamic_stream`。它没有进程启停。客户端的 `robot.frames` 是另一套入口，见 [坐标系](../../reference/frames.md) 与 [tf](../../reference/services/tf.md)。
+`robot.services.tf` 读写机器人侧坐标：`get_tree`、`lookup_transform`、`set_frame`、`remove_frame`、`set_tool`、`apply_calibration`、`dynamic_stream`。客户端的 `robot.frames` 是另一套入口，见 [坐标系](../../reference/frames.md) 与 [tf](../../reference/services/tf.md)。
 
-## 模型资源
+## 模型与运动学
 
-`robot.services.urdf` 用 `get_manifest()` 拿清单，用 `read_resource()` 按范围读资源。整份模型走客户端 `robot.urdf.load()`，见 [urdf](../../reference/services/urdf.md)。
+`robot.services.urdf` 用 `get_manifest()` / `query_manifest()` 拿清单，用 `read_resource()` 按范围读资源，并通过 `model_changed()` 推送模型切换。整份模型与缓存走客户端 `robot.urdf.info()` / `robot.urdf.load()` 与 `robot.events.model_changed`，见 [urdf](../../reference/services/urdf.md)。
+
+`robot.kinematics`（等价 `robot.services.kinematics`）基于固定模型快照提供只读 `compute_fk`、`compute_ik`、`get_motion_limits`、`check_collision` 与 `validate_trajectory`，不请求控制锁，见 [kinematics](../../reference/services/kinematics.md)。
 
 ## 运行环境配置
 

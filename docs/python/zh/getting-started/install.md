@@ -2,7 +2,7 @@
 title: 安装 Python SDK
 status: draft
 owner: fabot-core
-updated: 2026-12-16
+updated: 2026-12-29
 ---
 
 # 安装 Python SDK
@@ -44,7 +44,8 @@ $ pip install fabot-sdk
 
 | 依赖 | 版本约束 | 说明 |
 |------|----------|------|
-| `flatbuffers` | 精确锁定（`==23.5.26`） | 请求 / 响应与通道帧的序列化格式 |
+| `flatbuffers` | 精确锁定（`==25.12.19`） | 请求 / 响应与通道帧的序列化格式 |
+| `iceoryx2` | `==0.10.1` | 仅 Linux x86_64 默认安装，用于本机共享内存通信 |
 | `eclipse-zenoh` | 精确锁定（`==1.6.2`） | 与机器人控制面通信，必须与机器人端同版本家族 |
 | `PyYAML` | 不锁定 | 配置文件读写（`from_yaml` / `to_yaml`） |
 

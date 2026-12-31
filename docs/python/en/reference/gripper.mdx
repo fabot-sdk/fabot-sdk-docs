@@ -1,9 +1,9 @@
 ---
 title: Gripper
 status: draft
-description: "Gripper reference: normalized opening, joint sample, velocity and force limits, acceleration/jerk/default duration, servo, and two motion Operations. robot.left_gripper and robot.right_gripper share one API. Moves take resource gripper (queue) and have no server deadline."
+description: "Gripper reference: normalized opening, joint sample, velocity and force limits, acceleration/jerk/default duration, servo, and three motion Operations. robot.left_gripper and robot.right_gripper share one API. Moves take resource gripper (queue) and have no server deadline."
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,13 +14,13 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="gripper"
   slots={['robot.left_gripper', 'robot.right_gripper']}
   domain="motion"
-  version="1.1.0"
+  version="1.2.0"
   resource="gripper (queue)"
   importPath="from fabot.capabilities.gripper import JointMove, OpeningMove"
   summary="One-DOF two-finger gripper: read opening and joint state, set velocity, force, acceleration, jerk, and the default duration, then servo or run a timed opening or joint move. Left and right share the API and keep separate locks."
   traits={[
-    { label: '14 Commands', kind: 'command' },
-    { label: '2 Operations', kind: 'operation' },
+    { label: '15 Commands', kind: 'command' },
+    { label: '3 Operations', kind: 'operation' },
     { label: '2 Channels', kind: 'channel' },
     { label: 'no status()', kind: 'neutral' },
   ]}
@@ -28,13 +28,13 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
 
 ## Core Concepts & Working Model
 
-`robot.left_gripper` and `robot.right_gripper` each own a `gripper` lock, so the two sides can move together. Moves on one side run in submission order. Reads, limit commands, and servo calls stay outside the lock.
+`robot.left_gripper` and `robot.right_gripper` each own a `gripper` lock, so the two sides can move together. Moves on one side run in submission order. Servo calls use that resource. Reads and limits do not.
 
 ```mermaid
 flowchart LR
     Read["Opening, joint, and limits\nCommand · no lock"] --> Act["Gripper actuator"]
-    Servo["servo_opening / servo_joint\nCommand · no lock"] --> Act
-    Motion["move_opening / move_joint\nOperation"] --> Queue["Resource gripper (queue)"]
+    Servo["servo_opening / servo_joint / servo_position\nCommand · gripper"] --> Act
+    Motion["move_opening / move_joint / move_position\nOperation"] --> Queue["Resource gripper (queue)"]
     Queue --> Act
     Act --> Streams["opening / joint channels"]
 ```
@@ -44,7 +44,7 @@ flowchart LR
 - **No mode switch**: an opening move does not require a particular controller mode. Any confirmed controller state is accepted as long as gripper joint feedback is present.
 - **Units and timing**: the velocity limit and `velocity` under `mode=VELOCITY` are normalized opening per second, in **(0, 1]**. Acceleration and jerk are rate limits on that same axis. `default_duration`, `duration`, and `wait_timeout` are seconds. `TimingMode.DEFAULT` (`0`) uses the slot limits and the default duration; `DURATION` requires `duration > 0`; `VELOCITY` requires `velocity > 0`.
 - **What `0.0` means**: `tolerance == 0` and `wait_timeout == 0` use the slot default. `duration` is the trajectory length and applies only under `DURATION`. It is not the wait budget. The wait budget is `wait_timeout`.
-- **Two clocks**: `timeout_ms` bounds one RPC. Velocity and force accessors default to **8000 ms**. The other scalar commands default to **1000 ms**. The two motion Operations have **no** `default_timeout_ms`. Client waiting is a separate `wait()` / `get()` timeout.
+- **Two clocks**: `timeout_ms` bounds one RPC. Velocity and force accessors default to **8000 ms**. The other scalar commands default to **1000 ms**. The three motion Operations have **no** `default_timeout_ms`. Client waiting is a separate `wait()` / `get()` timeout.
 - **No status bag**: there is no `status()`. Read opening with [`get_opening()`](#get_opening) or the [`opening`](#opening) channel.
 
 Documented field names are snake_case (`stamp_ns`, `wait_timeout`). The same objects also accept camelCase aliases (`stampNs`, `waitTimeout`).
@@ -74,23 +74,25 @@ with Robot.connect() as robot:
 
 ### Opening, Joint, and Limits
 
-| Entry | Kind | Default timeout | Description |
-|-------|------|-----------------|-------------|
-| [`get_opening`](#get_opening) | <ApiBadge kind="command" /> | `1000 ms` | Current opening; `Float64` unwrapped to `float` |
-| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | [`JointState`](./types.md) sample |
-| [Velocity and force limits](#limit-accessors) | <ApiBadge kind="command" /> | `8000 ms` | `get`/`set` of `_velocity_limit` and `_force_limit` |
-| [Acceleration, jerk, and default duration](#limit-accessors) | <ApiBadge kind="command" /> | `1000 ms` | The other three scalar pairs |
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`get_opening`](#get_opening) | <ApiBadge kind="command" /> | `1000 ms` | — | Current opening; `Float64` unwrapped to `float` |
+| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | — | [`JointState`](./types.md) sample |
+| [Velocity and force limits](#limit-accessors) | <ApiBadge kind="command" /> | `8000 ms` | — | `get`/`set` of `_velocity_limit` and `_force_limit` |
+| [Acceleration, jerk, and default duration](#limit-accessors) | <ApiBadge kind="command" /> | `1000 ms` | — | The other three scalar pairs |
 
 ### Servo, Moves, Channels, and Events
 
-| Entry | Kind | Timeout / deadline | Resource | Description |
-|-------|------|--------------------|----------|-------------|
-| [`servo_opening`](#servo_opening) | <ApiBadge kind="command" /> | `timeout_ms=1000` | — | One opening target; returns the applied value |
-| [`servo_joint`](#servo_joint) | <ApiBadge kind="command" /> | `timeout_ms=1000` | — | One joint target; returns `list[float]` |
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`servo_opening`](#servo_opening) | <ApiBadge kind="command" /> | `timeout_ms=1000` | `gripper` | One opening target; returns the applied value |
+| [`servo_joint`](#servo_joint) | <ApiBadge kind="command" /> | `timeout_ms=1000` | `gripper` | One joint target; returns `list[float]` |
 | [`move_opening`](#move_opening) | <ApiBadge kind="operation" /> | no `default_timeout_ms` | `gripper` | Normalized opening move |
 | [`move_joint`](#move_joint) | <ApiBadge kind="operation" /> | no `default_timeout_ms` | `gripper` | One joint value, length must be 1 |
 | [`opening`](#opening) / [`joint`](#joint) | <ApiBadge kind="channel" /> | — | — | Opening stream and joint stream |
 | [`fault_changed`](#events) / [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | — | No module-specific event |
+| [`servo_position`](#servo_position) | <ApiBadge kind="command" /> | `1000 ms` | `gripper` | Send a physical gripper position within model travel |
+| [`move_position`](#move_position) | <ApiBadge kind="operation" /> | — | gripper | Move the gripper to a physical position and monitor arrival |
 
 ## Proxy Properties
 
@@ -100,7 +102,7 @@ with Robot.connect() as robot:
 |----------|------|-------------|
 | `side` | `str` | `"left"` or `"right"` |
 
-## Methods & Operations
+## Methods
 
 > Parameters after `*` are keyword-only. Setters return the value the controller actually applied.
 
@@ -126,7 +128,7 @@ Read the joint sample. On the current actuator, `positions[0]` equals [`get_open
 get_joint(*, timeout_ms: int = 1000) -> JointState
 ```
 
-**Returns**: [`JointState`](./types.md) (`positions` / `velocities` / `efforts` / `stamp_ns`)
+**Returns**: [`JointState`](./types.md) (`names` / `positions` / `velocities` / `efforts` / `stamp_ns`)
 
 ### Limit Accessors
 
@@ -156,7 +158,7 @@ force = robot.left_gripper.get_force_limit()
 
 <ApiMetaBar kind="command" timeout="1000 ms" />
 
-Send one opening target and return the applied value. The call does not take the `gripper` lock and does not open a session.
+Send one opening target and return the applied value. This call takes the `gripper` resource without opening a session.
 
 ```python
 servo_opening(value: float, *, timeout_ms: int = 1000) -> float
@@ -199,6 +201,8 @@ Both calls return a handle immediately, take this side's `gripper` lock with pol
 :::
 
 #### move_opening
+
+Cancellation, emergency stop or deactivation invalidates the previous target. Completion and stall detection each require two distinct fresh feedback samples from this gripper.
 
 <ApiMetaBar kind="operation" resource="gripper · queue" cancellable />
 
@@ -249,6 +253,24 @@ move_joint(
 | `target` | `Doubles` | <ApiBadge kind="required" /> | `values` length must be 1; a `list[float]` is accepted |
 
 **Returns**: `MoveJointOperation`. Request fields are [`JointMove`](#jointmove).
+
+### Controller targets and motion
+
+#### servo_position
+
+Development builds after 1.2.0-alpha.5 · Send a physical gripper position within model travel. Use this for positions read from `get_joint()`. `servo_joint` still takes normalized values.
+
+```python
+servo_position(value: float, *, timeout_ms: int = 1000) -> float
+```
+
+#### move_position
+
+Development builds after 1.2.0-alpha.5 · Move the gripper to a physical position and monitor arrival. Tolerance uses the same unit. `move_joint` still takes normalized values.
+
+```python
+move_position(target: float, *, tolerance: float = 0.0, wait_timeout: float = 0.0) -> MovePositionOperation
+```
 
 ## Channels
 
@@ -323,7 +345,7 @@ Request for `move_joint`. `target` defaults to empty and must be set, with `valu
 | `target` | `Doubles \| None` | `None` | Joint target |
 | `tolerance` / `wait_timeout` / `mode` / `velocity` / `acceleration` / `jerk` / `duration` | same as [`OpeningMove`](#openingmove) | same | Timing fields match the opening move |
 
-## Status, Faults & Concurrency
+## Status, Faults & Resources
 
 ### Status Bag
 
@@ -333,7 +355,7 @@ This module has **no `status()`**, and the robot-wide aggregate has no gripper b
 
 | Resource | Policy | Holders | Lock-free |
 |----------|--------|---------|-----------|
-| `gripper` | `queue` | `move_opening`, `move_joint` | Every Command, including both servo calls and every limit accessor |
+| `gripper` | `queue` | `move_*` / `servo_opening` / `servo_joint` / `servo_position` | Other commands and channels |
 
 Each side holds its own `gripper` lock. Later moves on the same gripper wait. `cancel()` aborts a running Operation.
 

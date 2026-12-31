@@ -2,41 +2,27 @@
 title: Teleop example
 status: draft
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-29
 ---
 
 # Teleop example
 
-The former `teleop` capability slot has been removed. Joystick teleop uses `robot.skills.joystick_teleop`. VR teleop uses `robot.skills.vr_teleop`. See [Teleop](../reference/teleop.md).
+> Joystick and VR share a target manager. Use one input source at a time and never send concurrent SDK motion commands. Release the sticks, return to HOLD per site procedure (LB+B on the gamepad or X in VR) and verify physical standstill before switching. Unplugging, closing the page or stopping the skill cannot guarantee a stop. Use the site emergency stop in an emergency.
 
-Preview does not send motion commands. Real-robot follow is off by default. The examples below read capabilities and status, and may open a preview session. Takeover steps need on-site authorization and are not a default runnable path.
-
-## Read joystick capabilities and status
+## Read joystick status
 
 ```python
 from fabot import Robot
 
-with Robot.connect("127.0.0.1", 7557) as robot:
+with Robot.connect() as robot:
     joy = robot.skills.joystick_teleop
-    if not joy.is_available:
-        raise RuntimeError("joystick_teleop unavailable")
-    caps = joy.get_capabilities()
-    print(caps.backend, caps.mode, caps.canControl, caps.reason)
-    print(joy.status())
+    if joy.is_available:
+        state = joy.status()
+        if state is not None:
+            print(state.phase, state.connected, state.driver)
+            if state.mode_known:
+                print(state.control_mode, state.speed_level)
 ```
-
-## Open a joystick preview session
-
-`start` requires `backend` and `mode` from `get_capabilities()`. This step only opens preview.
-
-```python
-caps = robot.skills.joystick_teleop.get_capabilities()
-op = robot.skills.joystick_teleop.start(backend=caps.backend or "", mode=caps.mode or "")
-info = op.wait(timeout=15.0)
-print(info.sessionId if info else None)
-```
-
-`enable` requests takeover. Real-robot follow is off by default; call it only with on-site authorization.
 
 ## Read VR capabilities and capture status
 
@@ -58,15 +44,20 @@ with Robot.connect("127.0.0.1", 7557) as robot:
 `open_session` requires `protocol_major`. The default `requested_grant` is preview.
 
 ```python
-caps = robot.skills.vr_teleop.get_capabilities()
-op = robot.skills.vr_teleop.open_session(protocol_major=caps.protocolMajor)
-opened = op.wait(timeout=15.0)
-print(opened.sessionId if opened else None)
-if opened is not None:
-    robot.skills.vr_teleop.close_session(session_id=opened.sessionId or "")
+from fabot import Robot
+
+with Robot.connect() as robot:
+    vr = robot.skills.vr_teleop
+    caps = vr.get_capabilities()
+    opened = vr.open_session(protocol_major=caps.protocolMajor).wait(timeout=15.0)
+    if opened is not None:
+        try:
+            print(opened.snapshot.phase)
+        finally:
+            vr.close_session(session_id=opened.sessionId)
 ```
 
-`acquire_control` and `request_follow` need on-site authorization. Onboard PICO preview needs `robot.services.xrt`.
+Onboard PICO preview requires XRT. Leave `execution_path` at its default for preview.
 
 ## See also
 

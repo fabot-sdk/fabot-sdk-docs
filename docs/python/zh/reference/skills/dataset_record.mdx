@@ -1,12 +1,12 @@
 ---
 title: 数据集录制 DatasetRecord
 status: draft
-description: 数据集录制技能参考：入口 robot.skills.dataset_record。只读传感器与对齐视图，不发运动指令。全部入口是 Command，另有 progress / episode_committed / episode_rejected 三条通道。
+description: 按数据集直接录制、回放和管理录制段。
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
-import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
 
 # 数据集录制 DatasetRecord
 
@@ -14,243 +14,263 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="fabot_dataset_record"
   slots={['robot.skills.dataset_record']}
   domain="perception"
-  version="1.2.0"
+  version="6.0.0"
   importPath="from fabot.skills.dataset_record import DatasetRecord, DatasetRecordConfig"
-  summary="按帧对齐视图录制数据集。只读传感器，不发运动指令。开会话、分段与查询都是 Command。"
-  traits={[
-    { label: '19 Commands', kind: 'command' },
-    { label: '无 Operation', kind: 'neutral' },
-    { label: '3 Channels', kind: 'channel' },
-    { label: '支持 status()', kind: 'property' },
-  ]}
+  summary="按数据集直接录制、回放和管理录制段。"
+  traits={[{ label: "19 Commands · 3 Channels", kind: "command" }]}
 />
 
 ## 核心概念与工作模型
 
-录制依赖 [帧对齐](./frame_align.md) 的视图。配方里的 `align_view_id` 指向视图 id，默认配方 `bimanual_720p_h264` 使用 `vla_bimanual`。录制端只读传感器和对齐结果，不发运动指令，也不改遥操或急停。
+> 自 1.2.0-alpha.4 起
+
+`robot.skills.dataset_record`
+
+6.0 按 `dataset_id` 录制，每次只录一段。用返回的段 ID 停录、切段或放弃。请同步更新 SDK、控制台和录制工具，新录制使用新的数据集 ID。
 
 ```mermaid
 flowchart LR
-    Align["frame_align 视图"] --> Session["open_session"]
-    Session --> Episode["start_episode"]
-    Episode --> Stop["stop_episode"]
-    Stop --> Query["list_episodes"]
-    Session --> Close["close_session"]
+    warmup -.-> start_episode --> stop_episode --> list_episodes
+    start_episode --> split_episode --> stop_episode
 ```
-
-- **没有 Operation，也不占用资源锁。**
-- **一次只能打开一个会话。** 首次打开可创建数据集，也可先 [`create_dataset`](#create_dataset)。
-- **停止返回表示请求已受理。** 最终提交或驳回看 `progress`、`episode_committed`、`episode_rejected`，或再查 [`get_diagnostics`](#get_diagnostics)。
-- **`capture_mode`** 常用取值是 `manual_episode`、`continuous_segmented`、`ring_trigger`。空串使用技能默认。
 
 ## 快速上手
 
-```python
-from fabot import Robot
+以下示例会在机器人上写入短录制段。开始前先确认 [FrameAlign](./frame_align.md) 数据源有新帧，且磁盘空间充足。实际采集时，在开录与停录之间完成采集任务。
 
-with Robot.connect() as robot:
-    rec = robot.skills.dataset_record
-    rec.open_session(dataset_id="cups", task="把杯子放进托盘")
-    try:
-        rec.start_episode()
-        input("演示结束后按回车")
-        rec.stop_episode(outcome="success")
-    finally:
-        report = rec.close_session()
-    print(report.committed, report.lastError)
-    print(rec.list_episodes(dataset_id="cups", status="COMMITTED").json)
+```python
+rec = robot.skills.dataset_record
+started = rec.start_episode(dataset_id="cups")
+try:
+    print(rec.get_diagnostics().frames)
+finally:
+    rec.stop_episode(expected_episode_id=started.episodeId)
 ```
 
 ## API 速查索引
 
-| 入口 | 类型 | 默认超时 | 说明 |
-|------|------|----------|------|
-| [`open_session`](#open_session) | <ApiBadge kind="command" /> | `5000 ms` | 打开录制会话 |
-| [`close_session`](#close_session) | <ApiBadge kind="command" /> | `30000 ms` | 关闭会话并排空队列 |
-| [`start_episode`](#start_episode) | <ApiBadge kind="command" /> | `5000 ms` | 开始一段 |
-| [`stop_episode`](#stop_episode) | <ApiBadge kind="command" /> | `5000 ms` | 停止并提交本段 |
-| [`split_episode`](#split_episode) | <ApiBadge kind="command" /> | `5000 ms` | 切到下一段 |
-| [`discard_episode`](#discard_episode) | <ApiBadge kind="command" /> | `5000 ms` | 放弃本段 |
-| [`delete_last_episode`](#delete_last_episode) | <ApiBadge kind="command" /> | `5000 ms` | 软删除最近有效段 |
-| [`mark_segment`](#mark_segment) | <ApiBadge kind="command" /> | `5000 ms` | 标记区间 |
-| [`get_diagnostics`](#get_diagnostics) | <ApiBadge kind="command" /> | `5000 ms` | 读取录制进度 |
-| [`get_storage_summary`](#get_storage_summary) | <ApiBadge kind="command" /> | `5000 ms` | 存储概况 |
-| [`list_datasets`](#list_datasets) | <ApiBadge kind="command" /> | `5000 ms` | 列出数据集 |
-| [`get_dataset`](#get_dataset) | <ApiBadge kind="command" /> | `5000 ms` | 读取一个数据集 |
-| [`list_episodes`](#list_episodes) | <ApiBadge kind="command" /> | `5000 ms` | 列出分段 |
-| [`get_episode`](#get_episode) | <ApiBadge kind="command" /> | `5000 ms` | 读取一段 |
-| [`create_dataset`](#create_dataset) | <ApiBadge kind="command" /> | `5000 ms` | 创建数据集 |
-| [`annotate_episode`](#annotate_episode) | <ApiBadge kind="command" /> | `5000 ms` | 标注一段 |
-| [`delete_episode`](#delete_episode) | <ApiBadge kind="command" /> | `5000 ms` | 软删除一段 |
-| [`restore_episode`](#restore_episode) | <ApiBadge kind="command" /> | `5000 ms` | 恢复软删除 |
-| [`purge_quarantine`](#purge_quarantine) | <ApiBadge kind="command" /> | `5000 ms` | 清理隔离文件 |
-| [`progress`](#progress) | <ApiBadge kind="channel" /> | — | 录制进度 |
-| [`episode_committed`](#episode_committed) | <ApiBadge kind="channel" /> | — | 分段已提交 |
-| [`episode_rejected`](#episode_rejected) | <ApiBadge kind="channel" /> | — | 分段被驳回 |
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`warmup`](#warmup) | <ApiBadge kind="command" /> | `5000 ms` | — | 预热相机，不建库或持有写锁 |
+| [`start_episode`](#start_episode) | <ApiBadge kind="command" /> | `5000 ms` | — | 开始录制一段 |
+| [`stop_episode`](#stop_episode) | <ApiBadge kind="command" /> | `5000 ms` | — | 请求停录 |
+| [`split_episode`](#split_episode) | <ApiBadge kind="command" /> | `5000 ms` | — | 结束当前段并开始下一段 |
+| [`discard_current`](#discard_current) | <ApiBadge kind="command" /> | `5000 ms` | — | 核对数据集和段 ID 后放弃当前段 |
+| [`get_diagnostics`](#get_diagnostics) | <ApiBadge kind="command" /> | `5000 ms` | — | 查询录制进度与质量 |
+| [`get_storage_summary`](#get_storage_summary) | <ApiBadge kind="command" /> | `5000 ms` | — | 查看存储占用 |
+| [`list_datasets`](#list_datasets) | <ApiBadge kind="command" /> | `5000 ms` | — | 分页列出数据集 |
+| [`get_dataset`](#get_dataset) | <ApiBadge kind="command" /> | `5000 ms` | — | 查询数据集 |
+| [`create_dataset`](#create_dataset) | <ApiBadge kind="command" /> | `5000 ms` | — | 创建数据集 |
+| [`list_episodes`](#list_episodes) | <ApiBadge kind="command" /> | `5000 ms` | — | 按状态和质量筛选录制段 |
+| [`get_episode`](#get_episode) | <ApiBadge kind="command" /> | `5000 ms` | — | 读取段详情 |
+| [`delete_last_episode`](#delete_last_episode) | <ApiBadge kind="command" /> | `5000 ms` | — | 删除最近一段 |
+| [`delete_episode`](#delete_episode) | <ApiBadge kind="command" /> | `5000 ms` | — | 软删除指定段 |
+| [`restore_episode`](#restore_episode) | <ApiBadge kind="command" /> | `5000 ms` | — | 恢复已软删除的段 |
+| [`purge_quarantine`](#purge_quarantine) | <ApiBadge kind="command" /> | `5000 ms` | — | 永久清理隔离区 |
+| [`delete_vr_episode`](#delete_vr_episode) | <ApiBadge kind="command" /> | `5000 ms` | — | 空闲时软删除最近用 VR 快捷键停止的合格段 |
+| [`read_frames`](#read_frames) | <ApiBadge kind="command" /> | `15000 ms` | — | 分页读取同步帧 |
+| [`read_recording`](#read_recording) | <ApiBadge kind="command" /> | `10000 ms` | — | 分块读取 MCAP |
+| [`progress`](#progress) | <ApiBadge kind="channel" /> | — | — | 录制进度 |
+| [`episode_committed`](#episode_committed) | <ApiBadge kind="channel" /> | — | — | 录制段已提交 |
+| [`episode_rejected`](#episode_rejected) | <ApiBadge kind="channel" /> | — | — | 录制段被拒绝 |
 
 ## 方法
 
-> `*` 之后的参数只能按关键字传入。开会话、分段与查询都是 Command。
+### warmup
 
-### open_session
+1.2.0-alpha.5 之后的开发版本 · 手动对齐时，预热和开录前请确认每路录制源都在 [FrameAlign](./frame_align.md#framealignconfig) 的 `sources` 中。控制台会拦截未绑定的相机，请先绑定或取消勾选。
 
-<ApiMetaBar kind="command" timeout="5000 ms" />
-
-```python
-open_session(*, dataset_id: str, profile_id: str = "", capture_mode: str = "", task: str = "", timeout_ms: int = 5000) -> Progress
-```
-
-**返回**：[`Progress`](#progress-1)
-
-### close_session
-
-<ApiMetaBar kind="command" timeout="30000 ms" />
+<ApiMetaBar kind="command" />
 
 ```python
-close_session(*, timeout_ms: int = 30000) -> Progress
+warmup(*, dataset_id: str, sources_json: str = "", capture_mode: str = "", metadata_json: str = "", timeout_ms: int = 5000) -> Progress
 ```
+
+预热相机，不建库或持有写锁。 预触发模式下约每 2 秒用相同参数预热一次，直至开录。
 
 ### start_episode
 
-<ApiMetaBar kind="command" timeout="5000 ms" />
+<ApiMetaBar kind="command" />
 
 ```python
-start_episode(*, task: str = "", tags_json: str = "", metadata_json: str = "", expected_session_id: str = "", timeout_ms: int = 5000) -> Progress
+start_episode(*, dataset_id: str, sources_json: str = "", capture_mode: str = "", metadata_json: str = "", timeout_ms: int = 5000) -> Progress
 ```
+
+省略 `sources_json` 默认录制头部和双腕彩色相机以及双臂关节反馈。显式列表替换默认选择，至少一路，例如 `["head_camera/color","left_arm/joints"]`。可只录动作目标，导出 LeRobot 训练数据还需状态流。帧率跟随 `alignment.fps`。
 
 ### stop_episode
 
-<ApiMetaBar kind="command" timeout="5000 ms" />
+<ApiMetaBar kind="command" />
 
 ```python
-stop_episode(*, outcome: str = "", stop_source: str = "", expected_session_id: str = "", expected_episode_id: str = "", timeout_ms: int = 5000) -> Progress
+stop_episode(*, stop_source: str = "", expected_episode_id: str = "", interruption: str = "", timeout_ms: int = 5000) -> Progress
 ```
+
+请求停录。 请求受理后，以提交或拒绝通知及数据集清单确认最终结果。
 
 ### split_episode
 
-<ApiMetaBar kind="command" timeout="5000 ms" />
+<ApiMetaBar kind="command" />
 
 ```python
-split_episode(*, task: str = "", tags_json: str = "", metadata_json: str = "", expected_session_id: str = "", timeout_ms: int = 5000) -> Progress
+split_episode(*, metadata_json: str = "", expected_episode_id: str = "", timeout_ms: int = 5000) -> Progress
 ```
 
-### discard_episode
+结束当前段并开始下一段。
 
-<ApiMetaBar kind="command" timeout="5000 ms" />
+### discard_current
+
+<ApiMetaBar kind="command" />
 
 ```python
-discard_episode(*, timeout_ms: int = 5000) -> Progress
+discard_current(*, dataset_id: str, expected_episode_id: str, timeout_ms: int = 5000) -> Progress
 ```
 
-### delete_last_episode
-
-<ApiMetaBar kind="command" timeout="5000 ms" />
-
-```python
-delete_last_episode(*, timeout_ms: int = 5000) -> Metadata
-```
-
-### mark_segment
-
-<ApiMetaBar kind="command" timeout="5000 ms" />
-
-`kind` 必填。同一类别传 `finish=True` 结束区间。
-
-```python
-mark_segment(*, kind: str, label: str = "", finish: bool = False, timeout_ms: int = 5000) -> Progress
-```
+核对数据集和段 ID 后放弃当前段。
 
 ### get_diagnostics
 
-<ApiMetaBar kind="command" timeout="5000 ms" />
+<ApiMetaBar kind="command" />
 
 ```python
 get_diagnostics(*, timeout_ms: int = 5000) -> Progress
 ```
 
+查询录制进度与质量。
+
 ### get_storage_summary
 
-<ApiMetaBar kind="command" timeout="5000 ms" />
+<ApiMetaBar kind="command" />
 
 ```python
 get_storage_summary(*, timeout_ms: int = 5000) -> Metadata
 ```
 
+查看存储占用。
+
 ### list_datasets
 
-<ApiMetaBar kind="command" timeout="5000 ms" />
+<ApiMetaBar kind="command" />
 
 ```python
 list_datasets(*, offset: int = 0, limit: int = 20, timeout_ms: int = 5000) -> Metadata
 ```
 
+分页列出数据集。
+
 ### get_dataset
 
-<ApiMetaBar kind="command" timeout="5000 ms" />
+<ApiMetaBar kind="command" />
 
 ```python
 get_dataset(*, dataset_id: str, timeout_ms: int = 5000) -> Metadata
 ```
 
-### list_episodes
+查询数据集。
 
-<ApiMetaBar kind="command" timeout="5000 ms" />
+### create_dataset
+
+<ApiMetaBar kind="command" />
 
 ```python
-list_episodes(*, dataset_id: str, offset: int = 0, limit: int = 20, session_id: str = "", status: str = "", quality: str = "", outcome: str = "", task: str = "", timeout_ms: int = 5000) -> Metadata
+create_dataset(*, dataset_id: str, timeout_ms: int = 5000) -> Metadata
 ```
+
+创建数据集。
+
+### list_episodes
+
+<ApiMetaBar kind="command" />
+
+```python
+list_episodes(*, dataset_id: str, offset: int = 0, limit: int = 20, status: str = "", quality: str = "", timeout_ms: int = 5000) -> Metadata
+```
+
+按状态和质量筛选录制段。
 
 ### get_episode
 
-<ApiMetaBar kind="command" timeout="5000 ms" />
+<ApiMetaBar kind="command" />
 
 ```python
 get_episode(*, dataset_id: str, episode_id: str, timeout_ms: int = 5000) -> Metadata
 ```
 
-### create_dataset
+读取段详情。
 
-<ApiMetaBar kind="command" timeout="5000 ms" />
+### delete_last_episode
 
-```python
-create_dataset(*, dataset_id: str, task: str = "", tags_json: str = "", timeout_ms: int = 5000) -> Metadata
-```
-
-### annotate_episode
-
-<ApiMetaBar kind="command" timeout="5000 ms" />
+<ApiMetaBar kind="command" />
 
 ```python
-annotate_episode(*, dataset_id: str, episode_id: str, patch_json: str, expected_revision: int = 0, timeout_ms: int = 5000) -> Metadata
+delete_last_episode(*, dataset_id: str, timeout_ms: int = 5000) -> Metadata
 ```
+
+删除最近一段。
 
 ### delete_episode
 
-<ApiMetaBar kind="command" timeout="5000 ms" />
+<ApiMetaBar kind="command" />
 
 ```python
 delete_episode(*, dataset_id: str, episode_id: str, timeout_ms: int = 5000) -> Metadata
 ```
 
+软删除指定段。
+
 ### restore_episode
 
-<ApiMetaBar kind="command" timeout="5000 ms" />
+<ApiMetaBar kind="command" />
 
 ```python
 restore_episode(*, dataset_id: str, episode_id: str, timeout_ms: int = 5000) -> Metadata
 ```
 
+恢复已软删除的段。
+
 ### purge_quarantine
 
-<ApiMetaBar kind="command" timeout="5000 ms" />
+<ApiMetaBar kind="command" />
 
 ```python
 purge_quarantine(*, dataset_id: str, timeout_ms: int = 5000) -> Metadata
 ```
 
-## 数据通道
+永久清理隔离区。
 
-`qos_profile` 默认 `"latest"`。`next()` 默认等待 5 秒。
+### delete_vr_episode
+
+<ApiMetaBar kind="command" />
+
+```python
+delete_vr_episode(*, dataset_id: str, expected_episode_id: str, timeout_ms: int = 5000) -> Metadata
+```
+
+空闲时软删除最近用 VR 快捷键停止的合格段。
+
+### read_frames
+
+控制台实时录制和回放的 3D 视图在仅有机械臂反馈时也显示头部。同帧缺失的头部关节以零位示意，右下角会提示。示意值不会写入录制数据。
+
+<ApiMetaBar kind="command" />
+
+```python
+read_frames(*, dataset_id: str, episode_id: str, expected_revision: int, start: int = 0, count: int = 1, full_resolution: bool = False, timeout_ms: int = 15000) -> Metadata
+```
+
+分页读取同步帧。 仅限已提交段，提供非零 `expected_revision`。每页 1–30 帧，按实际返回数推进。旧 H.264 视频色度严重截断时预览显示灰度，原始文件不变。
+
+### read_recording
+
+<ApiMetaBar kind="command" />
+
+```python
+read_recording(*, dataset_id: str, episode_id: str, expected_revision: int, offset: int = 0, length: int = 1048576, timeout_ms: int = 10000) -> RecordingChunk
+```
+
+分块读取 MCAP。 指定已提交段的非零修订号，每次最多 1 MiB，按已读字节推进 `offset` 至 `size`。
+
+## 数据通道
 
 ### progress
 
@@ -260,7 +280,7 @@ purge_quarantine(*, dataset_id: str, timeout_ms: int = 5000) -> Metadata
 progress(qos_profile: str = "latest") -> ProgressChannel
 ```
 
-载荷是 [`Progress`](#progress-1)。
+录制进度。
 
 ### episode_committed
 
@@ -270,7 +290,7 @@ progress(qos_profile: str = "latest") -> ProgressChannel
 episode_committed(qos_profile: str = "latest") -> EpisodeCommittedChannel
 ```
 
-载荷是 [`EpisodeResult`](#episoderesult)。
+录制段已提交。
 
 ### episode_rejected
 
@@ -280,7 +300,7 @@ episode_committed(qos_profile: str = "latest") -> EpisodeCommittedChannel
 episode_rejected(qos_profile: str = "latest") -> EpisodeRejectedChannel
 ```
 
-载荷是 [`EpisodeResult`](#episoderesult)。
+录制段被拒绝。
 
 ## 事件
 
@@ -290,60 +310,29 @@ episode_rejected(qos_profile: str = "latest") -> EpisodeRejectedChannel
 
 ### Progress {#progress-1}
 
-| 属性 | 默认 | 说明 |
-|------|------|------|
-| `datasetId` / `sessionId` / `episodeId` | `None` | 数据集、会话、当前段 |
-| `frames` | `0` | 已写入帧数 |
-| `queueDepth` | `0` | 写队列深度 |
-| `pending` / `committed` / `rejected` | `0` | 待处理、已提交、已驳回计数 |
-| `freeBytes` | `0` | 剩余字节 |
-| `quality` / `warning` / `lastError` | `None` | 质量、告警、最近错误 |
-| `lastEpisodeId` | `None` | 最近一段 id |
-| `fps` / `encodeMs` | `0.0` | 帧率与编码耗时 |
+`datasetId`, `episodeId`, `previousEpisodeId`, `frames`, `queueDepth`, `pending`, `committed`, `rejected`, `lastError`, `sourcesReady`, `odomAgeMs`, `targetAgeMs`, `odomHz`.
+
+移动 VR 录制前核对 [VR 技能](./vr_teleop.md) 的来源和预热返回的就绪标志。
 
 ### Metadata
 
-`json` 是 JSON 文本，`total` 是过滤后的总数。列表默认每页 20 条。
+`json`, `total`.
+
+### RecordingChunk
+
+`size`, `data`.
 
 ### EpisodeResult
 
-`datasetId`、`sessionId`、`episodeId`、`frames`、`reason`、`index`（缺省 `-1`）。
-
-### Status
-
-| 字段 | 默认 | 说明 |
-|------|------|------|
-| `recording` | `False` | 是否正在录制 |
-| `frames` | `0` | 当前段帧数 |
-| `queue_depth` | `0` | 队列深度 |
-| `last_error` | `""` | 最近错误 |
+`datasetId`, `episodeId`, `frames`, `reason`, `index`.
 
 ### DatasetRecordConfig
 
-配置域是 `profiles`、`quality`、`storage`。`SKILL_ID` 为 `fabot_dataset_record`。
-
-| 字段 | 默认 | 说明 |
-|------|------|------|
-| `profiles.default_profile` | `bimanual_720p_h264` | 默认配方 |
-| `profiles.items[].align_view_id` | `vla_bimanual` 等 | 依赖的帧对齐视图 |
-| `profiles.items[].fps` / `width` / `height` | `30` / `1280` / `720` | 帧率与分辨率 |
-| `profiles.items[].encoder` / `bitrate` | `libopenh264` / `6000000` | 编码器与码率 |
-| `quality.min_frames` | `15` | 最少帧数 |
-| `storage.warn_free_mb` | `50000` | 剩余空间告警，MB |
+`recording`, `quality`, `storage`.
 
 ## 状态、故障与资源并发
 
-| 资源 | 策略 | 占用成员 | 不占资源 |
-|------|------|----------|----------|
-| — | — | 无 | 本节全部命令与三条通道 |
-
-<ApiDetails summary="公共 Proxy 成员">
-
-- **健康与生命周期**：`health()`、`lifecycle()`、`faults()`、`self_check(...)`、`ping(...)`、`status()`、`is_available`
-- **标识**：`SKILL_ID`（`fabot_dataset_record`）、`slot_id`、`handle`、`has_adapter`、`events`
-- **配置**：`get_config() -> DatasetRecordConfig`、`set_config(config)`、`edit_config()`
-
-</ApiDetails>
+`status()` → `recording`, `frames`, `queue_depth`, `last_error`.
 
 ## 相关
 

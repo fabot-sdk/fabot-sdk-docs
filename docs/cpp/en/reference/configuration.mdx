@@ -1,0 +1,234 @@
+---
+title: Robot Configuration (Configuration)
+status: draft
+description: C++ whole-robot configuration reference — robot.configuration() get / apply CAS read-modify-write, RobotConfig and SlotBinding, skill/service/strategy switches, and motion() / camera() host-service forwarding.
+owner: fabot-core
+updated: 2026-12-31
+---
+
+import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
+
+# Robot Configuration (Configuration)
+
+<ApiHeader
+  id="configuration"
+  slots={['robot.configuration()']}
+  domain="core"
+  version="1.2.0"
+  importPath="#include <fabot/robot_config.hpp>"
+  summary="C++ whole-robot configuration entry: CAS (Compare-And-Swap) read and commit for all 23 capability slot bindings and skill/service/strategy switches, plus motion() and camera() forwarding entries to the host service."
+  traits={[
+    { label: '2 Core Methods', kind: 'command' },
+    { label: '2 Forwarded Sub-entries', kind: 'property' },
+    { label: 'CAS Versioning', kind: 'neutral' },
+    { label: 'No Channels', kind: 'neutral' },
+  ]}
+/>
+
+## Core Concepts & Working Model
+
+`robot.configuration()` returns `Robot::Configuration` for reading and committing whole-robot slot bindings and top-level switches (skills / services / strategies). All calls are synchronous and throw `fabot::client::SdkError` on failure. Per-slot config domains remain on each slot proxy's `get_config()` / `set_config()`.
+
+```mermaid
+flowchart LR
+    Get["robot.configuration().get()\\nFetch current RobotConfig & revision"] --> Edit["bind() / unbind()\\nor set_*_enabled()"]
+    Edit --> Apply["robot.configuration().apply(patch)\\nMerge touched rows & switches only"]
+    Apply -->|"revision matches"| Ok["Return new RobotConfig\\nEmit config_changed event"]
+    Apply -->|"revision mismatch"| Conflict["Throw SdkError\\nReload and retry"]
+```
+
+- **Touched-only Merge**: Only rows modified via `bind()` / `unbind()` (`touched() == true`) and switches overridden via `set_*_enabled()` are rewritten. Untouched rows and unknown fields survive verbatim through `to_yaml()`.
+- **CAS Concurrency**: `RobotConfig::revision` carries the revision from `get()` (`0` when newly constructed). `apply(patch)` waits up to `config_apply_timeout` (10 seconds by default) so slot moves can settle, and throws `fabot::client::SdkError` when a non-zero `revision` no longer matches the server.
+- **Write Rules for the Three Switch Tables**: `set_skill_enabled`, `set_service_enabled`, and `set_strategy_enabled` only modify `enabled` on an **existing** row — `false` is always written, whereas `true` is written only if the row already had an `enabled` field. Unknown ids throw instead of inserting rows.
+- **Host Service Forwarding**: `configuration().motion()` and `configuration().camera()` perfectly forward arguments to `robot.services().host()` (covering both convenience and request-object overloads). Motion settings can be staged and committed while motion is stopped, and camera launch files can be listed before binding a camera slot.
+
+## Quick Start
+
+```cpp
+#include <fabot/robot.hpp>
+#include <fabot/robot_config.hpp>
+#include <iostream>
+
+// 1. Read the current whole-robot config and edit a slot + skill switch
+auto config = robot.configuration().get();
+config.left_arm().bind("fabot_arm", "{}", true, true, std::nullopt);
+config.set_skill_enabled("frame_align", false);
+
+// 2. Commit only touched rows (CAS checked against config.revision)
+const auto applied = robot.configuration().apply(config);
+std::cout << "applied revision: " << applied.revision << '\n';
+
+// 3. Forwarded host motion settings & Orbbec launch-file lookup
+auto plan = robot.configuration().motion().plan();
+auto files = robot.configuration().camera().orbbec_launch_files();
+std::cout << "orbbec launch files: " << files.size() << '\n';
+```
+
+## API Quick Index
+
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`get`](#get) | <ApiBadge kind="command" /> | `resolve_timeout` (1000 ms) | — | Read current whole-robot config as `RobotConfig` |
+| [`apply`](#apply) | <ApiBadge kind="command" /> | `config_apply_timeout` (10000 ms) | — | Merge touched bindings and switches and commit with CAS |
+| [`motion().plan`](#motionplan) | <ApiBadge kind="command" /> | `5000 ms` | — | Read the current host motion settings plan (forwards `services().host().motion_plan`) |
+| [`motion().settings`](#motionsettings) | <ApiBadge kind="command" /> | `5000 ms` | — | Read current and staged motion settings (forwards `services().host().motion_settings`) |
+| [`motion().stage`](#motionstage) | <ApiBadge kind="command" /> | `10000 ms` | — | Stage candidate motion fields (forwards `services().host().motion_stage`) |
+| [`motion().apply`](#motionapply) | <ApiBadge kind="command" /> | `20000 ms` | — | Commit staged motion settings by `stage_id` (forwards `services().host().motion_apply`) |
+| [`camera().orbbec_launch_files`](#cameraorbbec_launch_files) | <ApiBadge kind="command" /> | `5000 ms` | — | List Orbbec launch files on the host (forwards `services().host().orbbec_launch_files`) |
+
+## Proxy Properties
+
+| Accessor | Return Type | Description |
+|----------|-------------|-------------|
+| `motion()` | `Robot::Configuration::Motion` | Motion settings forwarding view (`plan` / `settings` / `stage` / `apply`), delegating to [`services().host()`](./services/host.md) |
+| `camera()` | `Robot::Configuration::Camera` | Camera helper forwarding view (`orbbec_launch_files`), delegating to [`services().host()`](./services/host.md) |
+
+## Methods
+
+### Whole-Robot Config Read/Write
+
+#### get
+
+<ApiMetaBar kind="command" timeout="resolve_timeout (1000 ms)" />
+
+```cpp
+[[nodiscard]] fabot::RobotConfig get();
+```
+
+Reads the current whole-robot configuration and returns a [`RobotConfig`](#robotconfig) carrying its `revision`.
+
+#### apply
+
+`mode="staged"` saves changes without draining running modules. Idle workloads may apply them immediately. The default `"immediate"` also applies earlier pending changes. Check `pending_modules`, `committed_rev` and `applied_rev` in [workload status](./manager.md#workload) first.
+
+<ApiMetaBar kind="command" timeout="config_apply_timeout (10000 ms)" />
+
+```cpp
+fabot::RobotConfig apply(const fabot::RobotConfig& patch, std::string_view mode = "immediate");
+```
+
+Merges touched bindings and switch overrides from `patch` onto the current server state and commits with CAS, returning the updated [`RobotConfig`](#robotconfig). Throws `fabot::client::SdkError` if a non-zero `patch.revision` no longer matches.
+
+### Motion & Camera Forwarding
+
+Each template method below forwards its arguments verbatim to `robot.services().host()`, so both convenience overloads and request-struct overloads work identically. See [Host Service (Host)](./services/host.md) for field definitions and default timeouts:
+
+| Configuration entry | Forwards to |
+|---------------------|-------------|
+| `configuration().motion().plan(...)` | `services().host().motion_plan(...)` |
+| `configuration().motion().settings(...)` | `services().host().motion_settings(...)` |
+| `configuration().motion().stage(...)` | `services().host().motion_stage(...)` |
+| `configuration().motion().apply(...)` | `services().host().motion_apply(...)` |
+| `configuration().camera().orbbec_launch_files(...)` | `services().host().orbbec_launch_files(...)` |
+
+#### motion().plan
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="Convenience / Request" />
+
+```cpp
+auto plan = robot.configuration().motion().plan();  // HostMotionPlan, default 5000 ms
+```
+
+Read-only fetch of the current motion settings plan.
+
+#### motion().settings
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="Convenience / Request" />
+
+```cpp
+auto settings = robot.configuration().motion().settings();  // HostMotionSettings, default 5000 ms
+```
+
+Reads current and staged motion settings.
+
+#### motion().stage
+
+<ApiMetaBar kind="command" timeout="10000 ms" overloads="Convenience / Request" />
+
+```cpp
+auto staged = robot.configuration().motion().stage(
+    manager_instance_id, revision, fields, stage_id, profile_json,
+    std::chrono::milliseconds{10000});  // HostMotionSettings
+```
+
+Stages candidate motion fields on the host (`stage_id` and `profile_json` default to empty strings).
+
+#### motion().apply
+
+<ApiMetaBar kind="command" timeout="20000 ms" overloads="Convenience / Request" />
+
+```cpp
+auto applied = robot.configuration().motion().apply(
+    manager_instance_id, revision, stage_id);  // HostMotionApplied, default 20000 ms
+```
+
+Commits staged motion settings identified by `stage_id`.
+
+#### camera().orbbec_launch_files
+
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="Convenience / Request" />
+
+```cpp
+auto files = robot.configuration().camera().orbbec_launch_files();
+// std::vector<std::unique_ptr<fabot::host_service::HostOrbbecLaunchFile>>, default 5000 ms
+```
+
+Lists available Orbbec camera launch files on the host; each entry carries `path` and `camera_name`.
+
+## Channels
+
+This entry exposes no data channels.
+
+## Events
+
+Committed configuration changes are broadcast on the robot-wide event bus (see [Robot Entry · events](./robot.md#events)):
+
+| Event | Description |
+|-------|-------------|
+| `robot.events().config_changed()` | Emitted when the whole-robot config revision or slot config domains change; delivers `ConfigChangedEvent` |
+
+## Types & Enums
+
+### RobotConfig
+
+Declared in `<fabot/robot_config.hpp>`. Provides one [`SlotBinding`](#slotbinding) accessor reference for each of the 23 slots: `body()`, `left_arm()`, `right_arm()`, `left_hand()`, `right_hand()`, `left_gripper()`, `right_gripper()`, `head()`, `chassis()`, `power_1()`, `power_2()`, `io()`, `motion()`, `arms()`, `head_camera()`, `chest_camera()`, `waist_camera()`, `left_wrist_camera()`, `right_wrist_camera()`, `screen()`, `light()`, `voice()`, and `lift()`.
+
+| Member / Method | Signature & Description |
+|-----------------|-------------------------|
+| `revision` | `std::uint64_t`; revision carried over from `get()`, `0` when unknown |
+| `set_skill_enabled` | `void set_skill_enabled(std::string skill_id, bool enabled)`; updates an existing skill row; unknown ids throw |
+| `set_service_enabled` | `void set_service_enabled(std::string service_id, bool enabled)`; updates an existing service row; unknown ids throw |
+| `set_strategy_enabled` | `void set_strategy_enabled(std::string strategy_id, bool enabled)`; updates an existing strategy row; unknown ids throw |
+| `to_yaml` | `std::string to_yaml() const`; renders the merged `robot_config` YAML with untouched rows preserved |
+| `domain_updates` | `fabot::client::ConfigDomainDocuments domain_updates() const`; exports config-domain updates for every touched binding |
+| `from_yaml` | `static RobotConfig from_yaml(std::string_view text, std::uint64_t revision = 0U)`; parses YAML into bindings while preserving unknown fields |
+| `from_state` | `static RobotConfig from_state(const fabot::client::ConfigState& state)`; constructs from a low-level `ConfigState` |
+| `merge_touched` | `RobotConfig merge_touched(const RobotConfig& patch) const`; merges touched bindings and switch overrides into a new `RobotConfig` |
+
+### SlotBinding
+
+Declared in `<fabot/robot_config.hpp>`. Represents one deployment row:
+
+| Method | Signature & Description |
+|--------|-------------------------|
+| `bind` (string overload) | `SlotBinding& bind(std::string adapter_id, std::string config_json = {}, std::optional<bool> required = std::nullopt, std::optional<bool> enabled = std::nullopt, std::optional<std::string> node_id = std::nullopt)`; binds by adapter id and optional config JSON |
+| `bind` (typed overload) | `template <typename Config> SlotBinding& bind(const Config& config, std::optional<bool> required = std::nullopt, std::optional<bool> enabled = std::nullopt, std::optional<std::string> node_id = std::nullopt)`; binds using a typed adapter config struct defining `Config::kAdapterId` |
+| `unbind` | `SlotBinding& unbind()`; clears the binding and marks the slot touched |
+| `slot_id` | `const std::string& slot_id() const noexcept` |
+| `adapter_id` / `config_json` | Reads the bound adapter id and serialized config JSON |
+| `enabled` / `required` / `node_id` | Reads the `std::optional` binding metadata |
+| `touched` | `bool touched() const noexcept`; whether `bind` or `unbind` modified this row |
+
+## Status, Faults & Resources
+
+- **Concurrency**: Whole-robot config commits hold no motion resource locks and rely on `revision`-based optimistic locking. Failures throw `fabot::client::SdkError` (note that the synchronous facade drops diagnostic codes; see [Differences from Python](../usage/testing/migration.md)).
+- **Working with Scenarios**: When you need versioned configuration snapshots, pre-commit diff previews, or atomic rollouts, prefer [Scenarios](./scenarios.md).
+- **Per-Slot Config Domains**: When changing domain settings of an already-bound slot, call `get_config()` / `set_config()` on that slot proxy directly.
+
+## See Also
+
+- [Robot Entry](./robot.md): connection lifecycle, events, and remaining robot-wide entries
+- [Scenarios](./scenarios.md): versioned scenario library, diff preview, and atomic apply
+- [Host Service (Host)](./services/host.md): definitions of `HostMotion*` and `HostOrbbecLaunchFile`
+- [Configuration Example](../examples/configuration.md): slot binding and YAML export examples
+- [Python Robot Configuration (Configuration)](../../python/reference/configuration.md)

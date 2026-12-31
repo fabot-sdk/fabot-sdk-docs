@@ -1,0 +1,124 @@
+---
+title: ROS 2 Zenoh 路由服务
+status: draft
+description: robot.services().rmw_zenohd() — 管理 ROS 2 的 Zenoh 路由进程。重启前检查依赖该路由的节点。
+owner: fabot-core
+updated: 2026-12-31
+---
+
+import { ApiBadge, ApiHeader } from '@theme';
+
+# ROS 2 Zenoh 路由服务
+
+<ApiHeader
+  id="fabot_rmw_zenohd"
+  slots={['robot.services().rmw_zenohd()']}
+  domain="service"
+  version="1.2.0"
+  importPath="#include <fabot/services.hpp>"
+  summary="管理 ROS 2 的 Zenoh 路由进程。重启前检查依赖该路由的节点。"
+  traits={[{ label: 'RmwZenohdServiceHandle', kind: 'property' }]}
+/>
+
+## 核心概念与工作模型
+
+> 自 1.2.0-alpha.4 起
+
+`robot.services().rmw_zenohd()` — 管理 ROS 2 的 Zenoh 路由进程。重启前检查依赖该路由的节点。
+
+```mermaid
+flowchart LR
+    S["robot.services().rmw_zenohd()"] --> A["status / is_running"]
+    S --> B["start / stop / restart"]
+    S --> C["RmwZenohdConfig"]
+```
+
+## 快速上手
+
+```cpp
+auto& svc = robot.services().rmw_zenohd();
+const auto state = svc.status();
+```
+
+## API 速查索引
+
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`start`](#start) / [`stop`](#stop) / [`restart`](#restart) | <ApiBadge kind="command" /> | — | — | 启停与重启 |
+| [`status`](#status) / [`is_running`](#is_running) | <ApiBadge kind="command" /> | — | — | 进程状态 |
+| [`get_config`](#get_config) / [`set_config`](#set_config) / [`edit_config`](#edit_config) | <ApiBadge kind="command" /> | — | — | RmwZenohdConfig |
+
+## 方法
+
+需要连同依赖启动时用 `start(true)`。确认下游影响后可用 `stop(true)` 级联停止。返回操作回执后检查最终结果。
+
+### start
+
+```cpp
+void start();
+```
+
+### stop
+
+```cpp
+void stop();
+```
+
+### restart
+
+```cpp
+void restart();
+```
+
+### status
+
+```cpp
+fabot::client::ServiceState status() const;
+```
+
+### is_running
+
+```cpp
+bool is_running() const;
+```
+
+### get_config
+
+```cpp
+RmwZenohdConfig get_config() const;
+```
+
+### set_config
+
+```cpp
+void set_config(const RmwZenohdConfig& config) const;
+```
+
+### edit_config
+
+```cpp
+void edit_config(const std::function<void(RmwZenohdConfig&)>& change) const;
+```
+
+## 数据通道
+
+无 SDK 数据通道。
+
+## 事件
+
+无专用业务事件。
+
+## 数据类型与枚举
+
+### RmwZenohdConfig
+
+当前没有可写配置域。
+
+## 状态、故障与资源并发
+
+所有服务句柄均提供 `start()`、`stop()`、`restart()`、`status()` 和 `is_running()`。启停仍受依赖和联锁检查约束。
+
+## 相关
+
+- [平台服务](./index.md)
+- [Manager](../manager.md)

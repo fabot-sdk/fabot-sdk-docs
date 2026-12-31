@@ -1,12 +1,12 @@
 ---
 title: 手柄遥操 JoystickTeleop
 status: draft
-description: C++ 手柄遥操技能参考：robot.skills().joystick_teleop()。start / enable / resume 只接受 request 结构体，占用 session_transition。预览不发运动指令，真机跟随默认关闭。
+description: 手柄遥操 通过两个同步命令启停技能，按键由机器人系统处理。
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-30
 ---
 
-import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
 
 # 手柄遥操 JoystickTeleop
 
@@ -15,47 +15,34 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   slots={['robot.skills().joystick_teleop()']}
   domain="motion"
   version="1.2.0"
-  resource="session_transition"
   importPath="#include <fabot/skills.hpp>"
-  summary="fabot::skills_impl::JoystickTeleop 继承 FabotJoystickTeleopProxy。预览只读输入；真机跟随默认关闭。Operation 只提供 request 重载。"
-  traits={[
-    { label: '4 Commands · 双重载', kind: 'command' },
-    { label: '3 Operations', kind: 'operation' },
-    { label: '无 Channel', kind: 'neutral' },
-    { label: '支持 status()', kind: 'property' },
-  ]}
+  summary="手柄遥操 通过两个同步命令启停技能，按键由机器人系统处理。"
+  traits={[{ label: '2 Commands', kind: 'command' }, { label: 'status()', kind: 'property' }]}
 />
 
 ## 核心概念与工作模型
 
-`robot.skills().joystick_teleop()` 返回 `fabot::skills_impl::JoystickTeleop&`。`kSkillId` 为 `fabot_joystick_teleop`。Command 有便捷重载和 request 重载。`start` / `enable` / `resume` 只接受 request 结构体。
+升级后请移除旧会话的能力查询、心跳、暂停和恢复逻辑。技能在 ROS 2 环境中管理驱动与按键映射，启动后可直接响应手柄输入。
+
+> 手柄与 VR 共用目标管理器。一次只允许一个输入源，禁止并行发送 SDK 运动指令。切换前先松开摇杆，按现场规程退回 HOLD（手柄 LB+B，VR X），核对实体停稳。拔线、关闭页面或停止技能都不能保证停稳。异常时使用现场急停。
 
 ```mermaid
 flowchart LR
-    Caps["get_capabilities"] --> Start["start"]
-    Start --> Preview["预览会话"]
-    Preview --> Enable["enable"]
-    Enable --> Follow["跟随"]
-    Follow --> Stop["stop"]
+    start --> driver --> status
+    status --> stop
 ```
-
-- **预览不发运动指令。** 真机跟随默认关闭，`enable` 需要现场授权。
-- **`backend` 与 `mode` 必须写入 `OpenSession`。** 取值以 `get_capabilities()` 返回的 `backend` / `mode` 为准。
-- **没有数据通道。** 进度看 `status()` 与操作快照。
 
 ## 快速上手
 
-下面只读能力与状态，不打开会话。
-
 ```cpp
 auto& joy = robot.skills().joystick_teleop();
-if (!joy.is_available()) {
-    return;
-}
-const auto caps = joy.get_capabilities();
-std::cout << caps.backend << ' ' << caps.mode << ' ' << caps.can_control << '\n';
-if (const auto status = joy.status()) {
-    std::cout << status->phase << '\n';
+if (joy.is_available()) {
+    if (const auto state = joy.status()) {
+        std::cout << state->phase << ' ' << state->connected << ' ' << state->driver << std::endl;
+        if (state->mode_known) {
+            std::cout << state->control_mode << ' ' << state->speed_level << std::endl;
+        }
+    }
 }
 ```
 
@@ -63,177 +50,52 @@ if (const auto status = joy.status()) {
 
 | 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
 |------|------|----------|--------|------|
-| [`get_capabilities`](#get_capabilities) | <ApiBadge kind="command" /> | `1000 ms` | — | 读取后端、模式与是否可控制 |
-| [`keep_alive`](#keep_alive) | <ApiBadge kind="command" /> | `100 ms` | — | 会话心跳 |
-| [`pause`](#pause) | <ApiBadge kind="command" /> | `500 ms` | — | 暂停当前接管 |
-| [`stop`](#stop) | <ApiBadge kind="command" /> | `500 ms` | — | 停止当前接管 |
-| [`start`](#start) | <ApiBadge kind="operation" /> | — | `session_transition` | 打开预览会话 |
-| [`enable`](#enable) | <ApiBadge kind="operation" /> | — | `session_transition` | 申请接管 |
-| [`resume`](#resume) | <ApiBadge kind="operation" /> | — | `session_transition` | 从暂停恢复 |
+| [`start`](#start) | <ApiBadge kind="command" /> | `5000 ms` | — | 启动手柄技能 |
+| [`stop`](#stop) | <ApiBadge kind="command" /> | `5000 ms` | — | 停止手柄技能 |
 
 ## 方法
 
-类型在 `fabot::joystick_teleop`。
+### start
 
-### get_capabilities
-
-<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+<ApiMetaBar kind="command" timeout="5000 ms" />
 
 ```cpp
-[[nodiscard]] ::fabot::joystick_teleop::Capabilities get_capabilities(
-    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
-
-[[nodiscard]] ::fabot::joystick_teleop::Capabilities get_capabilities(
-    const ::fabot::types::Empty& request,
-    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+[[nodiscard]] ::fabot::types::Outcome start(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
 ```
 
-**返回** [`Capabilities`](#capabilities)
-
-### keep_alive
-
-<ApiMetaBar kind="command" timeout="100 ms" overloads="双重载" />
-
-```cpp
-[[nodiscard]] ::fabot::joystick_teleop::Receipt keep_alive(
-    const std::string& session_id, std::uint64_t sequence, std::uint64_t sent_ns,
-    std::chrono::milliseconds timeout = std::chrono::milliseconds{100}) const;
-
-[[nodiscard]] ::fabot::joystick_teleop::Receipt keep_alive(
-    const ::fabot::joystick_teleop::Heartbeat& request,
-    std::chrono::milliseconds timeout = std::chrono::milliseconds{100}) const;
-```
-
-**返回** [`Receipt`](#receipt)
-
-### pause
-
-<ApiMetaBar kind="command" timeout="500 ms" overloads="双重载" />
-
-```cpp
-[[nodiscard]] ::fabot::joystick_teleop::StopProgress pause(
-    const std::string& session_id, const std::string& attempt_id, std::uint64_t generation,
-    std::chrono::milliseconds timeout = std::chrono::milliseconds{500}) const;
-```
-
-request 重载接收 `const ::fabot::joystick_teleop::Revocation&`。**返回** [`StopProgress`](#stopprogress)
+无需提供后端或模式。直接检查返回的 `Outcome`，不调用 `wait()`。
 
 ### stop
 
-<ApiMetaBar kind="command" timeout="500 ms" overloads="双重载" />
+<ApiMetaBar kind="command" timeout="5000 ms" />
 
 ```cpp
-[[nodiscard]] ::fabot::joystick_teleop::StopProgress stop(
-    const std::string& session_id, const std::string& attempt_id, std::uint64_t generation,
-    std::chrono::milliseconds timeout = std::chrono::milliseconds{500}) const;
+[[nodiscard]] ::fabot::types::Outcome stop(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
 ```
 
-request 重载接收 `const ::fabot::joystick_teleop::Revocation&`。**返回** [`StopProgress`](#stopprogress)
-
-### start
-
-<ApiMetaBar kind="operation" resource="session_transition" cancellable />
-
-只有 request 重载。
-
-```cpp
-[[nodiscard]] StartOperation start(
-    const ::fabot::joystick_teleop::OpenSession& request) const;
-```
-
-`OpenSession` 字段：`backend`、`mode`。成功结果是 `SessionInfo`。
-
-### enable
-
-<ApiMetaBar kind="operation" resource="session_transition" cancellable />
-
-真机跟随默认关闭。这一步需要现场授权。
-
-```cpp
-[[nodiscard]] EnableOperation enable(
-    const ::fabot::joystick_teleop::ControlAttempt& request) const;
-```
-
-`ControlAttempt` 字段：`session_id`、`attempt_id`、`profile_revision`、`parts_mask`。成功结果是 `Ready`。
-
-### resume
-
-<ApiMetaBar kind="operation" resource="session_transition" cancellable />
-
-```cpp
-[[nodiscard]] ResumeOperation resume(
-    const ::fabot::joystick_teleop::ControlAttempt& request) const;
-```
+停止前先确认设备已停稳。返回值只描述技能命令结果。
 
 ## 数据通道
 
-本技能**没有数据通道**。
+无数据通道，使用 `status()` 查询。
 
 ## 事件
 
-`events()` 返回 `FabotJoystickTeleopEvents`。业务事件是 `arm_teleop_failed` 与 `arm_teleop_stopped`，载荷为 `SessionChanged`。另有平台事件 `fault_changed`、`lifecycle_changed`。
-
-:::warning 回调线程约束
-事件回调在 SDK I/O 线程执行，必须保持轻量，禁止调用阻塞 API。
-:::
+仅提供平台事件，已移除遥操会话事件。
 
 ## 数据类型与枚举
 
-字段是下划线。
-
-### Capabilities
-
-`protocol_version`、`backend`、`mode`、`can_control`、`reason`、`input_timeout_ms`、`heartbeat_timeout_ms`、`profile_revision`。
-
-### SessionInfo
-
-`session_id`、`protocol_version`、`profile_revision`、`robot_time_ns`。
-
-### Ready
-
-`attempt_id`、`generation`。
-
-### Receipt
-
-`accepted_seq`、`received_ns`、`robot_time_ns`、`phase`。
-
-### StopProgress
-
-`attempt_id`、`generation`、`phase`、`confirmed`、`reason`。
-
-### SessionChanged
-
-`phase`、`reason`、`generation`、`confirmed`。
-
-### Status
-
-`status()` 在载荷为空时返回 `std::nullopt`。字段：`phase`（默认 `"idle"`）、`session_ref`、`attempt_id`、`generation`、`connected`、`input_valid`、`neutral`、`engaged`、`accepted_seq`、`sent_seq`、`frame_age_ms`、`dropped_frames`、`reason`、`stop_confirmed`、`observed_ns`。
-
 ### JoystickTeleopConfig
 
-`get_config()` / `set_config()` / `edit_config()` 使用 `fabot::skills::joystick_teleop::JoystickTeleopConfig`。配置域是 `joystick`。
+Switch Pro 模式请留空 `joy_device`。若没有 `jsN`，系统能自动检测单个只提供事件节点的手柄。
 
-| 字段 | 默认 | 说明 |
-|------|------|------|
-| `joystick.joy_device` | `""` | 手柄设备；空串要求恰好一只手柄 |
-| `joystick.ready_timeout_s` | `30` | 等待首组完整输入的秒数 |
-| `joystick.deadzone` | `0.1` | 摇杆死区 |
-| `joystick.r3_button` | `11` | R3 按钮下标 |
-| `joystick.switch_button` | `1` | 摇杆回中时切换左右臂 |
+`joystick.joy_device` 可填写 `/dev/input/jsN` 或 by-id 链接。默认留空，自动选择编号最小的在线设备。
 
 ## 状态、故障与资源并发
 
-| 资源 | 策略 | 占用成员 | 不占资源 |
-|------|------|----------|----------|
-| `session_transition` | 以机器人侧声明为准 | `start`、`enable`、`resume` | 其余 Command |
-
-<ApiDetails summary="公共 Proxy 成员">
-
-- **健康与生命周期**：`health()`、`lifecycle()`、`faults()`、`self_check(...)`、`ping(...)`、`status()`
-- **标识**：`kSkillId`（`fabot_joystick_teleop`）、`handle()`、`slot_id()`、`has_adapter()`、`events()`
-- **配置**：`get_config() -> JoystickTeleopConfig`、`set_config(const JoystickTeleopConfig&)`、`edit_config(...)`
-
-</ApiDetails>
+`status()` 可能为空。先看 `phase`、`connected` 和 `driver`，再确认 `mode_known` 后读取 `active`、`control_mode`、`speed_level`、`speed_scale` 和 `mirror_movement`。同类设备重插会保留档位、镜像和选侧，恢复操作前请重新核对。
 
 ## 相关
 

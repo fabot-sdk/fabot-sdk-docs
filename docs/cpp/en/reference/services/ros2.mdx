@@ -3,7 +3,7 @@ title: ROS 2 Service (Ros2)
 status: draft
 description: "C++ ROS 2 service reference. Graph queries have two overloads, plus topics, parameters, and send_goal. send_goal holds goal with policy queue, a 30000 ms deadline, and cancellation. Entry point robot.services().ros2()."
 owner: fabot-core
-updated: 2026-12-16
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,7 +14,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="fabot_ros2"
   slots={['robot.services().ros2()']}
   domain="service"
-  version="0.1.0"
+  version="1.2.0"
   resource="goal (queue)"
   importPath="#include <fabot/services.hpp>"
   summary="fabot::Ros2ServiceHandle extends FabotRos2Proxy. Convenience overloads return unwrapped values; request overloads return the wrapper types. get_config and set_config on the handle use Ros2Config, and set_config returns void."
@@ -26,7 +26,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   ]}
 />
 
-## Core Concepts & Graph Model
+## Core Concepts & Working Model
 
 `robot.services().ros2()` uses service id `fabot_ros2`. Graph queries are short commands. `send_goal` queues on `goal`.
 
@@ -67,8 +67,8 @@ int main() {
 
 ## API Quick Index
 
-| Entry | Kind | Default timeout | Resource | Description |
-|------|------|----------|--------|------|
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
 | [`list_nodes`](#list_nodes) | <ApiBadge kind="command" /> | `3000 ms` | — | List nodes |
 | [`node_info`](#node_info) | <ApiBadge kind="command" /> | `3000 ms` | — | Node endpoints |
 | [`list_topics`](#list_topics) | <ApiBadge kind="command" /> | `3000 ms` | — | List topics |
@@ -512,7 +512,7 @@ Names such as `NodeName` are aliases of the generated tables. Test `unique_ptr` 
 
 `fabot::services::ros2::Ros2Config`, domain `node`. `NodeConfig.node_name` defaults to `"fabot_ros2"`. `namespace_` defaults to `""`.
 
-## Status, Faults & Concurrency
+## Status, Faults & Resources
 
 ### Resource Locking
 

@@ -1,9 +1,9 @@
 ---
 title: 机械臂 Arm
 status: draft
-description: C++ 单臂能力参考：ArmProxy 全部 42 个 Command（便捷 / request 双重载）、8 个运动 Operation 与请求体结构体、5 路类型化通道、ArrivalThresholds 定义，以及状态机前置条件与 arm 资源队列规则。
+description: C++ 单臂能力参考：ArmProxy 全部 46 个 Command（便捷 / request 双重载）、10 个运动 Operation 与请求体结构体、5 路类型化通道、ArrivalThresholds 定义，以及状态机前置条件与 arm 资源队列规则。
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,13 +14,13 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="arm"
   slots={['robot.left_arm()', 'robot.right_arm()']}
   domain="motion"
-  version="1.1.0"
+  version="1.2.0"
   resource="arm (queue)"
   importPath="#include <fabot/capabilities/arm/arm_proxy.hpp>"
-  summary="fabot::arm::ArmProxy 提供完整的单臂控制接口：所有 42 个 Command 均提供「便捷参数」与「request 结构体」双重载；8 个运动 Operation 统一接收 request 对象；5 路类型化 Channel 基于回调推送帧。"
+  summary="fabot::arm::ArmProxy 提供完整的单臂控制接口：所有 46 个 Command 均提供「便捷参数」与「request 结构体」双重载；10 个运动 Operation 统一接收 request 对象；5 路类型化 Channel 基于回调推送帧。"
   traits={[
-    { label: '42 Commands · 双重载', kind: 'command' },
-    { label: '8 Operations · Request 对象', kind: 'operation' },
+    { label: '46 Commands · 双重载', kind: 'command' },
+    { label: '10 Operations · Request 对象', kind: 'operation' },
     { label: '5 Channels', kind: 'channel' },
   ]}
 />
@@ -32,7 +32,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
 ```mermaid
 flowchart LR
     Read["状态与配置读写\nCommand（双重载）· 无锁"] --> Ctrl["单臂控制器"]
-    Servo["实时伺服\nservo_pose / servo_twist\nCommand · 无锁"] --> Ctrl
+    Servo["实时伺服\nservo_pose / servo_twist\nCommand · arm"] --> Ctrl
     Motion["轨迹运动\nmove_joint / move_pose* / move_compliance_path\nOperation（Request 结构体）"] --> Queue["资源锁 arm（queue 排队）"]
     Queue --> Ctrl
     Ctrl --> Streams["类型化通道\njoint / pose / wrench / filtered_wrench / compliance_status"]
@@ -49,7 +49,7 @@ flowchart LR
 - **力位混合与笛卡尔刚度**：左右臂共享柔顺掩码、目标力、行程软限、清零和贴合配置。笛卡尔刚度写入要求 `HOLD`，前 3 轴 `(0, 3000]`，后 3 轴 `(0, 300]`。旧控制器对新增接口返回 `NotSupported`。
 - **C++ 接口特征（与 Python 的关键区别）**：
   - **Command 双重载**：每个 Command 同时提供便捷标量/参数重载（返回 `double` / `bool` / `std::vector<double>` 等解包值）与 `request` 结构体重载（返回线协议包装结构体如 `Float64` / `BrakeState`）。
-  - **Operation 仅收 request 对象**：所有 8 个 `move_*` 均接收一个 `const <Request>&`（如 `JointMove`、`PoseMove`、`CompliancePathMove`），句柄支持 `id()`、`get()`、`cancel()` 与回调式 `on_event(...)`（无 Python 的阻塞 `wait()` 迭代封装）。
+  - **Operation 仅收 request 对象**：所有 10 个 `move_*` 均接收一个 `const <Request>&`（如 `JointMove`、`PoseMove`、`CompliancePathMove`），句柄支持 `id()`、`get()`、`cancel()` 与回调式 `on_event(...)`（无 Python 的阻塞 `wait()` 迭代封装）。
   - **Channel 回调驱动**：通道通过 `on_frame(cb)` 接收 `std::variant<Frame, OperationError>`，用 `renew()` 续租、`close()` 释放。
 
 ## 快速上手
@@ -102,52 +102,57 @@ int main() {
 
 ### 状态与传感
 
-| 入口 | 类型 | 默认超时 | 说明 |
-|------|------|----------|------|
-| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | 读取当前关节状态 `JointState` |
-| [`get_pose`](#get_pose) | <ApiBadge kind="command" /> | `1000 ms` | 读取末端位姿 `Pose3d` |
-| [`get_wrench`](#get_wrench) | <ApiBadge kind="command" /> | `1000 ms` | 读取末端原始六维力 `Wrench3d` |
-| [`get_filtered_wrench`](#get_filtered_wrench) | <ApiBadge kind="command" /> | `1000 ms` | 读取滤波后的末端六维力 `Wrench3d` |
-| [`set_wrench_zero`](#set_wrench_zero) | <ApiBadge kind="command" /> | `1000 ms` | 触发六维力传感器零偏标定 |
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | — | 读取当前关节状态 `JointState` |
+| [`get_pose`](#get_pose) | <ApiBadge kind="command" /> | `1000 ms` | — | 读取末端位姿 `Pose3d` |
+| [`get_wrench`](#get_wrench) | <ApiBadge kind="command" /> | `1000 ms` | — | 读取末端原始六维力 `Wrench3d` |
+| [`get_filtered_wrench`](#get_filtered_wrench) | <ApiBadge kind="command" /> | `1000 ms` | — | 读取滤波后的末端六维力 `Wrench3d` |
+| [`set_wrench_zero`](#set_wrench_zero) | <ApiBadge kind="command" /> | `1000 ms` | — | 触发六维力传感器零偏标定 |
 
 ### 使能、抱闸与限值阈值
 
-| 入口 | 类型 | 默认超时 | 说明 |
-|------|------|----------|------|
-| [`get_impedance`](#get_impedance) / [`set_impedance`](#set_impedance) | <ApiBadge kind="command" /> | `2000 / 5000 ms` | 便捷重载返回 `ImpedanceMode`，request 重载返回 `Impedance` |
-| [`get_cartesian_impedance`](#get_cartesian_impedance) / [`set_cartesian_impedance`](#set_cartesian_impedance) | <ApiBadge kind="command" /> | `2000 / 7000 ms` | 便捷重载返回 `std::vector<double>`，request 重载返回 `CartesianImpedance` |
-| [`get_enable`](#get_enable) / [`set_enable`](#set_enable) | <ApiBadge kind="command" /> | `1000 / 3000 ms` | 查询或切换关节使能状态 |
-| [`get_brake`](#get_brake) / [`set_brake`](#set_brake) | <ApiBadge kind="command" /> | `10000 ms` | 查询或控制抱闸开关（写操作须处于 `HOLD`） |
-| [运动限值与默认时长（16 个读写命令）](#运动限值与默认时长) | <ApiBadge kind="command" /> | `1000 ms` | 关节/线/角速度、加速度、关节 jerk 上限与缺省运动时长 |
-| [`get_arrival_thresholds`](#get_arrival_thresholds) / [`set_arrival_thresholds`](#set_arrival_thresholds) | <ApiBadge kind="command" /> | `1000 ms` | 读写到位判定容差与追加等待上限 |
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`get_impedance`](#get_impedance) / [`set_impedance`](#set_impedance) | <ApiBadge kind="command" /> | `2000 / 5000 ms` | — | 便捷重载返回 `ImpedanceMode`，request 重载返回 `Impedance` |
+| [`get_cartesian_impedance`](#get_cartesian_impedance) / [`set_cartesian_impedance`](#set_cartesian_impedance) | <ApiBadge kind="command" /> | `2000 / 7000 ms` | — / `arm` | 便捷重载返回 `std::vector<double>`，request 重载返回 `CartesianImpedance` |
+| [`get_enable`](#get_enable) / [`set_enable`](#set_enable) | <ApiBadge kind="command" /> | `1000 / 3000 ms` | — | 查询或切换关节使能状态 |
+| [`get_brake`](#get_brake) / [`set_brake`](#set_brake) | <ApiBadge kind="command" /> | `10000 ms` | — | 查询或控制抱闸开关（写操作须处于 `HOLD`） |
+| [运动限值与默认时长（16 个读写命令）](#运动限值与默认时长) | <ApiBadge kind="command" /> | `1000 ms` | — | 关节/线/角速度、加速度、关节 jerk 上限与缺省运动时长 |
+| [`get_arrival_thresholds`](#get_arrival_thresholds) / [`set_arrival_thresholds`](#set_arrival_thresholds) | <ApiBadge kind="command" /> | `1000 ms` | — | 读写到位判定容差与追加等待上限 |
 
 ### 柔顺控制与实时伺服
 
-| 入口 | 类型 | 默认超时 | 说明 |
-|------|------|----------|------|
-| [`get_compliance_mask`](#get_compliance_mask) / [`set_compliance_mask`](#set_compliance_mask) | <ApiBadge kind="command" /> | `1000 ms` | 读写柔顺控制 6 维权重 |
-| [`get_compliance_wrench`](#get_compliance_wrench) / [`set_compliance_wrench`](#set_compliance_wrench) | <ApiBadge kind="command" /> | `1000 ms` | 读写柔顺目标力与力矩 |
-| [`get_compliance_linear_limit`](#get_compliance_linear_limit) / [`set_compliance_linear_limit`](#set_compliance_linear_limit) | <ApiBadge kind="command" /> | `1000 ms` | 读写柔顺线位移限幅（m） |
-| [`get_compliance_angular_limit`](#get_compliance_angular_limit) / [`set_compliance_angular_limit`](#set_compliance_angular_limit) | <ApiBadge kind="command" /> | `1000 ms` | 读写柔顺角位移限幅（rad） |
-| [`get_compliance_status`](#get_compliance_status) | <ApiBadge kind="command" /> | `1000 ms` | 读取本臂柔顺状态 |
-| [`set_surface_tracking`](#set_surface_tracking) | <ApiBadge kind="command" /> | `1000 ms` | 开关曲面贴合并设置最大偏置角 |
-| [`servo_pose`](#servo_pose) | <ApiBadge kind="command" /> | `3000 ms` | 位姿伺服指令 |
-| [`servo_twist`](#servo_twist) | <ApiBadge kind="command" /> | `1000 ms` | 速度伺服指令 |
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`get_compliance_mask`](#get_compliance_mask) / [`set_compliance_mask`](#set_compliance_mask) | <ApiBadge kind="command" /> | `1000 ms` | — | 读写柔顺控制 6 维权重 |
+| [`get_compliance_wrench`](#get_compliance_wrench) / [`set_compliance_wrench`](#set_compliance_wrench) | <ApiBadge kind="command" /> | `1000 ms` | — | 读写柔顺目标力与力矩 |
+| [`get_compliance_linear_limit`](#get_compliance_linear_limit) / [`set_compliance_linear_limit`](#set_compliance_linear_limit) | <ApiBadge kind="command" /> | `1000 ms` | — | 读写柔顺线位移限幅（m） |
+| [`get_compliance_angular_limit`](#get_compliance_angular_limit) / [`set_compliance_angular_limit`](#set_compliance_angular_limit) | <ApiBadge kind="command" /> | `1000 ms` | — | 读写柔顺角位移限幅（rad） |
+| [`get_compliance_status`](#get_compliance_status) | <ApiBadge kind="command" /> | `1000 ms` | — | 读取本臂柔顺状态 |
+| [`set_surface_tracking`](#set_surface_tracking) | <ApiBadge kind="command" /> | `1000 ms` | — | 开关曲面贴合并设置最大偏置角 |
+| [`servo_pose`](#servo_pose) | <ApiBadge kind="command" /> | `3000 ms` | `arm` | 位姿伺服指令 |
+| [`servo_twist`](#servo_twist) | <ApiBadge kind="command" /> | `1000 ms` | `arm` | 速度伺服指令 |
 
 ### 长时运动操作、通道与事件
 
-| 入口 | 类型 | 请求体 / 负载 | 资源锁 | 说明 |
-|------|------|---------------|--------|------|
-| [`move_joint`](#move_joint) | <ApiBadge kind="operation" /> | [`JointMove`](#jointmove) | `arm` | 单点关节运动 |
-| [`move_joint_path`](#move_joint_path) | <ApiBadge kind="operation" /> | [`JointPathMove`](#jointpathmove) | `arm` | 关节路点轨迹（≥2 路点） |
-| [`move_pose`](#move_pose) | <ApiBadge kind="operation" /> | [`PoseMove`](#posemove) | `arm` | 末端绝对位姿运动 |
-| [`move_pose_relative`](#move_pose_relative) | <ApiBadge kind="operation" /> | [`PoseMove`](#posemove) | `arm` | 末端相对位姿增量运动 |
-| [`move_pose_path`](#move_pose_path) | <ApiBadge kind="operation" /> | [`PosePathMove`](#posepathmove) | `arm` | 末端位姿路点轨迹 |
-| [`move_pose_arc_by_points`](#move_pose_arc_by_points) | <ApiBadge kind="operation" /> | [`PoseArcPointsMove`](#posearcpointsmove) | `arm` | 三点圆弧运动 |
-| [`move_pose_arc_by_center`](#move_pose_arc_by_center) | <ApiBadge kind="operation" /> | [`PoseArcCenterMove`](#posearccentermove) | `arm` | 圆心圆弧运动 |
-| [`move_compliance_path`](#move_compliance_path) | <ApiBadge kind="operation" /> | [`CompliancePathMove`](#compliancepathmove) | `arm` | 力位混合下的控制器本地路径 |
-| [`joint`](#joint) / [`pose`](#pose) / [`wrench`](#wrench) / [`filtered_wrench`](#filtered_wrench) / [`compliance_status`](#compliance_status) | <ApiBadge kind="channel" /> | `JointState` / `Pose3d` / `Wrench3d` / `ComplianceStatus` | — | 5 路实时数据通道 |
-| [`fault_changed`](#事件) / [`lifecycle_changed`](#事件) | <ApiBadge kind="event" /> | `FaultChangedEvent` / `LifecycleChangedEvent` | — | 故障与生命周期事件 |
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`move_joint`](#move_joint) | <ApiBadge kind="operation" /> | — | `arm` | [`JointMove`](#jointmove) — 单点关节运动 |
+| [`move_joint_path`](#move_joint_path) | <ApiBadge kind="operation" /> | — | `arm` | [`JointPathMove`](#jointpathmove) — 关节路点轨迹（≥2 路点） |
+| [`move_pose`](#move_pose) | <ApiBadge kind="operation" /> | — | `arm` | [`PoseMove`](#posemove) — 末端绝对位姿运动 |
+| [`move_pose_relative`](#move_pose_relative) | <ApiBadge kind="operation" /> | — | `arm` | [`PoseMove`](#posemove) — 末端相对位姿增量运动 |
+| [`move_pose_path`](#move_pose_path) | <ApiBadge kind="operation" /> | — | `arm` | [`PosePathMove`](#posepathmove) — 末端位姿路点轨迹 |
+| [`move_linear`](#move_linear) | <ApiBadge kind="operation" /> | — | `arm` | MOVEJ · 直线 IK |
+| [`move_circle_ik`](#move_circle_ik) | <ApiBadge kind="operation" /> | — | `arm` | MOVEJ · 圆弧 IK |
+| [`move_pose_arc_by_points`](#move_pose_arc_by_points) | <ApiBadge kind="operation" /> | — | `arm` | [`PoseArcPointsMove`](#posearcpointsmove) — 三点圆弧运动 |
+| [`move_pose_arc_by_center`](#move_pose_arc_by_center) | <ApiBadge kind="operation" /> | — | `arm` | [`PoseArcCenterMove`](#posearccentermove) — 圆心圆弧运动 |
+| [`move_compliance_path`](#move_compliance_path) | <ApiBadge kind="operation" /> | — | `arm` | [`CompliancePathMove`](#compliancepathmove) — 力位混合下的控制器本地路径 |
+| [`joint`](#joint) / [`pose`](#pose) / [`wrench`](#wrench) / [`filtered_wrench`](#filtered_wrench) / [`compliance_status`](#compliance_status) | <ApiBadge kind="channel" /> | — | — | `JointState` / `Pose3d` / `Wrench3d` / `ComplianceStatus` — 5 路实时数据通道 |
+| [`fault_changed`](#事件) / [`lifecycle_changed`](#事件) | <ApiBadge kind="event" /> | — | — | `FaultChangedEvent` / `LifecycleChangedEvent` — 故障与生命周期事件 |
+| [`servo_joint`](#servo_joint) | <ApiBadge kind="command" /> | `3000 ms` | `arm` | 发送一帧关节目标 |
+| [`get_target_pose`](#get_target_pose) | <ApiBadge kind="command" /> | `1000 ms` | — | 读取控制器最近发布的目标位姿 |
+| [`get_impedance_state`](#get_impedance_state) | <ApiBadge kind="command" /> | `3000 ms` | — | 查询驱动、原始模式、双臂共享标志及可用的刚度和阻尼 |
 
 ## 代理属性
 
@@ -163,7 +168,7 @@ int main() {
 
 `tcp_frame()` 与 `eef_frame()` 返回同一法兰名。
 
-## 方法与操作
+## 方法
 
 > 命名空间：`fabot::arm`，代理类：`ArmProxy`。以下优先展示常用的便捷重载；结构体重载在对应方法或折叠区中列出。
 
@@ -285,6 +290,8 @@ int main() {
 
 <ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
 
+络石左右臂不支持此操作。系统返回 `NotSupported`（`0x010E0005`）。
+
 ```cpp
 [[nodiscard]] bool get_enable(
     std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
@@ -293,6 +300,8 @@ int main() {
 #### set_enable
 
 <ApiMetaBar kind="command" timeout="3000 ms" overloads="双重载" />
+
+络石左右臂不支持此操作。系统返回 `NotSupported`（`0x010E0005`）。
 
 ```cpp
 [[nodiscard]] bool set_enable(
@@ -590,7 +599,7 @@ int main() {
 
 ### 长时运动操作
 
-全部 8 个运动 Operation 均**只接收对应的 request 结构体**，立即返回强类型 Operation 句柄，共享 `arm` 资源（`queue` 排队）。前 7 个的 `feedback` 为 `Progress`、`result` 为 `Outcome`；`move_compliance_path` 的反馈为 `CompliancePathProgress`、结果为 `CompliancePathOutcome`。每个句柄类都提供一致的方法集：
+全部 10 个运动 Operation 均**只接收对应的 request 结构体**，立即返回强类型 Operation 句柄，共享 `arm` 资源（`queue` 排队）。常规 7 个的 `feedback` 为 `Progress`、`result` 为 `Outcome`；`move_compliance_path` 的反馈为 `CompliancePathProgress`、结果为 `CompliancePathOutcome`。每个句柄类都提供一致的方法集：
 
 ```cpp
 const std::string& id() const noexcept;
@@ -659,7 +668,33 @@ std::unique_ptr<OperationSubscription> on_event(std::function<void(<Op>Event)> c
 
 **参数**：[`PosePathMove`](#posepathmove) · **返回**：`MovePosePathOperation`
 
+#### move_linear
+
+以下两项 IK 操作使用独立的时长和限制参数。反馈为 `IkMotionProgress`，结果为 `IkMotionOutcome`。
+
+<ApiMetaBar kind="operation" resource="arm" cancellable />
+
+```cpp
+[[nodiscard]] MoveLinearOperation move_linear(
+    const ::fabot::arm::LinearMove& request) const;
+```
+
+仅限分体控制器的 MOVEJ（4）。经 HOLD 确认模式后发送法兰目标，成功后保持 MOVEJ。默认 `time_mode=true`，`duration` 为 3 秒，建议显式设置大于 0.01 秒的时长。关闭时间模式后按约束规划。线性和角速度、加速度、加加速度限制须为非负有限数，零沿用控制器默认值。`ik_type` 默认 AUTO，可选 BFGS 或 DLS。
+
+#### move_circle_ik
+
+<ApiMetaBar kind="operation" resource="arm" cancellable />
+
+```cpp
+[[nodiscard]] MoveCircleIkOperation move_circle_ik(
+    const ::fabot::arm::CircleIkMove& request) const;
+```
+
+与 `move_linear` 共用 MOVEJ 和时长规则。需要新鲜起点反馈，`by_points` 和 `by_center` 二选一。双臂须使用同一种几何形式。`use_slerp_for_orientation` 默认开启。两种操作的 `execution_timeout` 从目标被接收起计，默认 30 秒，客户端等待时间另计。结果 `IkMotionOutcome` 包含成功标记、预计和实际时长。
+
 #### move_pose_arc_by_points
+
+要求最近 0.5 秒内收到本侧位姿反馈。若法兰三点构成的三角形面积的两倍小于 1 mm²，或最短高不超过最长边的百万分之一，请求会被拒绝。
 
 <ApiMetaBar kind="operation" resource="arm · queue" cancellable />
 
@@ -673,6 +708,8 @@ std::unique_ptr<OperationSubscription> on_event(std::function<void(<Op>Event)> c
 **参数**：[`PoseArcPointsMove`](#posearcpointsmove) · **返回**：`MovePoseArcByPointsOperation`
 
 #### move_pose_arc_by_center
+
+要求最近 0.5 秒内收到本侧位姿反馈。运动侧起点不能位于旋转轴上。省略 `end_orientation` 时沿用下发前的起点姿态。
 
 <ApiMetaBar kind="operation" resource="arm · queue" cancellable />
 
@@ -697,6 +734,37 @@ std::unique_ptr<OperationSubscription> on_event(std::function<void(<Op>Event)> c
 ```
 
 **参数**：[`CompliancePathMove`](#compliancepathmove) · **返回**：`MoveCompliancePathOperation`
+
+### 控制器目标与运动接口
+
+#### servo_joint
+
+1.2.0-alpha.5 · 发送一帧关节目标。首帧检查模式和伺服参数，连续帧复用当前模式。停发后系统请求 HOLD 并恢复插值参数。返回值只确认已发令，到达情况需另查反馈。
+
+```cpp
+[[nodiscard]] std::vector<double> servo_joint(
+    const std::vector<double>& positions, std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+按同一次 `get_joint()` 反馈中的 `names` 和 `positions` 核对各链顺序。旧版本可能缺少名称。速度或力矩向量可能为空。
+
+#### get_target_pose
+
+1.2.0-alpha.5 之后的开发版本 · 读取控制器最近发布的目标位姿。实测位姿用 `get_pose()` 查询。目标没有请求编号，不能据此识别发送者或确认到达。
+
+```cpp
+[[nodiscard]] ::fabot::types::Pose3d get_target_pose(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### get_impedance_state
+
+1.2.0-alpha.5 之后的开发版本 · 查询驱动、原始模式、双臂共享标志及可用的刚度和阻尼。先核对能力标志再选模式。Marvin 的 `JOINT` 保留增益，`LOW` 和 `HIGH` 改前三项刚度。Marvin 的七项笛卡尔增益与络石的六维刚度不能互换。
+
+```cpp
+[[nodiscard]] ::fabot::arms::ImpedanceState get_impedance_state(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
 
 ## 数据通道
 
@@ -793,7 +861,13 @@ ch.close();
 |------|----|------|
 | `DISABLED` | `0` | 关闭拖拽，回到刚性位置控制 |
 | `LOW` | `1` | 关节阻抗拖拽 |
-| `HIGH` | `2` | 关节阻抗拖拽。当前控制器上 `LOW` 与 `HIGH` 读回都是 `HIGH`，且不改刚度 |
+| `HIGH` | `2` | 关节阻抗高档，具体行为取决于驱动 |
+| `CARTESIAN` | `3` | 络石笛卡尔阻抗 |
+| `CUSTOM` | `4` | 自定义增益，只读 |
+| `POWER_OFF` | `5` | 掉电，只读 |
+| `MARVIN_CARTESIAN` | `6` | Marvin 笛卡尔阻抗 |
+| `PD` | `7` | Marvin PD 控制 |
+| `JOINT` | `8` | 关节阻抗，保留增益 |
 
 ### Impedance
 
@@ -932,7 +1006,7 @@ request 重载的包装。字段 `mode`，默认 `ImpedanceMode::DISABLED`。
 
 | 资源 | 策略 | 占用成员 | 不占资源 |
 |------|------|----------|----------|
-| `arm` | `queue` | 全部 8 个 `move_*` Operation | 查询、限值/柔顺配置、使能/抱闸、伺服 Command |
+| `arm` | `queue` | `move_*` / `servo_pose` / `servo_twist` / `set_cartesian_impedance` / `servo_joint` | 其他命令与通道 |
 
 左右臂互不阻塞；同臂运动 Operation 按提交顺序串行排队，均可通过 `op.cancel()` 取消。本模块无状态袋，请用 `get_joint()` / `get_pose()` / 通道读取运动学状态，用 `health()` / `get_lifecycle()` / `get_faults()` 读取健康与故障。
 

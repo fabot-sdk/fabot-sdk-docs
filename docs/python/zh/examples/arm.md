@@ -2,7 +2,7 @@
 title: 机械臂示例
 status: draft
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-30
 ---
 
 # 机械臂示例
@@ -10,6 +10,8 @@ updated: 2026-12-24
 控制左臂（`robot.left_arm`）或右臂（`robot.right_arm`）做关节运动与末端位姿运动，并订阅实时状态流。长时任务模型见 [命令与长时操作](../usage/basics/commands-operations.md)，通道用法见 [事件与数据通道](../usage/data/events-channels.md)，接口全表见 [机械臂 Arm](../reference/arm.md)。
 
 ## 使能并执行关节运动
+
+> 示例要求驱动支持使能控制。络石左右臂均不支持 `get_enable` 和 `set_enable`，请勿在这些机型上运行此使能示例。
 
 运动前先 `set_enable` 使能手臂；`move_joint` 返回长时 Operation，用 `events()` 轮询进度，终态后读结果。目标关节角由 `JointPositions` 承载（单位弧度，长度与关节数一致）；时长由 `mode` 决定（`TimingMode`）：`DEFAULT` 沿用槽位限值与缺省时长；`DURATION` 用 `duration` 指定总时长；`VELOCITY` 由 `velocity` / `acceleration` / `jerk` 约束求解时间最优时长。
 

@@ -1,1 +1,31 @@
-["index", "host", "ros2", "obs_collector", "ocs2", "xrt", "orbbec_sdk_ros2", "tf", "urdf", "ros2_environment"]
+[
+  "index",
+  {
+    "type": "section-header",
+    "label": "Platform Services"
+  },
+  "host",
+  "ros2",
+  "obs_collector",
+  "ocs2",
+  "xrt",
+  "media",
+  "mediamtx",
+  "rmw_zenohd",
+  "time_sync",
+  "vr_video",
+  "inex",
+  "tf",
+  "urdf",
+  "kinematics",
+  {
+    "type": "section-header",
+    "label": "Runtime Environments"
+  },
+  "ros2_environment",
+  {
+    "type": "section-header",
+    "label": "Migration Redirects"
+  },
+  "orbbec_sdk_ros2"
+]

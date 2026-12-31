@@ -3,7 +3,7 @@ title: 灵巧手 Hand
 status: draft
 description: 灵巧手能力参考：左右手同一套 API、各自独立；开合度 0 为关闭配置、1 为打开配置，并按控制器关节顺序排列。17 个 Command、3 个 Operation、3 路通道；运动 Operation 占用资源 hand（queue）。到位等待缺省 10 秒，速度 / 力写入超时 8000 ms。
 owner: fabot-core
-updated: 2026-12-16
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,7 +14,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="hand"
   slots={['robot.left_hand', 'robot.right_hand']}
   domain="motion"
-  version="1.1.0"
+  version="1.2.0"
   resource="hand (queue)"
   importPath="from fabot.capabilities.hand import ArrivalThresholds, ArrivalThresholdsApplied, FingerTactile, HandTactile"
   summary="多指灵巧手：逐关节开合度与关节角、速度 / 力上限、五指触觉、开合度与关节伺服，以及 3 个长时运动 Operation 和 3 路状态通道。左右手 API 相同、队列独立。"
@@ -80,33 +80,33 @@ with Robot.connect() as robot:
 
 ### 状态与传感
 
-| 入口 | 类型 | 默认超时 | 说明 |
-|------|------|----------|------|
-| [`get_opening`](#get_opening) | <ApiBadge kind="command" /> | `1000 ms` | 读取各关节开合度（`0` 关 / `1` 开） |
-| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | 读取关节位置、速度、力矩 |
-| [`get_tactile`](#get_tactile) | <ApiBadge kind="command" /> | `1000 ms` | 读取五指触觉阵列 |
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`get_opening`](#get_opening) | <ApiBadge kind="command" /> | `1000 ms` | — | 读取各关节开合度（`0` 关 / `1` 开） |
+| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | — | 读取关节位置、速度、力矩 |
+| [`get_tactile`](#get_tactile) | <ApiBadge kind="command" /> | `1000 ms` | — | 读取五指触觉阵列 |
 
 ### 限值、阈值与伺服
 
-| 入口 | 类型 | 默认超时 | 说明 |
-|------|------|----------|------|
-| [逐关节速度与力上限](#逐关节速度与力上限) | <ApiBadge kind="command" /> | 读 `1000 ms` / 写 `8000 ms` | `get`/`set_velocity_limit` 与 `get`/`set_force_limit` |
-| [标量限值与默认时长](#标量限值与默认时长) | <ApiBadge kind="command" /> | `1000 ms` | 加速度、jerk 与缺省运动时长 |
-| [`get_arrival_thresholds`](#get_arrival_thresholds) / [`set_arrival_thresholds`](#set_arrival_thresholds) | <ApiBadge kind="command" /> | `1000 ms` | 读写到位容差；写入时 `wait_timeout` 缺省 `10 s` |
-| [`servo_opening`](#servo_opening) | <ApiBadge kind="command" /> | `1000 ms` | 下发一次开合度伺服目标 |
-| [`servo_joint`](#servo_joint) | <ApiBadge kind="command" /> | `1000 ms` | 下发一次关节伺服目标 |
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [逐关节速度与力上限](#逐关节速度与力上限) | <ApiBadge kind="command" /> | 读 `1000 ms` / 写 `8000 ms` | — | `get`/`set_velocity_limit` 与 `get`/`set_force_limit` |
+| [标量限值与默认时长](#标量限值与默认时长) | <ApiBadge kind="command" /> | `1000 ms` | — | 加速度、jerk 与缺省运动时长 |
+| [`get_arrival_thresholds`](#get_arrival_thresholds) / [`set_arrival_thresholds`](#set_arrival_thresholds) | <ApiBadge kind="command" /> | `1000 ms` | — | 读写到位容差；写入时 `wait_timeout` 缺省 `10 s` |
+| [`servo_opening`](#servo_opening) | <ApiBadge kind="command" /> | `1000 ms` | — | 下发一次开合度伺服目标 |
+| [`servo_joint`](#servo_joint) | <ApiBadge kind="command" /> | `1000 ms` | — | 下发一次关节伺服目标 |
 
 ### 长时运动、通道与事件
 
 这三个 Operation 的 `deadline_ms` 为空，没有默认截止时间。
 
-| 入口 | 类型 | 资源锁 | 说明 |
-|------|------|--------|------|
-| [`move_opening`](#move_opening) | <ApiBadge kind="operation" /> | `hand` | 开合度运动，逐关节插值到开 / 闭配置 |
-| [`move_joint`](#move_joint) | <ApiBadge kind="operation" /> | `hand` | 关节弧度运动 |
-| [`move_joint_path`](#move_joint_path) | <ApiBadge kind="operation" /> | `hand` | 关节路点序列（至少 2 个路点） |
-| [`opening`](#opening) / [`joint`](#joint) / [`tactile`](#tactile) | <ApiBadge kind="channel" /> | — | 开合度、关节、触觉流 |
-| [`fault_changed`](#事件) / [`lifecycle_changed`](#事件) | <ApiBadge kind="event" /> | — | 故障集合与生命周期变化 |
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`move_opening`](#move_opening) | <ApiBadge kind="operation" /> | — | `hand` | 开合度运动，逐关节插值到开 / 闭配置 |
+| [`move_joint`](#move_joint) | <ApiBadge kind="operation" /> | — | `hand` | 关节弧度运动 |
+| [`move_joint_path`](#move_joint_path) | <ApiBadge kind="operation" /> | — | `hand` | 关节路点序列（至少 2 个路点） |
+| [`opening`](#opening) / [`joint`](#joint) / [`tactile`](#tactile) | <ApiBadge kind="channel" /> | — | — | 开合度、关节、触觉流 |
+| [`fault_changed`](#事件) / [`lifecycle_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 故障集合与生命周期变化 |
 
 ## 代理属性
 
@@ -114,7 +114,7 @@ with Robot.connect() as robot:
 |------|------|------|
 | `side` | `str` | 只读侧别。`robot.left_hand.side` 为 `"left"`，`robot.right_hand.side` 为 `"right"` |
 
-## 方法与操作
+## 方法
 
 > 参数名与默认值以签名块为准。未标 `*` 的参数可按位置或关键字传入，`*` 之后的只能按关键字传入。字段名用下划线写法（如 `joint_tolerance`、`total_force`）；生成对象同时接受同义的驼峰别名（如 `totalForce`），后文只写下划线名。
 

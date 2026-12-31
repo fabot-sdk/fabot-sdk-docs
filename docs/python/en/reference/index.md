@@ -1,24 +1,24 @@
 ---
 title: Reference Overview
 status: draft
-description: "Python API reference overview: every public interface — Capability (15 modules / 23 slots via robot.<slot>), Skills (camera_sync, frame_align, voice_aiui, joystick_teleop, vr_teleop, dataset_record), strategy recovery_strategy, services (ros2, obs_collector, host, tf, urdf, ocs2, xrt) and the environments.ros2 runtime; plus the slot-less Robot entry and two client-side tools, Catalogs and the frames API."
+description: "Python API reference overview: every public interface — Capability (15 modules / 23 slots via robot.<slot>), Skills (frame_align, voice_aiui, joystick_teleop, vr_teleop, dataset_record), strategy recovery_strategy, services (ros2, obs_collector, host, tf, urdf, kinematics, ocs2, xrt, inex, media, mediamtx, rmw_zenohd, time_sync, vr_video) and the environments.ros2 runtime; plus the slot-less Robot entry and two client-side tools, Catalogs and the frames API."
 owner: fabot-core
-updated: 2026-12-25
+updated: 2026-12-31
 ---
 
 # Reference Overview
 
-This reference covers every public Python interface in the SDK, across three kinds of entry:
+This reference covers every public Python interface in the SDK, across five entry groups:
 
 | Entry | Shape | Public names | Reached through |
 |-------|-------|--------------|-----------------|
 | Capability | A domain feature unit on the robot, installed on a slot | 15 modules / 23 slots | `robot.<slot>` |
-| Skill | A higher-level semantic unit composed over several capabilities | `camera_sync`, `frame_align`, `voice_aiui`, `joystick_teleop`, `vr_teleop`, `dataset_record` | `robot.skills.<name>` |
+| Skill | A higher-level semantic unit composed over several capabilities | `frame_align`, `voice_aiui`, `joystick_teleop`, `vr_teleop`, `dataset_record` | `robot.skills.<name>` |
 | Strategy | E-stop recovery configuration | `recovery_strategy` | `robot.strategies.recovery_strategy` |
-| Platform service | A long-running process on the robot | `ros2`, `obs_collector`, `host`, `tf`, `urdf`, `ocs2`, `xrt` | `robot.services.<name>` |
+| Platform service | A long-running process on the robot | `ros2`, `obs_collector`, `host`, `tf`, `urdf`, `kinematics`, `ocs2`, `xrt`, `inex`, `media`, `mediamtx`, `rmw_zenohd`, `time_sync`, `vr_video` | `robot.services.<name>` |
 | Runtime environment | Config only | `environments.ros2` | `robot.environments.ros2` |
 
-Plus robot-wide entries that occupy no slot: `Robot` itself (connection, `status()`, `info()`, e-stop, logs, metrics, events, `frames`, `urdf`, `align`, `scenarios`, `strategies`, robot config), and two client-side helpers — the `Catalogs` text catalog and the frame API.
+Plus robot-wide entries that occupy no slot: `Robot` itself (connection, `status()`, `info()`, e-stop, logs, metrics, events, `frames`, `urdf`, `kinematics`), [Robot Configuration (Configuration)](./configuration.md), [Scenarios](./scenarios.md), and [Manager](./manager.md), along with two client-side helpers — the `Catalogs` text catalog and the frame API.
 
 ## Find the page for the task
 
@@ -27,23 +27,29 @@ Plus robot-wide entries that occupy no slot: `Robot` itself (connection, `status
 | Connect, set timeouts, wait for slots | [Robot Entry](./robot.md) |
 | Look up a capability's methods, parameter defaults and return fields | The module page in the tables below |
 | Tell Commands, Operations, channels and events apart | [Commands & Operations](../usage/basics/commands-operations.md), [Events & Data Channels](../usage/data/events-channels.md) |
-| Capture one instant across several cameras | [Multi-camera Sync CameraSync](./skills/camera_sync.md) |
 | Align several data streams by frame | [Frame Alignment FrameAlign](./skills/frame_align.md) |
 | Transcribe speech, recognize intents, synthesize speech | [Voice Semantics VoiceAiui](./skills/voice_aiui.md) |
 | Joystick teleoperation | [Joystick Teleop](./skills/joystick_teleop.md) |
 | VR teleoperation | [VR Teleop](./skills/vr_teleop.md) |
 | Record a dataset | [Dataset Record](./skills/dataset_record.md) |
 | Start or stop the XRT service | [XRT](./services/xrt.md) |
-| Read the scenario library, preview and apply a deployment | [Robot Entry · scenarios](./robot.md#scenarios) |
+| Configure INEX monitoring and inspect diagnostics | [INEX](./services/inex.md) |
+| Acquire a stream or manage the media relay | [Media](./services/media.md) / [MediaMTX](./services/mediamtx.md) |
+| Check clock synchronization | [TimeSync](./services/time_sync.md) |
+| Configure VR video or manage ROS 2 routing | [VR Video](./services/vr_video.md) / [RMW Zenoh](./services/rmw_zenohd.md) |
+| Read/write slot bindings, skill/service switches, and motion settings | [Robot Configuration (Configuration)](./configuration.md) |
+| Read the scenario library, preview and apply a deployment | [Scenarios](./scenarios.md) |
+| Control workloads, modules and processes | [Manager](./manager.md) |
 | Start / stop the ROS 2 service, use graph access and actions | [ROS 2 Service Ros2](./services/ros2.md) |
 | Change observability quota and retention | [Observability Collector ObsCollector](./services/obs_collector.md) |
 | Host diagnostics, staged motion settings and apply | [Host Service](./services/host.md) |
 | Query or edit frame edges, tools, calibration and the dynamic stream | [Frame Service Tf](./services/tf.md) |
-| Load the current URDF on demand | [Model Resources Urdf](./services/urdf.md) |
+| Load the current URDF, prefetch meshes or watch model changes | [Model Service (Urdf)](./services/urdf.md), [Robot Entry · urdf](./robot.md#urdf) |
+| Read-only FK/IK, motion limits, collision checks and trajectory preview | [Kinematics Service (Kinematics)](./services/kinematics.md) |
 | Change the ROS 2 domain id or router ownership | [Runtime Environment Ros2Environment](./services/ros2_environment.md) |
 | Turn a diagnostic code into readable text | [Diagnostic Code Reference](./error-codes.md), [Catalogs](./catalogs.md) |
-| Do frame math or read extrinsics | [Frame API](./frames.md), [Frames & Transforms](./frames.md) |
-| Build a `Pose3d` / `Twist3d` / `JointPositions` request | [Common Types & Enums](./types.md) |
+| Do frame math or read extrinsics | [Frames](./frames.md) |
+| Build a `Pose3d` / `Twist3d` / `JointPositions` request | [Types & Enums](./types.md) |
 
 ## Capability module list
 
@@ -65,7 +71,7 @@ Capabilities are reached through slot properties on `robot`. One capability can 
 
 The old `teleop` capability slot is gone; see [Teleop](./teleop.md). Joystick and VR teleoperation now go through skills.
 
-### Perception
+### Perception modules
 
 | Module | Slots | Capability id | Domain | Covers |
 |--------|-------|---------------|--------|--------|
@@ -87,10 +93,10 @@ These entries sit outside the slot system. They look like capability proxies but
 
 | Entry | Entities | Chapters |
 |-------|----------|----------|
-| Skills | `camera_sync` (multi-camera sync) / `frame_align` (frame alignment) / `voice_aiui` (voice semantics) / [`joystick_teleop`](./skills/joystick_teleop.md) (joystick teleoperation) / [`vr_teleop`](./skills/vr_teleop.md) (VR teleoperation) / [`dataset_record`](./skills/dataset_record.md) (dataset recording) | [Skills Overview](./skills/index.md), [Frame alignment](./skills/frame_align.md) |
-| Strategies | `recovery_strategy` (e-stop recovery configuration) | [Platform Services Overview](./services/index.md) |
-| Platform services | [`ros2`](./services/ros2.md), [`obs_collector`](./services/obs_collector.md), [`host`](./services/host.md), [`tf`](./services/tf.md), [`urdf`](./services/urdf.md), `ocs2`, [`xrt`](./services/xrt.md) | [Platform Services Overview](./services/index.md) |
-| Runtime environment | `environments.ros2` (domain id / loopback isolation / router) | [Runtime Environment Ros2Environment](./services/ros2_environment.md) |
+| Skills | [`frame_align`](./skills/frame_align.md) (frame alignment) / [`dataset_record`](./skills/dataset_record.md) (dataset recording) / [`joystick_teleop`](./skills/joystick_teleop.md) (joystick teleoperation) / [`vr_teleop`](./skills/vr_teleop.md) (VR teleoperation) / [`voice_aiui`](./skills/voice_aiui.md) (voice semantics) | [Skills Overview](./skills/index.md) |
+| Strategies | `recovery_strategy` (e-stop recovery configuration) | [Platform Services Overview · Strategies](./services/index.md#strategies) |
+| Platform services | [`host`](./services/host.md), [`ros2`](./services/ros2.md), [`obs_collector`](./services/obs_collector.md), [`ocs2`](./services/ocs2.md), [`xrt`](./services/xrt.md), [`inex`](./services/inex.md), [`media`](./services/media.md), [`mediamtx`](./services/mediamtx.md), [`rmw_zenohd`](./services/rmw_zenohd.md), [`time_sync`](./services/time_sync.md), [`vr_video`](./services/vr_video.md), [`tf`](./services/tf.md), [`urdf`](./services/urdf.md), [`kinematics`](./services/kinematics.md) | [Platform Services Overview](./services/index.md) |
+| Runtime environment | `environments.ros2` (domain id / loopback isolation / router) | [ROS 2 Environment (Ros2Environment)](./services/ros2_environment.md) |
 
 Whether a skill is deployed comes from the robot configuration; read `is_available` before calling anything else, see [Skills & Extensions](../usage/configuration/skills.md). Service management conventions are in [Platform Services](../usage/configuration/services.md).
 
@@ -144,9 +150,9 @@ Capability, skill, and platform-service reference pages now follow one skeleton:
 1. **Header card**: capability id, slots, domain, version, resource lock, import path, and Command / Operation / Channel / status-bag counts.
 2. **Core concepts and working model**: layers, units, preconditions, and boundary behavior, with one flowchart.
 3. **Quick start**: a minimal example that calls real methods and checks the result.
-4. **API quick index**: anchor links, kind badges, default timeouts, resource locks, and a one-line summary.
-5. **Proxy properties** (optional): read-only identity or frame attributes. The section is omitted when there are none.
-6. **Methods**: flat `###` headings when there are 10 or fewer; grouped sections with `####` method headings when there are more. The signature block is authoritative.
+4. **API Quick Index**: fixed five columns (`Entry | Kind | Default Timeout | Resource | Description`), with anchor links and kind badges.
+5. **Proxy Properties** (optional): read-only identity or frame attributes. The section is omitted when there are none.
+6. **Methods**: always titled `Methods`, with Command vs. Operation distinguished by badges; flat `###` headings when there are 10 or fewer, grouped sections with `####` method headings when there are more. The signature block is authoritative.
 7. **Channels**.
 8. **Events**: module-specific events, plus shared `fault_changed`, `lifecycle_changed`, and wildcard `subscribe`.
 9. **Types and enums**: each module type is defined once; method sections link back instead of repeating field tables.
@@ -158,6 +164,6 @@ Field names are snake_case (`frame_id`, `group_id`). Generated types also accept
 
 ## Documented SDK baseline
 
-This site documents **fabot-sdk 1.2.0-dev.19**. When a page and your installed wheel disagree, the installed package wins: check `fabot.__version__` and `robot.sdk_version`, then consult [Version Compatibility](../../robot-system/compatibility.md).
+This site documents **fabot-sdk 1.2.0-alpha.5**. When a page and your installed wheel disagree, the installed package wins: check `fabot.__version__` and `robot.sdk_version`, then consult [Version Compatibility](../../robot-system/compatibility.md).
 
 After adding or changing an interface, run `npm run check:api` to verify that every `robot.*` call name in the docs really exists on `Robot.mock()`.

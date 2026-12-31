@@ -3,7 +3,7 @@ title: Screen
 status: draft
 description: "C++ screen capability reference: dual-overload Command signatures on ScreenProxy, three-layer display model, ScreenStatus / ScreenContent / request types, plus events, status bag, faults, and display resource queuing."
 owner: fabot-core
-updated: 2026-12-16
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,7 +14,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="screen"
   slots={['robot.screen()']}
   domain="screen"
-  version="1.1.0"
+  version="1.2.0"
   resource="display (queue)"
   importPath="#include <fabot/capabilities/screen/screen_proxy.hpp>"
   summary="fabot::screen::ScreenProxy controls the robot face screen across three independent layers (background media, text overlay, bottom battery bar). Every command offers both a convenience overload and a request-struct overload."
@@ -26,7 +26,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   ]}
 />
 
-## Core Concepts & Display Model
+## Core Concepts & Working Model
 
 The face screen stacks **three independent visual layers**. Updating one layer does not implicitly clear the others:
 
@@ -87,8 +87,8 @@ int main() {
 
 ## API Quick Index
 
-| Entry | Kind | Default timeout | Resource | Summary |
-|-------|------|-----------------|----------|---------|
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
 | [`show_text`](#show_text) | <ApiBadge kind="command" /> | `1000 ms` | `display` | Set or clear the text overlay (`""` hides it) |
 | [`show_image`](#show_image) | <ApiBadge kind="command" /> | `3000 ms` | `display` | Display and hold an image |
 | [`play_video`](#play_video) | <ApiBadge kind="command" /> | `3000 ms` | `display` | Start video playback (`loop = true` default, returns immediately) |
@@ -327,7 +327,7 @@ When using the request-struct overloads, construct one of the following types in
 
 </ApiDetails>
 
-## Status, Faults & Concurrency
+## Status, Faults & Resources
 
 ### Resource Locking
 

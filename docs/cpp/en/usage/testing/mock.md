@@ -3,7 +3,7 @@ title: Mock
 status: draft
 description: Develop offline with Robot::mock() — the MockRobot typed accessors, per-module on_<method> hooks, MockBackend command / operation / subscribe injection, and pushing channel frames and events.
 owner: fabot-core
-updated: 2026-12-25
+updated: 2026-12-31
 ---
 
 # Mock
@@ -56,7 +56,7 @@ robot.voice();         // fabot::voice::VoiceMockProxy&
 
 The slot set matches a real robot: `body`, both `arm`s, `arms`, both `hand`s, both `gripper`s, `head`, `chassis`, `power_1` / `power_2`, `io`, `motion`, five `camera`s, `screen`, `light`, `voice`, `lift`. That is 23 slots.
 
-Skill accessors are `robot.skills().camera_sync()` / `frame_align()` / `voice_aiui()` / `joystick_teleop()` / `vr_teleop()` / `dataset_record()`. `robot.scenarios()` fails on a mock connection (the error text contains `scenarios unsupported`).
+Skill accessors are `robot.skills().frame_align()` / `voice_aiui()` / `joystick_teleop()` / `vr_teleop()` / `dataset_record()`. On mock connections, methods such as `robot.scenarios().list()` throw `std::invalid_argument` (`scenarios require a non-mock connection`).
 
 ## Per-module hooks
 
@@ -130,7 +130,7 @@ A command or operation with no matching handler fails, with a message containing
 
 ## Overriding robot-wide queries
 
-`MockBackend::set_version("1.2.0-dev.19")` stores the product version, and `robot.info().system_version` then returns that string. The default before the call is `"0.0.0"`.
+`MockBackend::set_version("1.2.0-alpha.5")` stores the product version, and `robot.info().system_version` then returns that string. The default before the call is `"0.0.0"`.
 
 Connection state comes from `connection()`:
 

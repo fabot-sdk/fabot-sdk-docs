@@ -2,7 +2,7 @@
 title: Fabot SDK 文档
 status: draft
 owner: fabot-core
-updated: 2026-12-25
+updated: 2026-12-31
 head:
   - - meta
     - httpEquiv: refresh
@@ -20,7 +20,7 @@ fabot SDK 是面向集成开发者的客户端开发包，跑在你的应用进�
 
 两者通过 Zenoh native + FlatBuffers 与机器人上的控制面通信，**不依赖 ROS**，可以运行在任意满足依赖的主机上。机器人主机上那套提供控制面的软件（下称**机器人系统**）通常随机器人预装，它的安装、配置与现场运维另有一组页面。
 
-本站对应 SDK **1.2.0-dev.19**。与已安装版本不一致时以 `fabot.__version__` / `Robot::sdk_version()` 为准，见 [版本配套](./robot-system/compatibility.md)。
+本站对应 SDK **1.2.0-alpha.5**。与已安装版本不一致时以 `fabot.__version__` / `Robot::sdk_version()` 为准，见 [版本配套](./robot-system/compatibility.md)。
 
 ## 选择你的语言
 
@@ -64,7 +64,7 @@ with Robot.connect("127.0.0.1", 7557) as robot:   # 本机可省略地址：Robo
 ```
 
 ```console
-1.2.0-dev.19 1.2.0-dev.19
+1.2.0-alpha.5 1.2.0-alpha.5
 ```
 
 C++ 的等价写法（`connect` 返回 `Future<Result<Robot>>`）：
@@ -90,7 +90,7 @@ SDK 连的是机器人主机上的**机器人系统**，它负责控制面、能
 | [安装与升级](./robot-system/install.md) | 发行物内容、安装、备用槽升级与回滚、卸载 |
 | [配置](./robot-system/config.md) | 配置来源、端口与环境变量、首次开机配置 |
 | [版本配套](./robot-system/compatibility.md) | 两端版本核对、版本号读法 |
-| [运维与本地控制台](./robot-system/operations.md) | `fabot` 命令、`fabot console` 界面 |
+| [运维与本地控制台](./robot-system/operations.md) | `fabot` 命令、`fabot open` 界面 |
 
 ## 两套 SDK 的差异
 

@@ -3,7 +3,7 @@ title: 运控服务 Ocs2
 status: draft
 description: 运控服务的启停与启动配置。入口 robot.services.ocs2。配置域 launch，下一次启动才生效。
 owner: fabot-core
-updated: 2026-12-16
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,7 +14,7 @@ import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
   id="fabot_ocs2"
   slots={['robot.services.ocs2']}
   domain="—"
-  version="0.1.0"
+  version="1.2.0"
   importPath="from fabot.services.ocs2 import Ocs2Config, LaunchConfig"
   summary="Ocs2ServiceHandle 只做进程启停和 launch 配置读写。没有图查询或运动命令。"
   traits={[
@@ -26,6 +26,13 @@ import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
 ## 核心概念与工作模型
 
 `robot.services.ocs2` 是 `Ocs2ServiceHandle`，服务 id 为 `fabot_ocs2`。句柄上只有启停、`status()` 和配置读写，不继承能力代理，没有 `events`。
+
+```mermaid
+flowchart LR
+    Cfg["launch 配置域\nget_config / set_config / edit_config"] --> Next["下次进程启动生效"]
+    Proc["进程控制\nstart / stop / restart / status"] --> Next
+    Next --> Ctrl["OCS2 运控进程"]
+```
 
 配置域只有 `launch`。它描述下一次启动时怎么拉起运控：版本、由谁启动、控制模式、机型、硬件、图形以及末端。`set_config()` 成功只表示配置已保存，要 `restart()` 之后的新进程才按新配置启动。
 
@@ -47,12 +54,12 @@ with Robot.connect() as robot:
 
 ## API 速查索引
 
-| 入口 | 类型 | 说明 |
-|------|------|------|
-| [`start`](#start) / [`stop`](#stop) / [`restart`](#restart) | <ApiBadge kind="command" /> | 进程控制 |
-| [`status`](#status) | <ApiBadge kind="command" /> | `ServiceState` |
-| [`is_running`](#is_running) | <ApiBadge kind="command" /> | 是否在运行 |
-| [`get_config`](#get_config) / [`set_config`](#set_config) / [`edit_config`](#edit_config) | <ApiBadge kind="command" /> | `Ocs2Config` |
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`start`](#start) / [`stop`](#stop) / [`restart`](#restart) | <ApiBadge kind="command" /> | — | — | 进程控制 |
+| [`status`](#status) | <ApiBadge kind="command" /> | — | — | `ServiceState` |
+| [`is_running`](#is_running) | <ApiBadge kind="command" /> | — | — | 是否在运行 |
+| [`get_config`](#get_config) / [`set_config`](#set_config) / [`edit_config`](#edit_config) | <ApiBadge kind="command" /> | — | — | `Ocs2Config` |
 
 ## 方法
 
@@ -133,6 +140,14 @@ with robot.services.ocs2.edit_config() as cfg:
     cfg.launch.entry = "full"
 ```
 
+## 数据通道
+
+本服务没有数据通道。
+
+## 事件
+
+本服务不继承能力代理，没有服务级 `events`；进程状态迁移走整机事件 `robot.events.service_state_changed`，见 [平台服务概览](./index.md)。
+
 ## 数据类型与枚举
 
 ### Ocs2Config
@@ -145,7 +160,7 @@ with robot.services.ocs2.edit_config() as cfg:
 |------|------|------|------|
 | `version` | `LaunchVersion` | `latest` | 按哪一代启动参数运行。`latest` 当前是 `v1_6_37`。也可选 `v1_6_37`、`v1_6_26`、`v1_vg`。不认识的值会让启动失败 |
 | `spawn` | `LaunchSpawn` | `managed` | `managed`：本服务执行启动。`external`：只在外部工作区已挂上时生效，本进程不拉起控制器 |
-| `vr_route` | `LaunchVrRoute` | `disabled` | `disabled` 关闭。`remapped` 只用于受管启动且版本为 `v1_6_37` 的分体或整机。改完后重启运控 |
+| `vr_route` | `LaunchVrRoute` | `auto` | `auto` 在支持的内置分体或全身入口启用 VR，`enabled` 显式要求支持，`disabled` 关闭 VR 路由 |
 | `entry` | `LaunchEntry` | `split` | `split` 分体，`dual` 只起双臂，`full` 整机 |
 | `robot` | `LaunchRobot` | `auto` | 机型键。`auto` 按机型和 `entry` 选择描述；`dual` 用裸臂，`split` 与 `full` 用整机。具体键只用于一次性覆盖，写错会落到默认机型参数 |
 | `hardware` | `LaunchHardware` | `mock_components` | `real` 使用真实硬件。`mock_components` 与 `isaac` 用于无硬件联调。末端总线不在这个字段里 |
@@ -159,6 +174,12 @@ with robot.services.ocs2.edit_config() as cfg:
 `eef_left` 与 `eef_right` 的取值：`none`、`rg75`、`epgi180`、`ag2f90_c`、`ag2f90_c_soft`、`ag2f90_d`、`ag2f120s`、`ag2f120s_d`、`erg32`、`linkerhand_o6`、`linkerhand_l6`、`linkerhand_o7`、`freedom_v1`、`freedom_v2`、`inspire_e2`、`inspire_f2`、`xhand1`、`theohand_std16a`、`wuji_hand2`、`dh_3_7`、`ruiyan_h2`。
 
 写入 YAML 时，`none` 要加引号，否则会被读成空值。
+
+## 状态、故障与资源并发
+
+- **状态查询**：提供进程级 `status()`（返回 `ServiceState`）与 `is_running()`；不继承能力代理，没有 `events` / `faults()`。
+- **并发与资源锁**：启停与配置读写均不占用能力资源锁；`set_config` 仅保存配置，需 `restart()` 后由新进程加载。
+- **常见失败**：配置项非法或外部模式（`spawn=external`）未挂载工作区时启动失败，进程状态可从 `status()` 与 `robot.events.service_state_changed` 观测。
 
 ## 相关
 

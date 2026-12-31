@@ -1,9 +1,9 @@
 ---
 title: Skills Overview
 status: draft
-description: "Overview of the skills reference section: entry point robot.skills, currently six skills — camera_sync, frame_align, dataset_record, joystick_teleop, vr_teleop, and voice_aiui. A skill proxy mirrors a capability proxy but never appears in robot.slots."
+description: "Overview of the skills reference section: entry point robot.skills, currently five skills — frame_align, dataset_record, joystick_teleop, vr_teleop, and voice_aiui. A skill proxy mirrors a capability proxy but never appears in robot.slots."
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
 # Skills Overview
@@ -11,14 +11,13 @@ updated: 2026-12-24
 ## Module Overview
 
 - Entry: `robot.skills`
-- A skill is an independent unit on the robot that combines several capability slots into a higher-level semantic feature. The SDK generates six skills today: multi-camera sync `camera_sync`, frame alignment `frame_align`, dataset record `dataset_record`, joystick teleop `joystick_teleop`, VR teleop `vr_teleop`, and voice semantics `voice_aiui`.
+- A skill is an independent unit on the robot that combines several capability slots into a higher-level semantic feature. The SDK generates five skills today: frame alignment `frame_align`, dataset record `dataset_record`, joystick teleop `joystick_teleop`, VR teleop `vr_teleop`, and voice semantics `voice_aiui`.
 - Skill proxies mirror capability proxies (`slot_id` / `handle` / `events` / `status()` / `health()` / `lifecycle()` / `faults()` / `self_check()` / `ping()` plus config access) but **do not appear in `robot.slots`** and are not resolved through slot lookup.
 
 | Skill | Entry | `SKILL_ID` | Config type | Config domains | Chapter |
 |-------|-------|-----------|-------------|----------------|---------|
-| Multi-camera sync | `robot.skills.camera_sync` | `fabot_camera_sync` | `CameraSyncConfig` | `alignment` / `frame_region` | [camera_sync.md](./camera_sync.md) |
-| Frame alignment | `robot.skills.frame_align` | `fabot_frame_align` | `FrameAlignConfig` | `arena_budget` / `views` | [frame_align.md](./frame_align.md) |
-| Dataset record | `robot.skills.dataset_record` | `fabot_dataset_record` | `DatasetRecordConfig` | `profiles` / `quality` / `storage` | [dataset_record.md](./dataset_record.md) |
+| Frame alignment | `robot.skills.frame_align` | `fabot_frame_align` | `FrameAlignConfig` | `alignment` | [frame_align.md](./frame_align.md) |
+| Dataset record | `robot.skills.dataset_record` | `fabot_dataset_record` | `DatasetRecordConfig` | `recording` / `quality` / `storage` | [dataset_record.md](./dataset_record.md) |
 | Joystick teleop | `robot.skills.joystick_teleop` | `fabot_joystick_teleop` | `JoystickTeleopConfig` | `joystick` | [joystick_teleop.md](./joystick_teleop.md) |
 | VR teleop | `robot.skills.vr_teleop` | `fabot_vr_teleop` | `VrTeleopConfig` | `pico` | [vr_teleop.md](./vr_teleop.md) |
 | Voice semantics | `robot.skills.voice_aiui` | `fabot_voice_aiui` | `VoiceAiuiConfig` | `aiui` | [voice_aiui.md](./voice_aiui.md) |
@@ -89,8 +88,8 @@ robot.skills.<name>.ping(payload: bytes = b"", count: int = 1, timeout_ms: int =
 ### get_config / set_config / edit_config
 
 ```python
-robot.skills.<name>.get_config() -> CameraSyncConfig | FrameAlignConfig | DatasetRecordConfig | JoystickTeleopConfig | VrTeleopConfig | VoiceAiuiConfig
-robot.skills.<name>.set_config(config) -> CameraSyncConfig | FrameAlignConfig | DatasetRecordConfig | JoystickTeleopConfig | VrTeleopConfig | VoiceAiuiConfig
+robot.skills.<name>.get_config() -> FrameAlignConfig | DatasetRecordConfig | JoystickTeleopConfig | VrTeleopConfig | VoiceAiuiConfig
+robot.skills.<name>.set_config(config) -> FrameAlignConfig | DatasetRecordConfig | JoystickTeleopConfig | VrTeleopConfig | VoiceAiuiConfig
 robot.skills.<name>.edit_config()  # context manager
 ```
 
@@ -102,13 +101,13 @@ robot.skills.<name>.edit_config()  # context manager
 
 ## Channels
 
-`robot.skills` itself has no channels. Per-skill channels are in the matching chapter. `camera_sync`, `frame_align`, `dataset_record`, `vr_teleop`, and `voice_aiui` have channels; `joystick_teleop` has none.
+`robot.skills` itself has no channels. Per-skill channels are in the matching chapter. `frame_align`, `dataset_record`, `vr_teleop`, and `voice_aiui` have channels; `joystick_teleop` has none.
 
 ## Events
 
 Subscribe through `robot.skills.<name>.events`. Callbacks run on the SDK I/O thread: keep them short and never call blocking APIs. Every event carries an `EventHeader` (`name` / `slot_id` / `capability_id` / `sequence` / `timestamp_us` / `trace_id` / `node_id`).
 
-`camera_sync`, `frame_align`, `dataset_record`, and `voice_aiui` publish platform events only. `joystick_teleop` and `vr_teleop` also publish `arm_teleop_failed` and `arm_teleop_stopped`.
+Joystick teleop publishes platform events only. VR teleop also publishes `arm_teleop_failed` and `arm_teleop_stopped`.
 
 | Entry | Event type | Payload |
 |-------|-----------|---------|
@@ -120,7 +119,7 @@ Subscribe through `robot.skills.<name>.events`. Callbacks run on the SDK I/O thr
 def on_fault(event):
     print(event.header.timestamp_us, event.faults.revision, len(event.faults.records))
 
-token = robot.skills.camera_sync.events.fault_changed.subscribe(on_fault)
+token = robot.skills.frame_align.events.fault_changed.subscribe(on_fault)
 # ...
 token.close()
 ```
@@ -156,11 +155,9 @@ Whether a skill occupies resources depends on its Operations:
 
 | Skill | Resource | Policy | Occupied by |
 |-------|----------|--------|-------------|
-| `camera_sync` | — | — | No Operations, occupies nothing |
 | `frame_align` | — | — | No Operations, occupies nothing |
 | `dataset_record` | — | — | No Operations, occupies nothing |
-| `joystick_teleop` | `session_transition` | as declared on the robot | `start`, `enable`, `resume` |
-| `vr_teleop` | `session_transition` | as declared on the robot | `open_session`, `calibrate`, `acquire_control` |
+| `vr_teleop` | `session_transition` | as declared on the robot | `open_session` |
 | `voice_aiui` | `speaker` | `reject` | `speak` |
 
 ## Related

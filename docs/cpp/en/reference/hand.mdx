@@ -3,7 +3,7 @@ title: Hand
 status: draft
 description: "C++ dexterous-hand reference: 17 dual-overload Commands on HandProxy, 3 request-only motion Operations, and 3 Channels. Left and right share the API with independent queues. Opening 0 is closed and 1 is open. Velocity and force writes default to 8000 ms; arrival wait defaults to 10 s."
 owner: fabot-core
-updated: 2026-12-16
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,7 +14,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="hand"
   slots={['robot.left_hand()', 'robot.right_hand()']}
   domain="motion"
-  version="1.1.0"
+  version="1.2.0"
   resource="hand (queue)"
   importPath="#include <fabot/capabilities/hand/hand_proxy.hpp>"
   summary="fabot::hand::HandProxy: all 17 Commands have a convenience overload and a request overload; 3 motion Operations take a request object only; 3 Channels deliver frames through on_frame. Each hand has its own proxy."
@@ -93,33 +93,33 @@ int main() {
 
 ### State & Sensors
 
-| Entry | Kind | Default timeout | Summary |
-|-------|------|-----------------|---------|
-| [`get_opening`](#get_opening) | <ApiBadge kind="command" /> | `1000 ms` | Per-joint opening as `std::vector<double>` |
-| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | Joint state `JointState` |
-| [`get_tactile`](#get_tactile) | <ApiBadge kind="command" /> | `1000 ms` | Five-finger tactile `HandTactile` |
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`get_opening`](#get_opening) | <ApiBadge kind="command" /> | `1000 ms` | — | Per-joint opening as `std::vector<double>` |
+| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | — | Joint state `JointState` |
+| [`get_tactile`](#get_tactile) | <ApiBadge kind="command" /> | `1000 ms` | — | Five-finger tactile `HandTactile` |
 
 ### Limits, Thresholds & Servo
 
-| Entry | Kind | Default timeout | Summary |
-|-------|------|-----------------|---------|
-| [Per-joint velocity and force](#per-joint-velocity-and-force) | <ApiBadge kind="command" /> | read `1000 ms` / write `8000 ms` | Per-joint velocity and force |
-| [Scalar limits and default duration](#scalar-limits-and-default-duration) | <ApiBadge kind="command" /> | `1000 ms` | Acceleration, jerk, and default duration |
-| [`get_arrival_thresholds`](#get_arrival_thresholds) / [`set_arrival_thresholds`](#set_arrival_thresholds) | <ApiBadge kind="command" /> | `1000 ms` | Arrival thresholds; `wait_timeout` defaults to `10 s` |
-| [`servo_opening`](#servo_opening) | <ApiBadge kind="command" /> | `1000 ms` | Opening servo |
-| [`servo_joint`](#servo_joint) | <ApiBadge kind="command" /> | `1000 ms` | Joint servo |
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [Per-joint velocity and force](#per-joint-velocity-and-force) | <ApiBadge kind="command" /> | read `1000 ms` / write `8000 ms` | — | Per-joint velocity and force |
+| [Scalar limits and default duration](#scalar-limits-and-default-duration) | <ApiBadge kind="command" /> | `1000 ms` | — | Acceleration, jerk, and default duration |
+| [`get_arrival_thresholds`](#get_arrival_thresholds) / [`set_arrival_thresholds`](#set_arrival_thresholds) | <ApiBadge kind="command" /> | `1000 ms` | — | Arrival thresholds; `wait_timeout` defaults to `10 s` |
+| [`servo_opening`](#servo_opening) | <ApiBadge kind="command" /> | `1000 ms` | — | Opening servo |
+| [`servo_joint`](#servo_joint) | <ApiBadge kind="command" /> | `1000 ms` | — | Joint servo |
 
 ### Motion Operations, Channels & Events
 
 These three Operations have an empty `deadline_ms` and no default deadline.
 
-| Entry | Kind | Request / payload | Resource | Summary |
-|-------|------|-------------------|----------|---------|
-| [`move_opening`](#move_opening) | <ApiBadge kind="operation" /> | [`OpeningMove`](#openingmove) | `hand` | Opening motion |
-| [`move_joint`](#move_joint) | <ApiBadge kind="operation" /> | [`JointMove`](#jointmove) | `hand` | Joint motion in radians |
-| [`move_joint_path`](#move_joint_path) | <ApiBadge kind="operation" /> | [`JointPath`](#jointpath) | `hand` | Joint waypoints (at least 2) |
-| [`opening`](#opening) / [`joint`](#joint) / [`tactile`](#tactile) | <ApiBadge kind="channel" /> | `Doubles` / `JointState` / `HandTactile` | — | Three state streams |
-| [`fault_changed`](#events) / [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | `FaultChangedEvent` / `LifecycleChangedEvent` | — | Faults and lifecycle |
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`move_opening`](#move_opening) | <ApiBadge kind="operation" /> | — | `hand` | [`OpeningMove`](#openingmove) — Opening motion |
+| [`move_joint`](#move_joint) | <ApiBadge kind="operation" /> | — | `hand` | [`JointMove`](#jointmove) — Joint motion in radians |
+| [`move_joint_path`](#move_joint_path) | <ApiBadge kind="operation" /> | — | `hand` | [`JointPath`](#jointpath) — Joint waypoints (at least 2) |
+| [`opening`](#opening) / [`joint`](#joint) / [`tactile`](#tactile) | <ApiBadge kind="channel" /> | — | — | `Doubles` / `JointState` / `HandTactile` — Three state streams |
+| [`fault_changed`](#events) / [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | — | `FaultChangedEvent` / `LifecycleChangedEvent` — Faults and lifecycle |
 
 ## Proxy Properties
 
@@ -130,7 +130,7 @@ These three Operations have an empty `deadline_ms` and no default deadline.
 | Left hand | `robot.left_hand()` | Independent `HandProxy`; `side()` returns `"left"` |
 | Right hand | `robot.right_hand()` | Same API, separate `hand` queue; `side()` returns `"right"` |
 
-## Methods & Operations
+## Methods
 
 > Namespace `fabot::hand`, proxy class `HandProxy`. Each Command lists the convenience overload and the request overload. Operations accept a request object only.
 
@@ -504,7 +504,7 @@ Finger pointers default to null. Test them before use.
 
 </ApiDetails>
 
-## Status, Faults & Concurrency
+## Status, Faults & Resources
 
 ### Module Status
 

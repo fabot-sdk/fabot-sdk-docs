@@ -1,20 +1,20 @@
 ---
-title: Host Service
+title: Host Service (Host)
 status: draft
 description: Host service reference. Robot-host diagnostics and staged motion settings. Entry robot.services.host.
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
 
-# Host Service
+# Host Service (Host)
 
 <ApiHeader
   id="fabot_hostd"
   slots={['robot.services.host']}
   domain="service"
-  version="0.1.0"
+  version="1.2.0"
   importPath="from fabot.services.hostd import HostdConfig"
   summary="HostdServiceHandle extends FabotHostdProxy. It exposes host diagnostics, a camera shared-memory probe, staged motion settings, and process control."
   traits={[
@@ -24,9 +24,16 @@ import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
   ]}
 />
 
-## Concepts
+## Core Concepts & Working Model
 
 `robot.services.host` is a `HostdServiceHandle`. The service id is `fabot_hostd`. It is the robot-host entry for diagnostics and staged motion settings.
+
+```mermaid
+flowchart LR
+    Client["Client robot.services.host"] --> Diag["Diagnostics & Probe\ndiagnostics / camera_shm_probe"]
+    Client --> Stage["Staged Motion Settings\nmotion_plan / motion_settings / motion_stage / motion_apply"]
+    Client --> Proc["Process Lifecycle\nstart / stop / restart / status"]
+```
 
 - **Diagnostics** returns one host snapshot: interfaces, ports, processes, shared memory, and issues already found.
 - **Motion settings** are three steps. `motion_settings()` reads the stage, `motion_stage()` writes it, and `motion_apply()` commits a stage id. `motion_plan()` only reads the current plan.
@@ -45,20 +52,20 @@ with Robot.connect() as robot:
     print(host.status().is_ready)
 ```
 
-## API Index
+## API Quick Index
 
-| Entry | Kind | Default timeout | Description |
-|------|------|----------|------|
-| [`diagnostics`](#diagnostics) | <ApiBadge kind="command" /> | `3000 ms` | Host snapshot |
-| [`camera_shm_probe`](#camera_shm_probe) | <ApiBadge kind="command" /> | `3000 ms` | Probe camera shared memory |
-| [`motion_plan`](#motion_plan) | <ApiBadge kind="command" /> | `5000 ms` | Read the motion plan |
-| [`motion_settings`](#motion_settings) | <ApiBadge kind="command" /> | `5000 ms` | Read staged settings |
-| [`motion_stage`](#motion_stage) | <ApiBadge kind="command" /> | `10000 ms` | Write the stage |
-| [`motion_apply`](#motion_apply) | <ApiBadge kind="command" /> | `20000 ms` | Commit a stage |
-| [`start`](#start) / [`stop`](#stop) / [`restart`](#restart) | <ApiBadge kind="command" /> | — | Process control |
-| [`status`](#status) | <ApiBadge kind="command" /> | — | `ServiceState` |
-| [`is_running`](#is_running) | <ApiBadge kind="command" /> | — | Whether it is running |
-| [`get_config`](#get_config) / [`set_config`](#set_config) / [`edit_config`](#edit_config) | <ApiBadge kind="command" /> | — | Config access |
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`diagnostics`](#diagnostics) | <ApiBadge kind="command" /> | `3000 ms` | — | Host snapshot |
+| [`camera_shm_probe`](#camera_shm_probe) | <ApiBadge kind="command" /> | `3000 ms` | — | Probe camera shared memory |
+| [`motion_plan`](#motion_plan) | <ApiBadge kind="command" /> | `5000 ms` | — | Read the motion plan |
+| [`motion_settings`](#motion_settings) | <ApiBadge kind="command" /> | `5000 ms` | — | Read staged settings |
+| [`motion_stage`](#motion_stage) | <ApiBadge kind="command" /> | `10000 ms` | — | Write the stage |
+| [`motion_apply`](#motion_apply) | <ApiBadge kind="command" /> | `20000 ms` | — | Commit a stage |
+| [`start`](#start) / [`stop`](#stop) / [`restart`](#restart) | <ApiBadge kind="command" /> | — | — | Process control |
+| [`status`](#status) | <ApiBadge kind="command" /> | — | — | `ServiceState` |
+| [`is_running`](#is_running) | <ApiBadge kind="command" /> | — | — | Whether it is running |
+| [`get_config`](#get_config) / [`set_config`](#set_config) / [`edit_config`](#edit_config) | <ApiBadge kind="command" /> | — | — | Config access |
 
 ## Methods
 
@@ -221,7 +228,15 @@ edit_config()
 
 Context manager. On exit it commits changed domains. There are no domains to change today.
 
-## Types
+## Channels
+
+No data channel.
+
+## Events
+
+`events` exposes `fault_changed` and `lifecycle_changed`. Process transitions also arrive on `robot.events.service_state_changed`. See the [services overview](./index.md).
+
+## Types & Enums
 
 ### HostDiagnostics
 
@@ -283,13 +298,11 @@ Context manager. On exit it commits changed domains. There are no domains to cha
 
 `HostMotionStage`: `id`, `managerInstanceId`, `revision` (default `0`), `fields`, `plan`.
 
-## Channels
+## Status, Faults & Resources
 
-No data channel.
-
-## Events
-
-`events` exposes `fault_changed` and `lifecycle_changed`. Process transitions also arrive on `robot.events.service_state_changed`. See the [services overview](./index.md).
+- **Status**: Exposes process-level `status()` (`ServiceState`) and `is_running()`, plus proxy-level `health()` and `faults()`.
+- **Concurrency & resources**: All process-control and diagnostic commands are lock-free and hold no capability resource lock.
+- **Common failures**: Timeouts, unreachable service, or configuration CAS conflicts (see [Platform Services Overview](./index.md)).
 
 ## See Also
 

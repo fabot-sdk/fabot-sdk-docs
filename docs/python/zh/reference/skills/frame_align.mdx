@@ -1,12 +1,12 @@
 ---
 title: 帧对齐 FrameAlign
 status: draft
-description: 帧对齐技能参考：按视图把多路传感器收成同一时刻的 AlignedBundle，并说明它和 robot.align 客户端会话的差别。
+description: 自动发现本机数据源，按统一帧率对齐相机与运动反馈。
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
-import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
 
 # 帧对齐 FrameAlign
 
@@ -14,181 +14,75 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="fabot_frame_align"
   slots={['robot.skills.frame_align']}
   domain="perception"
-  version="1.2.0"
+  version="2.0.0"
   importPath="from fabot.skills.frame_align import FrameAlign, FrameAlignConfig"
-  summary="按配置里的视图，把相机、关节、位姿等成员对齐到同一时刻。技能代理做一次往返；同一台机器上的连续读取用 robot.align。"
-  traits={[
-    { label: '7 Commands', kind: 'command' },
-    { label: '无 Operation', kind: 'neutral' },
-    { label: '1 Channel', kind: 'channel' },
-    { label: '支持 status()', kind: 'property' },
-  ]}
+  summary="自动发现本机数据源，按统一帧率对齐相机与运动反馈。"
+  traits={[{ label: "3 Commands · 1 Channel", kind: "command" }]}
 />
 
 ## 核心概念与工作模型
 
-技能把配置里的每个视图当成一套对齐配方：锚点流、时间容差、成员列表和因果性。一次对齐的结果是一份 [`AlignedBundle`](#客户端-alignedbundle)。
+> 自 1.2.0-alpha.4 起
+
+自动发现本机数据源，按统一帧率对齐相机与运动反馈。多相机取帧改用 `capture` 或 `bundles`。请保持各路相机出流，读取缓存不会唤醒设备。
 
 ```mermaid
 flowchart LR
-    Views["list_views"] --> Recipe["视图配方"]
-    Recipe --> Once["capture"]
-    Recipe --> Stream["bundles 通道"]
-    Once --> Bundle["AlignedBundle"]
-    Stream --> Bundle
-    Session["robot.align\nAlignSession"] --> Bundle
+    list_sources --> capture --> AlignedBundle
+    list_sources --> bundles --> AlignedBundle
 ```
-
-- **技能代理和客户端会话不是同一个对象。** `robot.skills.frame_align` 是技能 Proxy，每次调用都是一次命令或一条通道。`robot.align` 返回 [`AlignSession`](#客户端会话-alignsession)，同一台机器上直接读共享内存并在本进程重采样；跨机器时由这个会话去调用技能代理。调用方不用自己选传输。
-- **没有 Operation，也不占用资源锁。**
-- **两套返回形状。** `list_views`、`get_diagnostics`、`read_stream`、`read_streams`、`wait_anchor` 返回生成的表对象，属性名是驼峰（`viewId`、`clockDomain`）。`bundles` 通道以及 `capture` 的线载荷路径会水合成客户端 `AlignedBundle`，属性名是下划线（`view_id`）。若 `capture` 的响应已经是内联的 `AlignedBundle`，技能代理直接返回那份驼峰表对象；`robot.align.capture()` 始终返回下划线数据类。
-- **时间单位。** 视图配置里的等待和容差是毫秒；帧上的 `stampNs` / `stamp_ns`、`deltaNs` 是纳秒。
 
 ## 快速上手
 
 ```python
-from fabot import Robot
-
-with Robot.connect() as robot:
-    align = robot.skills.frame_align
-    views = align.list_views()
-    if not views.views:
-        raise RuntimeError("no align views")
-
-    bundle = align.capture(view_id=views.views[0].id or "")
-    print(bundle.view_id, bundle.complete, len(bundle))
+skill = robot.skills.frame_align
+sources = skill.list_sources()
+frame = skill.capture(sources_json='["head_camera/color","left_arm/joints"]')
+print(frame.sequence, frame.complete)
 ```
-
-水合后的 `bundle[slot]` 按槽位取成员，找不到时抛 `KeyError`。`bundle.get(slot, stream)` 找不到时返回 `None`。
 
 ## API 速查索引
 
 | 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
 |------|------|----------|--------|------|
-| [`list_views`](#list_views) | <ApiBadge kind="command" /> | `1000 ms` | — | 读取视图清单 |
-| [`get_diagnostics`](#get_diagnostics) | <ApiBadge kind="command" /> | `1000 ms` | — | 读取对齐诊断 |
-| [`reset_diagnostics`](#reset_diagnostics) | <ApiBadge kind="command" /> | `1000 ms` | — | 清零诊断计数 |
-| [`capture`](#capture) | <ApiBadge kind="command" /> | `2000 ms` | — | 抓取一组对齐结果 |
-| [`read_stream`](#read_stream) | <ApiBadge kind="command" /> | `5000 ms` | — | 按槽位读一路流 |
-| [`read_streams`](#read_streams) | <ApiBadge kind="command" /> | `5000 ms` | — | 一次读多路流 |
-| [`wait_anchor`](#wait_anchor) | <ApiBadge kind="command" /> | `6000 ms` | — | 等待锚点帧 |
-| [`bundles`](#bundles) | <ApiBadge kind="channel" /> | — | — | 持续对齐结果 |
-| [`fault_changed`](#事件) / [`lifecycle_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 平台事件 |
+| [`list_sources`](#list_sources) | <ApiBadge kind="command" /> | `1000 ms` | — | 查询数据源、匹配规则与帧率 |
+| [`get_diagnostics`](#get_diagnostics) | <ApiBadge kind="command" /> | `1000 ms` | — | 检查各数据源的 `ready` 状态 |
+| [`capture`](#capture) | <ApiBadge kind="command" /> | `2000 ms` | — | 抓取一帧 |
+| [`bundles`](#bundles) | <ApiBadge kind="channel" /> | — | — | 持续订阅对齐帧 |
 
 ## 方法
 
-> `*` 之后的参数只能按关键字传入。
+### list_sources
 
-### list_views
-
-<ApiMetaBar kind="command" timeout="1000 ms" />
+<ApiMetaBar kind="command" />
 
 ```python
-list_views(*, timeout_ms: int = 1000) -> ViewList
+list_sources(*, sources_json: str = "", timeout_ms: int = 1000) -> SourceList
 ```
 
-**返回**：[`ViewList`](#viewlist)。`views` 的元素属性是驼峰名。
+查询数据源、匹配规则与帧率。
 
 ### get_diagnostics
 
-<ApiMetaBar kind="command" timeout="1000 ms" />
-
-`view_id` 为空串时返回全部视图的诊断。
+<ApiMetaBar kind="command" />
 
 ```python
-get_diagnostics(*, view_id: str = "", timeout_ms: int = 1000) -> DiagnosticsList
+get_diagnostics(*, timeout_ms: int = 1000) -> Diagnostics
 ```
 
-**返回**：[`DiagnosticsList`](#diagnosticslist)
-
-### reset_diagnostics
-
-<ApiMetaBar kind="command" timeout="1000 ms" />
-
-```python
-reset_diagnostics(*, view_id: str = "", timeout_ms: int = 1000) -> Outcome
-```
-
-**返回**：`Outcome`。见 [通用类型与枚举](../types.md)。
+检查各数据源的 `ready` 状态。
 
 ### capture
 
-<ApiMetaBar kind="command" timeout="2000 ms" />
-
-`timeout_ms` 写入抓取请求。不传 `rpc_timeout_ms` 时，它也是本次调用超时。空的 `client_boot_id` 由客户端填本机启动标识；本机不能使用共享内存时，传输偏好会改成内联。
+<ApiMetaBar kind="command" />
 
 ```python
-capture(*, view_id: str = "", wait_for_fresh: bool = True, allow_stale_on_timeout: bool = False, max_age_ms: int = 0, timeout_ms: int = 2000, include_tensors: bool = True, max_image_width: int = 0, max_tensor_bytes: int = 0, transport_hint: FrameTransportHint = FrameTransportHint.AUTO, client_boot_id: str = "", rpc_timeout_ms: int | None = None) -> AlignedBundle
+capture(*, sources_json: str = "", wait_for_fresh: bool = True, max_age_ms: int = 0, timeout_ms: int = 2000, include_tensors: bool = True, max_image_width: int = 0, max_tensor_bytes: int = 0, rpc_timeout_ms: int | None = None) -> AlignedBundle
 ```
 
-| 参数 | 类型 | 必填 / 默认 | 说明 |
-|------|------|-------------|------|
-| `view_id` | `str` | `""` | 视图 id；空串用配置中的第一份视图 |
-| `wait_for_fresh` | `bool` | `True` | 是否等待新的一组 |
-| `allow_stale_on_timeout` | `bool` | `False` | 等待超时后是否允许返回过期组 |
-| `max_age_ms` | `int` | `0` | 允许的最大组龄（毫秒）；`0` 不另加限制 |
-| `timeout_ms` | `int` | `2000` | 请求内等待（毫秒）；也是默认调用超时 |
-| `include_tensors` | `bool` | `True` | 是否带上图像载荷 |
-| `max_image_width` | `int` | `0` | 图像宽度上限；`0` 不另加限制 |
-| `max_tensor_bytes` | `int` | `0` | 图像字节上限；`0` 不另加限制 |
-| `transport_hint` | `FrameTransportHint` | `AUTO` | 见 [相机 Camera](../camera.md) |
-| `client_boot_id` | `str` | `""` | 空串由客户端填写 |
-| `rpc_timeout_ms` | `int \| None` | `None` | 只覆盖 RPC 超时 |
-
-**返回**：线载荷路径为客户端 [`AlignedBundle`](#客户端-alignedbundle)。响应已经是内联 `AlignedBundle` 时，返回驼峰字段的生成表对象。
-
-### read_stream
-
-<ApiMetaBar kind="command" timeout="5000 ms" />
-
-`slot` 与 `stream` 没有缺省值。
-
-```python
-read_stream(*, slot: str, stream: str, stamp_ns: int = 0, tolerance_before_ns: int = 0, tolerance_after_ns: int = 0, probe_only: bool = False, include_tensor: bool = True, transport_hint: FrameTransportHint = FrameTransportHint.AUTO, client_boot_id: str = "", timeout_ms: int = 5000) -> StreamSample
-```
-
-| 参数 | 类型 | 必填 / 默认 | 说明 |
-|------|------|-------------|------|
-| `slot` | `str` | <ApiBadge kind="required" /> | 成员槽位 |
-| `stream` | `str` | <ApiBadge kind="required" /> | 流名，如 `color`、`joints` |
-| `stamp_ns` | `int` | `0` | 目标时刻（纳秒）；`0` 取最新 |
-| `tolerance_before_ns` | `int` | `0` | 允许早于目标时刻的范围（纳秒） |
-| `tolerance_after_ns` | `int` | `0` | 允许晚于目标时刻的范围（纳秒） |
-| `probe_only` | `bool` | `False` | 只探测负载种类，不取载荷 |
-| `include_tensor` | `bool` | `True` | 是否带上图像载荷 |
-| `transport_hint` | `FrameTransportHint` | `AUTO` | 传输偏好 |
-| `client_boot_id` | `str` | `""` | 空串由客户端填写 |
-| `timeout_ms` | `int` | `5000` | 调用超时（毫秒） |
-
-**返回**：[`StreamSample`](#streamsample)。`status` 缺省为 `3`（无样本）。
-
-### read_streams
-
-<ApiMetaBar kind="command" timeout="5000 ms" />
-
-`items` 没有缺省值。每一项是 [`StreamReadItem`](#streamreaditem)。
-
-```python
-read_streams(*, items: list[StreamReadItem], include_tensor: bool = True, transport_hint: FrameTransportHint = FrameTransportHint.AUTO, client_boot_id: str = "", timeout_ms: int = 5000) -> BatchStreamResult
-```
-
-**返回**：[`BatchStreamResult`](#batchstreamresult)
-
-### wait_anchor
-
-<ApiMetaBar kind="command" timeout="6000 ms" />
-
-`slot` 没有缺省值。`wait_ms` 是等锚点的时间，`timeout_ms` 是这次调用的超时，默认比等待多 1 秒。
-
-```python
-wait_anchor(*, slot: str, stream: str = "", wait_ms: int = 5000, timeout_ms: int = 6000) -> AnchorWaitStatus
-```
-
-**返回**：[`AnchorWaitStatus`](#anchorwaitstatus)
+`sources_json` 为空时取全部已发现流。传入不重复的 `slot/stream` 字符串数组的 JSON 可按顺序选择，未出流的成员标为缺失。关闭 `wait_for_fresh` 只读缓存，`max_age_ms` 为 0 时不限帧龄。关闭 `include_tensors` 可跳过图像。
 
 ## 数据通道
-
-通道 id 为 `frame_align.bundles`。`qos_profile` 默认 `"latest"`。`frames()` 的 `poll_timeout_ms` 默认 `1000`。`next()` 在两个超时都省略时等待 `5.0` 秒，返回水合后的 `AlignedBundle`。
 
 ### bundles
 
@@ -198,10 +92,12 @@ wait_anchor(*, slot: str, stream: str = "", wait_ms: int = 5000, timeout_ms: int
 bundles(qos_profile: str = "latest") -> BundlesChannel
 ```
 
+持续订阅对齐帧。
+
 ```python
-with robot.skills.frame_align.bundles() as channel:
-    bundle = channel.next(timeout=2.0)
-    print(bundle.sequence, bundle.complete)
+with robot.skills.frame_align.bundles() as feed:
+    frame = feed.next(timeout=2.0)
+    print(frame.sequence)
 ```
 
 ## 事件
@@ -220,197 +116,31 @@ with robot.skills.frame_align.bundles() as channel:
 
 ## 数据类型与枚举
 
-命令返回的生成表对象用驼峰属性。下面的缺省值是构造空对象时的初值。
+### AlignedBundle
 
-### ViewList
+`stamp_ns` 为对齐时刻。成员的 `source_stamp_ns` 为源时间，`delta_ns` 为源时间减去对齐时刻。移动录制中区分底盘实测里程计与平面速度目标。
 
-| 属性 | 类型 | 默认 | 说明 |
-|------|------|------|------|
-| `time` | [`TimeContext`](#timecontext) \| `None` | `None` | 时钟上下文 |
-| `views` | `list[ViewSpec] \| None` | `None` | 视图 |
-
-### ViewSpec
-
-| 属性 | 类型 | 默认 | 说明 |
-|------|------|------|------|
-| `id` | `str \| None` | `None` | 视图 id |
-| `revision` | `int` | `0` | 配方修订号 |
-| `causality` | `int` | `1` | [`Causality`](#causality)，缺省为水位精确 |
-| `anchor` / `failover` | [`StreamKey`](#streamkey) \| `None` | `None` | 锚点与故障切换流 |
-| `baseFrame` | `str \| None` | `None` | 基准系 |
-| `trackedFrames` | `list[str] \| None` | `None` | 跟踪坐标系 |
-| `fps` | `int` | `0` | 标称帧率 |
-| `maxWaitMs` / `maxExtrapolateMs` / `watermarkHoldMs` | `int` | `0` | 等待、外推与水位保持（毫秒） |
-| `members` | `list \| None` | `None` | [`MemberSpec`](#memberspec) |
-
-### MemberSpec
-
-`key` 为 [`StreamKey`](#streamkey)。`frameId` 缺省 `None`。`payloadKind` 与 `resample` 缺省 `0`。`required` 缺省 `True`，`anchor` / `failover` / `emitTransform` 缺省 `False`。`fps`、`toleranceBeforeMs`、`toleranceAfterMs` 缺省 `0`。
-
-### StreamKey
-
-`slot`、`stream` 缺省 `None`。
-
-### TimeContext
-
-`clockDomain`、`hostId` 缺省 `None`。`clockQuality`、`clockEpoch` 缺省 `0`。
-
-### DiagnosticsList
-
-`time` 缺省 `None`。`views` 为 `list[ViewDiagnostics] | None`。
-
-### ViewDiagnostics
-
-`viewId` 缺省 `None`。`anchorState` 缺省 `0`，`quality` 缺省 `3`，`primaryOk` 缺省 `False`，`lastStampNs` / `bundleCount` / `missingRequiredCount` 缺省 `0`。`members` 为 [`MemberDiagnostics`](#memberdiagnostics)。
-
-### MemberDiagnostics
-
-`ready` 缺省 `False`，`payloadKind` 缺省 `0`，`lastMode` 缺省 `6`，`lastStampNs` / `lastDeltaNs` / `missingTotal` 缺省 `0`，`measuredFps` 缺省 `0.0`。
-
-### StreamSample
-
-`status` 缺省 `3`。`payloadKind` 缺省 `0`。`stampNs`、`seq`、`payloadBytes` 缺省 `0`。`frameId` 缺省 `None`。按 `payloadKind` 填 `joints`、`pose`、`odom`、`wrench`、`imu`、`discrete`、`audio` 或 `tensor`，其余为 `None`。
-
-读状态见 [`ReadStatus`](#readstatus)。
-
-### StreamReadItem
-
-`key` 为 [`StreamKey`](#streamkey)。`stampNs`、`toleranceBeforeNs`、`toleranceAfterNs` 缺省 `0`。`probeOnly` 缺省 `False`。
-
-### BatchStreamResult
-
-`time` 缺省 `None`。`samples` 为 `list[StreamSample] | None`。
-
-### AnchorWaitStatus
-
-| 属性 | 类型 | 默认 | 说明 |
-|------|------|------|------|
-| `status` | `int` | `3` | [`ReadStatus`](#readstatus) |
-| `stampNs` | `int` | `0` | 锚点时刻（纳秒） |
-| `seq` | `int` | `0` | 序号 |
-| `time` | [`TimeContext`](#timecontext) \| `None` | `None` | 时钟上下文 |
-
-### 客户端 AlignedBundle
-
-`capture` 的线载荷路径、`bundles` 通道，以及 `robot.align.capture()` 返回这个数据类。
-
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| `view_id` | `str` | 视图 id |
-| `recipe_revision` | `int` | 配方修订号 |
-| `sequence` | `int` | 序号 |
-| `stamp_ns` | `int` | 对齐时刻（纳秒） |
-| `clock_domain` / `host_id` | `str` | 时钟域与主机标识 |
-| `quality` | `int` | [`Quality`](#quality) |
-| `anchor_state` | `int` | [`AnchorState`](#anchorstate) |
-| `complete` | `bool` | 是否每个必要成员都到齐 |
-| `stale_fallback` | `bool` | 是否因超时回退到过期组 |
-| `member_count` / `missing_required_count` | `int` | 成员数与缺失必要成员数 |
-| `anchor_slot` / `anchor_stream` | `str` | 锚点 |
-| `base_frame` | `str` | 基准系 |
-| `transforms` | `list` | 空间变换 |
-| `members` | `list[AlignedMember]` | 成员 |
-
-`len` 与迭代针对 `members`。`quality_name()` / `anchor_name()` 返回 `platinum` / `gold` / `silver` / `degraded` 与 `primary` / `failover` / `virtual_pll` / `probing`。`tensors()` 返回带图像载荷的成员，键为 `slot:stream`。`transform(source_frame)` 按源坐标系查找变换。
-
-成员字段：`slot`、`stream`、`frame_id`、`payload_kind`、`mode`、`required`、`source_seq`、`stamp_ns`、`source_stamp_ns`、`delta_ns`、`bracket_span_ns`、`transform_in_base`，以及按种类填充的 `joints` / `pose` / `odom` / `wrench` / `imu` / `discrete` / `audio` / `tensor`。`mode` 缺省为缺失。`present()` 在模式不是缺失时为真。
-
-### Quality
-
-`PLATINUM` = `0`，`GOLD` = `1`，`SILVER` = `2`，`DEGRADED` = `3`。
-
-### AnchorState
-
-`PRIMARY` = `0`，`FAILOVER` = `1`，`VIRTUAL_PLL` = `2`，`PROBING` = `3`。
-
-### Causality
-
-`CAUSAL_LOW_LATENCY` = `0`，`WATERMARK_EXACT` = `1`。
-
-### MemberMode
-
-`EXACT_MATCH` = `0`，`INTERPOLATED` = `1`，`EXTRAPOLATED` = `2`，`WINDOW` = `3`，`ZERO_ORDER` = `4`，`REUSED` = `5`，`MISSING` = `6`。
-
-### PayloadKind
-
-`NONE` = `0`，`JOINTS` = `1`，`POSE` = `2`，`ODOM` = `3`，`WRENCH` = `4`，`IMU` = `5`，`DISCRETE` = `6`，`AUDIO_META` = `7`，`TENSOR` = `8`。
-
-### ResampleOp
-
-`DISCRETE_MATCH` = `0`，`HERMITE` = `1`，`SE2` = `2`，`SE3` = `3`，`WINDOW` = `4`，`ZERO_ORDER` = `5`。
-
-### ReadStatus
-
-`OK` = `0`，`INVALID_ARGUMENT` = `1`，`STREAM_NOT_FOUND` = `2`，`NO_SAMPLE` = `3`，`TYPE_MISMATCH` = `4`，`TORN_RETRY` = `5`，`OVERWRITTEN` = `6`，`STALE_REF` = `7`。
-
-### Status
-
-`status()` 的轻量状态袋。载荷为空时返回 `None`。
-
-| 字段 | 类型 | 默认 | 说明 |
-|------|------|------|------|
-| `anchor_state` | `AnchorState` | `Primary` | 锚点状态 |
-| `quality` | `Quality` | `Degraded` | 质量，缺省为降级 |
-| `bundle_count` | `int` | `0` | 已产出组数 |
-| `missing_required_count` | `int` | `0` | 缺失必要成员数 |
-| `view_count` | `int` | `0` | 视图数 |
-| `clock_domain` | `str` | `"robot_monotonic"` | 时钟域，最长 128 字节 |
-| `host_id` | `str` | `""` | 主机标识 |
+用 `sequence` 和 `stamp_ns` 识别帧。检查 `complete` 和 `missing_required_count` 后再使用 `members`。空间对齐结果见 `transforms` 及成员的 `transform_in_base`。
 
 ### FrameAlignConfig
 
-`get_config()` / `set_config()` / `edit_config()` 使用的配置。`SKILL_ID` 为 `fabot_frame_align`。配置域为 `arena_budget` 与 `views`。候选值用 `FrameAlignConfig.field_options()` 读取。
+1.2.0-alpha.5 之后的开发版本 · 默认 `alignment.mode=auto` 自动发现数据源。`fps` 默认 30，范围 1–120，录制跟随该值。以下为 `alignment` 域的手动配置。
 
-| 字段 | 默认要点 | 说明 |
-|------|----------|------|
-| `arena_budget.retention_ms` | `1500` | 保留时长（毫秒） |
-| `arena_budget.max_total_bytes` | `268435456` | 总字节上限 |
-| `arena_budget.huge_page_bytes` | `2097152` | 大页字节数 |
-| `views.items[]` | 含 `vla_front`、`vla_bimanual` 等 | `anchor_slot` 为 `head_camera`，`anchor_stream` 为 `color`，`fps` 为 `30`，`causality` 为 `causal_low_latency`，`max_wait_ms` 为 `4`，`max_extrapolate_ms` 为 `5` |
-| `views.items[].members[]` | 头部彩色等 | `stream` 取值见下，`tolerance_before_ms` / `tolerance_after_ms` 常见为 `8` 或 `20`，`resample` 为 `discrete_match`，`role` 为 `required` |
+```yaml
+fps: 30
+mode: manual
+sources: [head_camera/color, left_arm/joints]
+anchor: head_camera/color
+required_sources: [head_camera/color]
+```
 
-`stream` 取值：`color`、`depth`、`registered_depth`、`infrared`、`infrared_left`、`infrared_right`、`joints`、`command_target`、`ee_pose_target`、`vr_pose_target`、`pose`、`odom`、`wrench`、`imu`、`height`、`discrete`、`capture`、`pcm`。`resample`：`discrete_match`、`hermite`、`se2`、`se3`、`window`、`zero_order`。`role`：`required`、`optional`。`causality`：`causal_low_latency`、`watermark_exact`。
+手动模式只读取 `sources` 中的通道。列表有序、非空、不可重复。通道离线时保留位置，恢复后自动接入。两种模式都可指定主锚点，失联时自动回退。手动模式的锚点必须在列表中，选作锚点不会自动成为必选项。
 
-## 客户端会话 AlignSession
-
-`robot.align` 返回 `AlignSession`。它和 `robot.skills.frame_align` 不是同一个对象：会话在本机读共享内存，跨机器时内部调用技能代理。`transport_mode` 解析后是 `"shm"` 或 `"zenoh"`。`set_transport_mode` 接受 `"auto"`、`"shm"`、`"zenoh"`。`has_remote` 在会话绑了技能代理时为真。
-
-| 方法 | 说明 |
-|------|------|
-| `views(*, refresh=False)` | 视图配方列表 |
-| `add_stream(slot, stream)` | 注册一路流并返回下标 |
-| `stream_count()` / `stream_kind(index)` / `is_stream_ready(index)` | 已注册流的数量、负载种类、是否可读 |
-| `wait_anchor(slot, timeout=5.0, stream="color")` | 等到新锚点返回 `True`。`timeout=None` 一直等 |
-| `read_latest(index)` | `(status, sample, stamp_ns)`，`status` 为 [`ReadStatus`](#readstatus) |
-| `read_at(index, stamp_ns, tolerance_ns, *, tolerance_after_ns=None)` | 容差内最接近目标时刻的样本 |
-| `read_stream(slot, stream)` | 先注册再读最新一帧 |
-| `capture(view_id="", *, wait_for_fresh=True, allow_stale_on_timeout=False, timeout_ms=2000, max_age_ms=0, include_tensors=True, max_image_width=0, max_tensor_bytes=0)` | 始终返回客户端 `AlignedBundle` |
-| `snapshot(view_id="", *, max_tensor_bytes=0, max_image_width=0)` | 预览抓取，返回 `AlignedBundle` |
-| `bundles(view_id="", *, period_ms=30)` | 持续输出，可作为上下文管理器 |
-| `diagnostics(view_id="")` / `reset_diagnostics(view_id="")` | 转到技能代理的同名命令 |
-| `close()` | 释放会话里登记的流 |
-
-`bundles()` 返回的订阅可迭代，`next(timeout=None)` 取下一组，`active()` 表示仍在输出。
+`required_sources` 默认为 `["*"]`，即全部必选。可指定子集或用 `[]` 设为全部可选。仅缺可选项时不增加 `missing_required_count`。至少一路有效且必选项齐全才可能得到完整帧。
 
 ## 状态、故障与资源并发
 
-`faults()` 返回 `Faults`。可读文本用 `Catalogs.format_fault(record)`，见 [文本目录 Catalogs](../catalogs.md) 与 [诊断码参考](../error-codes.md)。
-
-| 资源 | 策略 | 占用成员 | 不占资源 |
-|------|------|----------|----------|
-| — | — | 无 | 本节全部命令与 `bundles` |
-
-调用失败抛 `FabotError` 子类：超时为 `Timeout`。见 [错误处理](../../usage/diagnostics/errors.md)。
-
-<ApiDetails summary="公共 Proxy 成员">
-
-`robot.skills.frame_align` 具备技能 Proxy 的公共成员，详见 [技能概览](./index.md)：
-
-- **健康与生命周期**：`health()`、`lifecycle()`、`faults()`、`self_check(...)`、`ping(...)`、`status()`、`is_available`
-- **标识**：`SKILL_ID`（`fabot_frame_align`）、`slot_id`、`handle`、`has_adapter`、`events`
-- **配置**：`get_config() -> FrameAlignConfig`、`set_config(config) -> FrameAlignConfig`、`edit_config()`
-
-</ApiDetails>
+用 `get_diagnostics()` 核对各路数据是否就绪。
 
 ## 相关
 

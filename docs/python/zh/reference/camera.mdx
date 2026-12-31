@@ -3,7 +3,7 @@ title: 相机 Camera
 status: draft
 description: "相机能力参考：五个槽位共用同一套 API。会话开关、流与抓帧、标定与成像、共享内存或内联传输、15 路通道，以及状态袋字段。"
 owner: fabot-core
-updated: 2026-12-17
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,7 +14,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="camera"
   slots={['robot.head_camera', 'robot.chest_camera', 'robot.waist_camera', 'robot.left_wrist_camera', 'robot.right_wrist_camera']}
   domain="perception"
-  version="1.1.0"
+  version="1.2.0"
   resource="camera_device (queue)"
   importPath="from fabot.capabilities.camera import StreamKind, DeviceState, FrameTransportHint"
   summary="彩色、深度、配准深度、红外、置信度、点云与 IMU，以及标定、成像控制和一次多流抓帧。五个槽位同一套 API，各自独立。"
@@ -104,15 +104,15 @@ with Robot.connect() as robot:
 
 ### 通道与事件
 
-| 入口 | 类型 | 说明 |
-|------|------|------|
-| [`frameset`](#frameset) | <ApiBadge kind="channel" /> | 多流成帧，payload 为 `FrameSet` |
-| [`color`](#color) / [`depth`](#depth) / [`registered_depth`](#registered_depth) | <ApiBadge kind="channel" /> | 彩色、原始深度、配准深度，payload 为 `ImageFrame` |
-| [`color_compressed`](#color_compressed) / [`depth_compressed`](#depth_compressed) / [`registered_depth_compressed`](#registered_depth_compressed) | <ApiBadge kind="channel" /> | 彩色、深度、配准深度的 JPEG，payload 为 `CompressedImage` |
-| [`infrared`](#infrared) / [`infrared_left`](#infrared_left) / [`infrared_right`](#infrared_right) / [`confidence`](#confidence) | <ApiBadge kind="channel" /> | 红外与置信度，payload 为 `ImageFrame` |
-| [`points`](#points) / [`imu`](#imu) | <ApiBadge kind="channel" /> | 点云 `PointCloud`、IMU `ImuSample` |
-| [`rtsp`](#rtsp) / [`webrtc`](#webrtc) | <ApiBadge kind="channel" /> | 预览端点，读取 `info` 得到 `MediaEndpoint` |
-| [`camera_session_changed`](#事件) / [`camera_calibration_changed`](#事件) / [`camera_device_connection_changed`](#事件) | <ApiBadge kind="event" /> | 会话、标定、设备连断 |
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`frameset`](#frameset) | <ApiBadge kind="channel" /> | — | — | 多流成帧，payload 为 `FrameSet` |
+| [`color`](#color) / [`depth`](#depth) / [`registered_depth`](#registered_depth) | <ApiBadge kind="channel" /> | — | — | 彩色、原始深度、配准深度，payload 为 `ImageFrame` |
+| [`color_compressed`](#color_compressed) / [`depth_compressed`](#depth_compressed) / [`registered_depth_compressed`](#registered_depth_compressed) | <ApiBadge kind="channel" /> | — | — | 彩色、深度、配准深度的 JPEG，payload 为 `CompressedImage` |
+| [`infrared`](#infrared) / [`infrared_left`](#infrared_left) / [`infrared_right`](#infrared_right) / [`confidence`](#confidence) | <ApiBadge kind="channel" /> | — | — | 红外与置信度，payload 为 `ImageFrame` |
+| [`points`](#points) / [`imu`](#imu) | <ApiBadge kind="channel" /> | — | — | 点云 `PointCloud`、IMU `ImuSample` |
+| [`rtsp`](#rtsp) / [`webrtc`](#webrtc) | <ApiBadge kind="channel" /> | — | — | 预览端点，读取 `info` 得到 `MediaEndpoint` |
+| [`camera_session_changed`](#事件) / [`camera_calibration_changed`](#事件) / [`camera_device_connection_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 会话、标定、设备连断 |
 
 ## 代理属性
 

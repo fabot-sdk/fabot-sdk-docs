@@ -3,7 +3,7 @@ title: 面屏 Screen
 status: draft
 description: C++ 面屏能力参考：ScreenProxy 全部 Command 双重载签名、三层显示模型、ScreenStatus / ScreenContent / 请求体类型定义，以及事件、状态袋、故障与 display 资源队列规则。
 owner: fabot-core
-updated: 2026-12-16
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,7 +14,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="screen"
   slots={['robot.screen()']}
   domain="screen"
-  version="1.1.0"
+  version="1.2.0"
   resource="display (queue)"
   importPath="#include <fabot/capabilities/screen/screen_proxy.hpp>"
   summary="fabot::screen::ScreenProxy 控制机器人面屏的三层显示内容（互斥背景媒体、独立文本叠加、底部电量条），所有命令均提供「便捷参数」与「request 结构体」双重载。"

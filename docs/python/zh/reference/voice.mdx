@@ -3,7 +3,7 @@ title: 语音 Voice
 status: draft
 description: 语音硬件能力参考：音量与静音、唤醒词、麦克风采集与扬声器播放。槽位 robot.voice。listen 占用 speaker 与 microphone，播放与唤醒词配置占用 speaker，策略都是 reject。语义转写不在本模块。
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,7 +14,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="voice"
   slots={['robot.voice']}
   domain="interaction"
-  version="1.1.0"
+  version="1.2.0"
   resource="speaker, microphone (reject)"
   importPath="from fabot.capabilities.voice import CaptureChunk, CaptureEnd, CaptureSummary, PlaybackEvent, PlaybackState, VoiceActivity, VoiceStatus, VoiceStatusApplied, WakeEvent"
   summary="控制语音硬件：音量、静音、唤醒词、一段式采集，以及文件播放或分块推流。转写、意图和语义播报不在本模块。"
@@ -86,8 +86,8 @@ with Robot.connect() as robot:
 
 ### 唤醒词与采集
 
-| 入口 | 类型 | 超时 / 时限 | 资源锁 | 说明 |
-|------|------|-------------|--------|------|
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
 | [`set_wakeword_enabled`](#set_wakeword_enabled) | <ApiBadge kind="command" /> | `timeout_ms=1000` | — | 只切换开关 |
 | [`configure_wakeword`](#configure_wakeword) | <ApiBadge kind="operation" /> | `default_timeout_ms=30000` | `speaker` | 写短语和阈值，结果为 [`WakewordApplied`](#wakewordapplied) |
 | [`listen`](#listen) | <ApiBadge kind="operation" /> | `default_timeout_ms=60000` | `speaker` + `microphone` | 采集一轮，结果为 [`CaptureSummary`](#capturesummary) |
@@ -95,8 +95,8 @@ with Robot.connect() as robot:
 
 ### 播放、通道与事件
 
-| 入口 | 类型 | 超时 / 时限 | 资源锁 | 说明 |
-|------|------|-------------|--------|------|
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
 | [`play_audio`](#play_audio) | <ApiBadge kind="operation" /> | `default_timeout_ms=30000` | `speaker` | 播放一个 URI |
 | [`begin_playback`](#begin_playback) | <ApiBadge kind="command" /> | `timeout_ms=3000` | `speaker` | 打开推流会话，默认 16000 Hz、单声道 |
 | [`write_audio`](#write_audio) | <ApiBadge kind="command" /> | `timeout_ms=3000` | `speaker` | 写入一块 PCM；`final=True` 结束会话 |
@@ -104,7 +104,7 @@ with Robot.connect() as robot:
 | [`audio_wake_word_detected`](#事件) | <ApiBadge kind="event" /> | — | — | 唤醒词命中，payload 为 [`WakeEvent`](#wakeevent) |
 | [`fault_changed`](#事件) / [`lifecycle_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 故障集合与生命周期 |
 
-## 方法与操作
+## 方法
 
 > `*` 之后只能按关键字传入。返回体里的 `outcome` 可能为空，先判断再读 `success`。
 

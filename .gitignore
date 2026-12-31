@@ -2,6 +2,8 @@
 doc_build/
 dist/
 .version-worktrees/
+# Markdown / llms 第二趟的临时目录（见 scripts/rspress-build-passes.mjs）
+.doc_build_md/
 
 # 离线包（npm run build:offline 的产物）
 offline_build/

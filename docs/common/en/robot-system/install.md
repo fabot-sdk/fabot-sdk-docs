@@ -2,7 +2,7 @@
 title: Installing & Upgrading the Robot System
 status: draft
 owner: fabot-core
-updated: 2026-12-25
+updated: 2026-12-31
 ---
 
 # Installing & Upgrading the Robot System
@@ -44,6 +44,14 @@ Writing applications and calling capabilities against an existing robot does not
 The release is whole-robot software, not a library for the application side. To install the SDK on an application machine, see [Installing the Python SDK](../python/getting-started/install.md).
 :::
 
+### Preinstalled requirements for real iNexus dual arms
+
+Real hardware using the iNex dual-arm driver requires the vendor iNexus environment preinstalled at the station: Docker, the local `inex` container and image, vendor binaries and calibration under `/opt/inex`, EtherCAT master and CLI tools, and matching `inex_ros2_control` plugin / Client SDK in the motion stack.
+
+- Robot-system release packages do not distribute iNexus server images, vendor runtime directories, or station calibration; system upgrades and rollbacks do not switch the vendor runtime version.
+- `fabot_inex` defaults to `external` mode and requires an already running container. Prepare a stopped headless container before selecting `managed`. Container startup or motion activation can energize the drives. See [local settings and diagnostics](./operations.md).
+- Mock and other arm drivers do not require iNexus.
+
 ## What the release contains
 
 The deliverable is a zip named by version and architecture. Unpacked, the same level holds:
@@ -74,12 +82,12 @@ The zip needs no renaming: the installer recognizes version and architecture fro
 Unpack the release zip, enter the unpacked directory, and run the installer:
 
 ```console
-$ unzip fabot-system-full_1.2.0-dev.19_amd64.zip
-$ cd fabot-system-full_1.2.0-dev.19_amd64
+$ unzip fabot-system-full_1.2.0-alpha.5_amd64.zip
+$ cd fabot-system-full_1.2.0-alpha.5_amd64
 $ sudo ./fabot-install.sh
 ```
 
-The script first installs the boot layer (creates the product root, registers `fabot.service` and `fabot-console.service`), then applies the whole-system package, and finally prints `install complete`.
+The script first installs the boot layer (creates the product root, registers `fabot.service`), then applies the whole-system package, and finally prints `install complete`.
 
 | Option | Effect |
 |--------|--------|
@@ -99,13 +107,13 @@ Run `--dry-run` first to confirm which package will be used:
 ```console
 $ sudo ./fabot-install.sh --dry-run
 arch=amd64
-version=1.2.0-dev.19
-apply=.../fpkg/fabot-system-full_1.2.0-dev.19_amd64.fpkg
+version=1.2.0-alpha.5
+apply=.../fpkg/fabot-system-full_1.2.0-alpha.5_amd64.fpkg
 ```
 
 ## First start
 
-A new installation enables and starts `fabot.service` with workloads idle. The console service remains optional and is left disabled. After installing:
+A new installation enables and starts `fabot.service` with workloads idle. After installing:
 
 ```console
 $ fabot status          # version, active slot, Manager service, workload phase, overlays, ports
@@ -115,9 +123,9 @@ $ fabot start           # start the current robot workloads
 
 `fabot status` and `fabot doctor` are read-only. After a new install the Manager service is already online and the workload phase is idle; `fabot start` brings up the current configuration. If the control plane is unreachable, see [Troubleshooting](../python/troubleshooting.md).
 
-`fabot enable` is already turned on by a new install. Run it again only after boot-time start has been turned off by hand.
+`fabot daemon enable` is already turned on by a new install. Run it again only after boot-time start has been turned off by hand.
 
-The local console is a separate unit and is left disabled; start it with `fabot console start`, see [Robot System Operations & Local Console](./operations.md).
+The embedded console starts with the management service. Use `fabot open --no-open` to print its URL.
 
 ## Upgrade
 
@@ -143,18 +151,18 @@ The trial runs when `fabot.service` starts. On an upgrade the installer restarts
 ### Inspect and roll back manually
 
 ```console
-$ fabot boot status       # JSON: active_slot / standby_slot / status / tries_left / system_version
-$ fabot boot rollback     # return to last_known_good_slot and restore the config snapshot
+$ fabot system status       # JSON: active_slot / standby_slot / status / tries_left / system_version
+$ fabot system rollback     # return to last_known_good_slot and restore the config snapshot
 ```
 
-`fabot boot rollback` points the active slot back at the last known good slot, sets the boot state to `good`, and restores the pre-upgrade user configuration snapshot. When the active slot actually changes it also restarts the console unit. Use it to return to the previous version immediately instead of reinstalling.
+`fabot system rollback` restores the last known good slot and its configuration snapshot.
 
 ### Update part of the system only
 
 When you have a single package (not a whole-system zip), apply it directly:
 
 ```console
-$ sudo fabot pkg apply /path/to/fabot-system-lite_<version>_<arch>.fpkg
+$ sudo fabot system install /path/to/fabot-system-lite_<version>_<arch>.fpkg
 ```
 
 It also writes the standby slot and sets `trying`. When the service is already running it restarts to try the new slot; `--no-restart` defers that to the next start. A machine with no boot layer cannot install a single package this way — only the release zip's installer can bootstrap it.
@@ -163,9 +171,9 @@ Related read-only and cleanup commands:
 
 | Command | Effect |
 |---------|--------|
-| `fabot pkg list` | Print the active slot, boot status, system version, and each module version |
-| `fabot pkg gc` | Remove store leaves no slot manifest references, keeping the one rollback needs |
-| `fabot pkg hot-rollback` | Undo the last `--hot` update |
+| `fabot system status` | Print the active slot, boot status, system version, and each module version |
+| `fabot system gc` | Remove store leaves no slot manifest references, keeping the one rollback needs |
+| `fabot system rollback --hot` | Undo the last `--hot` update |
 
 ### Upgrading motion control separately
 
@@ -180,11 +188,11 @@ Installation materializes the workspace into the module store, assembles the sta
 ## Uninstall
 
 ```console
-$ sudo fabot uninstall              # on PATH after installation
+$ sudo fabot system uninstall              # on PATH after installation
 $ sudo ./fabot-uninstall.sh         # equivalent script from the release directory
 ```
 
-Uninstall stops and removes `fabot.service` and `fabot-console.service`, drops the command wrappers under `/usr/local/bin`, then deletes the whole product root, including user configuration, observations, caches and downloaded upgrade packages.
+Uninstall stops and removes `fabot.service`, drops the command wrappers under `/usr/local/bin`, then deletes the whole product root, including user configuration, observations, caches and downloaded upgrade packages.
 
 | Option | Effect |
 |--------|--------|
@@ -217,6 +225,6 @@ The installed product root defaults to `/opt/fiveages/fabot`:
 ## Next steps
 
 - [Configuring the Robot System](./config.md): config paths, ports and environment variables, first-boot setup
-- [Robot System Operations & Local Console](./operations.md): the `fabot` command and `fabot console`
+- [Robot System Operations & Local Console](./operations.md): the `fabot` command and `fabot open`
 - [Version Compatibility](./compatibility.md): how robot-system and SDK versions relate
 - [Installing the Python SDK](../python/getting-started/install.md): install the matching SDK into your application environment

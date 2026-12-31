@@ -3,7 +3,7 @@ title: ROS 2 Environment (Ros2Environment)
 status: draft
 description: "C++ runtime environment reference. domain_id defaults to 55, with start_router plus listen and connect addresses. Entry point robot.environments().ros2(). There is no start or stop. set_config returns void."
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,7 +14,7 @@ import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
   id="fabot_env_ros2"
   slots={['robot.environments().ros2()']}
   domain="—"
-  version="0.1.0"
+  version="1.2.0"
   importPath="#include <fabot/environments.hpp>"
   summary="fabot::Ros2EnvironmentHandle reads and writes the communication domain of environment fabot_env_ros2. The identity has an id and a version and no capability domain. There is no process control. set_config returns void."
   traits={[
@@ -22,7 +22,7 @@ import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
   ]}
 />
 
-## Core Concepts & Environment Model
+## Core Concepts & Working Model
 
 `robot.environments().ros2()` only reads and writes config. Process start and stop live on the [ROS 2 service](./ros2.md).
 
@@ -57,8 +57,8 @@ int main() {
 
 ## API Quick Index
 
-| Entry | Kind | Default timeout | Resource | Description |
-|------|------|----------|--------|------|
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
 | [`get_config`](#get_config) | <ApiBadge kind="command" /> | — | — | Read `Ros2EnvironmentConfig` |
 | [`set_config`](#set_config) | <ApiBadge kind="command" /> | — | — | Write the whole document |
 
@@ -122,7 +122,7 @@ Domain `communication`. Type `fabot::environments::ros2::Ros2EnvironmentConfig`.
 | `connect` | `vector<string>` | `tcp/localhost:7447` |
 | `listen` | `vector<string>` | empty |
 
-## Status, Faults & Concurrency
+## Status, Faults & Resources
 
 There is no process state, no resource lock, and no environment-specific fault catalog.
 

@@ -2,7 +2,7 @@
 title: Requirements
 status: draft
 owner: fabot-core
-updated: 2026-11-17
+updated: 2026-12-29
 ---
 
 # Requirements
@@ -18,7 +18,7 @@ The fabot SDK is a pure Python package that runs embedded in your application pr
 | Python | ≥ 3.12 (`fabot-sdk` declares `requires-python >= 3.12`) |
 | Package manager | `pip` (recommended together with `venv`) |
 
-The SDK's runtime dependencies (`flatbuffers` / `eclipse-zenoh` / `PyYAML`) are installed automatically by `pip install`; `eclipse-zenoh` is pinned exactly to the same version family as the robot-side control plane. See [Compatibility](../../robot-system/compatibility.md).
+The SDK's runtime dependencies (`flatbuffers` / `eclipse-zenoh` / `PyYAML`, plus `iceoryx2` on Linux x86_64) are installed automatically by `pip install`; `eclipse-zenoh` is pinned exactly to the same version family as the robot-side control plane. See [Compatibility](../../robot-system/compatibility.md).
 
 :::note Other Linux distributions
 The SDK may work on other distributions, but only Ubuntu 24.04 is a validated baseline. For production, follow the baseline or validate thoroughly yourself first.

@@ -3,7 +3,7 @@ title: Power
 status: draft
 description: "C++ power reference: two rails expose only a status bag. Read level, voltage, current, temperature, and charging state from robot.status() fields power_1 and power_2. No Commands, Operations, or data channels. This proxy has no id()."
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,7 +14,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="power"
   slots={['robot.power_1()', 'robot.power_2()']}
   domain="power"
-  version="1.1.0"
+  version="1.2.0"
   resource="none"
   importPath="#include <fabot/capabilities/power/power_status.hpp>"
   summary="The two power rails publish read-only status only. Read level, voltage, current, temperature, and charging state from power_1 and power_2 on robot.status(). There are no commands and no data channels."
@@ -72,8 +72,8 @@ int main() {
 
 ## API Quick Index
 
-| Entry | Kind | Default timeout | Resource | Summary |
-|-------|------|-----------------|----------|---------|
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
 | [`robot.status().power_1`](#status) | <ApiBadge kind="property" /> | — | — | First rail's [`Status`](#status); the second rail is `power_2` |
 | [`fault_changed`](#events) | <ApiBadge kind="event" /> | — | — | Fault set changed (`Result<FaultChangedEvent>`) |
 | [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | — | Lifecycle changed (`Result<LifecycleChangedEvent>`) |
@@ -116,7 +116,7 @@ Fields of `RobotStatus::power_1` and `RobotStatus::power_2`.
 | `temperature` | `std::int32_t` | `0` | Temperature in degrees Celsius |
 | `is_charging` | `bool` | `false` | Whether the rail is charging |
 
-## Status, Faults & Concurrency
+## Status, Faults & Resources
 
 ### Resource Locking
 

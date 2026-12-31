@@ -2,7 +2,7 @@
 title: Configuring the Robot System
 status: draft
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-30
 ---
 
 # Configuring the Robot System
@@ -50,7 +50,7 @@ data/config/current/
 └── subsystems/motion_control/robot.local.yaml
 ```
 
-`robot_spec.yaml` / `robot_config.yaml` are optional top-level overlays: without the file the packaged default applies; with it, only the parts it writes are overridden. Inspect them with `fabot config show` and delete them with `fabot config clean` (which removes `robot_spec.yaml` as well). The other directories are created on demand — when a config domain is bound for the first time, its packaged template is copied into the user directory.
+`robot_spec.yaml` / `robot_config.yaml` are optional top-level overlays: without the file the packaged default applies; with it, only the parts it writes are overridden. Inspect them with `fabot config show` and delete them with `fabot config reset --top-level` (which removes `robot_spec.yaml` as well). The other directories are created on demand — when a config domain is bound for the first time, its packaged template is copied into the user directory.
 
 :::note User copies do not refresh on upgrade
 A domain's user copy is copied from the template only on first bind and is never merged with a newer template afterwards. Keys removed or renamed in the package stay in the file and fail loading with `unexpected config field` — see [Troubleshooting](../python/troubleshooting.md). To return to defaults, use **Restore defaults** in the console detail page, or delete the domain's file so it is copied again on the next start.
@@ -121,7 +121,7 @@ In the console, open the `fabot_ocs2` service detail and use **Motion settings**
 - the body CAN interface appears only when the model description declares it — models such as S2 hard-code `can0` and do not show it;
 - the end-effector drive decides whether a serial port or an end-effector CAN interface is shown; `usb` / `usb_rs485` use a serial port, `usb_can` uses end-effector CAN.
 
-Saved values take effect the next time motion control starts (the console toolbar's **Stop motion** → **Start motion**, or `fabot motion stop` / `fabot motion start`).
+Restart motion control for changes to take effect. Review `fabot unit status fabot_ocs2` and run `fabot unit restart fabot_ocs2` when safe.
 
 :::warning CAN and serial ports must exist beforehand
 CAN interfaces must already be brought up by the system; the adapter only uses the interface and never sets the bitrate. Prefer stable names such as `/dev/serial/by-id/...` for serial ports, so a `/dev/ttyUSB0` does not point at a different device after USB re-enumeration.
@@ -149,11 +149,11 @@ The same operations from the application side use `robot.configuration.get()` / 
 ## Logs and observations
 
 ```console
-$ fabot logs -f                     # follow the fabot.service journal
-$ fabot logs --unit fabot_ocs2      # read one unit's collector log
-$ fabot obs status                  # per-unit usage, freeze records and quota
-$ fabot obs export                  # package logs for a range
-$ fabot obs clean                   # delete records past retention
+$ fabot obs logs --daemon -f                     # follow the fabot.service journal
+$ fabot obs logs --unit fabot_ocs2      # read one unit's collector log
+$ fabot obs store status                  # per-unit usage, freeze records and quota
+$ fabot obs store export                  # package logs for a range
+$ fabot obs store clean                   # delete records past retention
 ```
 
 - Collector logs live in `$OBS_ROOT/<unit>/<date>/log.jsonl`; raw `stdout` / `stderr` are written only with `FABOT_LOG_RAW_FILES` on.
@@ -165,7 +165,7 @@ $ fabot obs clean                   # delete records past retention
 An upgrade keeps user configuration and writes a snapshot before it starts. Two things to watch afterwards:
 
 1. **Renamed or removed settings**: `unexpected config field` in the log means the user copy still holds old keys. Delete the domain's file or use **Restore defaults** in the console; the next start rebuilds it from the current template.
-2. **Something behaves badly**: use `fabot boot rollback` to return to the previous version; the configuration snapshot is restored with it, see [Installing & Upgrading the Robot System](./install.md).
+2. **Something behaves badly**: use `fabot system rollback` to return to the previous version; the configuration snapshot is restored with it, see [Installing & Upgrading the Robot System](./install.md).
 
 Reading run mode, health and faults happens on the SDK side, see [Status, Faults & Lifecycle](../python/usage/data/status-faults.md).
 

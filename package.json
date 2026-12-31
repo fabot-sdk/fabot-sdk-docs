@@ -1,6 +1,6 @@
 {
   "name": "fabot-sdk-docs",
-  "version": "1.2.0-dev.19",
+  "version": "1.2.0-alpha.5",
   "private": true,
   "type": "module",
   "scripts": {
@@ -14,7 +14,8 @@
     "serve:versions": "npm run build:versions && npm run preview:versions",
     "check:api": "python3 -I scripts/check-doc-api.py",
     "check:api:cpp": "python3 -I scripts/check-doc-api-cpp.py",
-    "check:symmetry": "python3 -I scripts/check-track-symmetry.py"
+    "check:symmetry": "python3 -I scripts/check-track-symmetry.py",
+    "check:reference": "python3 -I scripts/check-reference-consistency.py"
   },
   "engines": {
     "node": "^20.19.0 || >=22.12.0"

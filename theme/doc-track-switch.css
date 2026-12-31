@@ -62,3 +62,17 @@
 .rp-sidebar-section-header {
   margin-top: 20px;
 }
+
+/* 折叠目录（如 API 参考 / 平台服务）内的二级分组标题：与一级分组拉开层级 */
+.rp-sidebar-group + div .rp-sidebar-section-header {
+  margin-top: 12px;
+  margin-bottom: 2px;
+  padding-left: 12px;
+}
+
+.rp-sidebar-group + div .rp-sidebar-section-header__left {
+  font-weight: 600;
+  font-size: 0.78rem;
+  color: var(--rp-c-text-3, var(--rp-c-text-2));
+  letter-spacing: 0.02em;
+}

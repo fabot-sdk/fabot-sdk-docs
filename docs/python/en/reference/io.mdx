@@ -3,7 +3,7 @@ title: IO (GPIO Lines and Chips)
 status: draft
 description: "GPIO reference: acquire and release lines, and read or write levels. Slot robot.io. A line is addressed by chip plus line offset. All five Commands have no resource lock and no status bag. UNKNOWN is not a legal direction."
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,7 +14,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="io"
   slots={['robot.io']}
   domain="io"
-  version="1.1.0"
+  version="1.2.0"
   resource="none"
   importPath="from fabot.capabilities.io import PinDirection, LineApplied, LineLevelApplied, Chips, Chip, ChipLine"
   summary="Acquire and release GPIO lines, then read or write a digital level. Call chips() to confirm the chip and line, acquire before use, and release when finished."
@@ -80,8 +80,8 @@ with Robot.connect() as robot:
 
 ## API Quick Index
 
-| Entry | Kind | Default timeout | Resource | Summary |
-|-------|------|-----------------|----------|---------|
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
 | [`chips`](#chips) | <ApiBadge kind="command" /> | `1000 ms` | — | List gpiochips, line names, and consumers |
 | [`acquire`](#acquire) | <ApiBadge kind="command" /> | `1000 ms` | — | Claim a line and set its direction; outputs also take an initial level |
 | [`set_level`](#set_level) | <ApiBadge kind="command" /> | `1000 ms` | — | Write a digital output; the line must be acquired as `OUTPUT` |
@@ -301,7 +301,7 @@ Proxy methods already unpack these fields into keyword arguments. The matching s
 
 </ApiDetails>
 
-## Status, Faults & Concurrency
+## Status, Faults & Resources
 
 ### Resource Locking
 

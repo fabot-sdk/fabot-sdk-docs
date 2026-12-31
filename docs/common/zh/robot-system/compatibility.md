@@ -2,7 +2,7 @@
 title: 版本配套
 status: draft
 owner: fabot-core
-updated: 2026-12-25
+updated: 2026-12-31
 ---
 
 # 版本配套
@@ -14,7 +14,7 @@ fabot SDK 与机器人系统按**同一套产品版本号**发布，格式为 `M
 | 项 | 基线 |
 |----|------|
 | API 版本 | `fabot/v1` |
-| Python 包 | `fabot-sdk`（`requires-python >= 3.12`；依赖 `flatbuffers`、`eclipse-zenoh`、`PyYAML`） |
+| Python 包 | `fabot-sdk`（`requires-python >= 3.12`；依赖 `flatbuffers`、`eclipse-zenoh`、`PyYAML`，Linux x86_64 还会安装 `iceoryx2`） |
 
 :::note 以已安装的 SDK 为准
 接口、错误码与行为以已安装的 `fabot-sdk` 类型提示与本文档为准。
@@ -22,9 +22,11 @@ fabot SDK 与机器人系统按**同一套产品版本号**发布，格式为 `M
 
 ## 本文档对应的版本
 
-本站（`main`）对应 **1.2.0-dev.19**，与 `fabot.__version__` / `robot.sdk_version` 对照使用；两者不一致时以已安装的包为准。
+本站（`main`）对应 **1.2.0-alpha.5**，与 `fabot.__version__` / `robot.sdk_version` 对照使用；两者不一致时以已安装的包为准。
 
-顶栏版本下拉里的「最新」由本站构建时的 `package.json` 版本决定，因此它显示 `v1.2.0-dev.19(最新)`。`1.2.0-dev.19` 属于预发布版；带 `-dev` / `-alpha` / `-beta` / `-rc` 后缀的版本适合联调与验证，不建议直接用于生产。
+顶栏版本下拉里的「最新」由本站构建时的 `package.json` 版本决定，因此它显示 `v1.2.0-alpha.5(最新)`。`1.2.0-alpha.5` 属于预发布版；带 `-dev` / `-alpha` / `-beta` / `-rc` 后缀的版本适合联调与验证，不建议直接用于生产。
+
+> 本站也记录 alpha.5 之后的开发接口。若已安装 alpha.5，请对照更新日志区分后续变更。
 
 ## 版本号的读法
 

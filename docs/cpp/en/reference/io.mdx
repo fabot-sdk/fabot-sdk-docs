@@ -1,20 +1,20 @@
 ---
-title: IO (GPIO lines and chips)
+title: IO (GPIO Lines and Chips)
 status: draft
 description: "C++ GPIO reference: both overloads of each IoProxy Command, chip-plus-offset addressing, and LineApplied / Chips / PinDirection. No resource lock and no status bag. UNKNOWN is not a legal direction."
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
 
-# IO (GPIO lines and chips)
+# IO (GPIO Lines and Chips)
 
 <ApiHeader
   id="io"
   slots={['robot.io()']}
   domain="io"
-  version="1.1.0"
+  version="1.2.0"
   resource="none"
   importPath="#include <fabot/capabilities/io/io_proxy.hpp>"
   summary="fabot::io::IoProxy acquires and releases GPIO lines and reads or writes digital levels. Every Command has a convenience overload and a request-struct overload."
@@ -89,8 +89,8 @@ int main() {
 
 ## API Quick Index
 
-| Entry | Kind | Default timeout | Resource | Summary |
-|-------|------|-----------------|----------|---------|
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
 | [`chips`](#chips) | <ApiBadge kind="command" /> | `1000 ms` | — | List gpiochips, line names, and consumers |
 | [`acquire`](#acquire) | <ApiBadge kind="command" /> | `1000 ms` | — | Claim a line and set its direction; outputs also take an initial level |
 | [`set_level`](#set_level) | <ApiBadge kind="command" /> | `1000 ms` | — | Write a digital output; the line must be acquired as `OUTPUT` |
@@ -336,7 +336,7 @@ Direction passed to [`acquire`](#acquire) (`enum class PinDirection : uint8_t`).
 
 </ApiDetails>
 
-## Status, Faults & Concurrency
+## Status, Faults & Resources
 
 ### Resource Locking
 

@@ -1,13 +1,14 @@
 ---
 title: Catalogs
 status: draft
+description: fabot.catalogs localized text catalog reference — Catalogs.load, process singleton default, language fallback chain, and formatting for diagnostic codes, logs, faults and metrics.
 owner: fabot-core
-updated: 2026-11-02
+updated: 2026-12-29
 ---
 
 # Catalogs
 
-`Catalogs` (localized text) is a standalone presentation helper (`fabot.catalogs`, importable from `fabot`), not a capability module, and has no slot. It maps **diagnostic codes**, **log keys** and **metric names** to localized text; `Catalogs.load()` binds the tables embedded in the SDK build and lookups are pure dictionary reads with no robot access. Use cases are in [Catalogs](./catalogs.md).
+`Catalogs` (localized text) is a standalone presentation helper (`fabot.catalogs`, importable from `fabot`), not a capability module, and has no slot. It maps **diagnostic codes**, **log keys** and **metric names** to localized text; `Catalogs.load()` binds the tables embedded in the SDK build and lookups are pure dictionary reads with no robot access. See [Diagnostic Codes](./error-codes.md) for the code layout.
 
 ## Module overview
 
@@ -186,22 +187,14 @@ The key is the metric name. A miss returns the name itself; an empty name return
 print(catalogs.format_metric(metric_record))
 ```
 
-## Channels
+## Fallbacks & Compatibility
 
-No data channels. See [Events & Data Channels](../usage/data/events-channels.md).
+- `format_log` / `format_error` / `format_fault` / `format_metric` never raise on a miss; they fall back as described above.
+- The text tables are a local snapshot embedded in the SDK build with no channels, events, status bags, or resource handles; diagnostic codes newer than the installed SDK fall back to the raw code — see [Version Compatibility](../../robot-system/compatibility.md).
 
-## Events
+## See Also
 
-No events. Structured logs come from `robot.logs.subscribe`, see [Logs, Metrics & Observability](../usage/diagnostics/observability.md).
-
-## Exceptions
-
-`format_log` / `format_error` / `format_fault` / `format_metric` never raise on a miss; they fall back as described. Protocol error handling is in [Error Handling](../usage/diagnostics/errors.md).
-
-## Status
-
-No status bag. Fault text comes from `robot.faults()` / per-slot `faults()` / `FaultState`, see [Status, Faults & Lifecycle](../usage/data/status-faults.md).
-
-## Resources
-
-No resource handles. The text tables are a snapshot embedded in the SDK build; diagnostic codes the SDK does not know fall back to the raw code, see [Version Compatibility](../../robot-system/compatibility.md).
+- [Diagnostic Codes](./error-codes.md): 32-bit diagnostic code layout and troubleshooting map
+- [Error Handling](../usage/diagnostics/errors.md): protocol error hierarchy and handling
+- [Logs, Metrics & Observability](../usage/diagnostics/observability.md): sources of `LogRecord` and `MetricRecord`
+- [C++ Catalogs](../../cpp/reference/catalogs.md)

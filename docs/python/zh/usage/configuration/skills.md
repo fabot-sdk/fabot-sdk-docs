@@ -2,7 +2,7 @@
 title: 技能与扩展
 status: draft
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
 # 技能与扩展
@@ -11,11 +11,10 @@ updated: 2026-12-24
 
 | 技能 | 入口 | 说明 |
 |------|------|------|
-| 多相机同步 | `robot.skills.camera_sync` | 把多个相机槽位的帧按时间配对成 `SyncedFrameSet` |
-| 帧对齐 | `robot.skills.frame_align` | 按视图把相机、关节、位姿等成员对齐到同一时刻 |
-| 数据集录制 | `robot.skills.dataset_record` | 按帧对齐视图录制数据集，只读传感器 |
-| 手柄遥操 | `robot.skills.joystick_teleop` | 手柄预览与接管 |
-| VR 遥操 | `robot.skills.vr_teleop` | VR 预览与接管 |
+| 帧对齐 | `robot.skills.frame_align` | 自动对齐本机数据流 |
+| 数据集录制 | `robot.skills.dataset_record` | 按 `sources_json` 选择录制流 |
+| 手柄遥操 | `robot.skills.joystick_teleop` | 手柄启停与状态 |
+| VR 遥操 | `robot.skills.vr_teleop` | VR 预览与跟随 |
 | 语音语义 | `robot.skills.voice_aiui` | 转写、意图识别与语义播报，建立在 `voice` 硬件能力之上 |
 
 ## 可用性判断
@@ -26,66 +25,11 @@ updated: 2026-12-24
 from fabot import Robot
 
 with Robot.connect("127.0.0.1", 7557) as robot:
-    if robot.skills.camera_sync.is_available:
-        groups = robot.skills.camera_sync.get_sync_groups()
-        print([group.id for group in groups.groups])
+    if robot.skills.frame_align.is_available:
+        print(robot.skills.frame_align.list_sources())
 ```
 
 `is_available` 的判断依据是：配置里该技能槽位已启用且绑定了 adapter；查不到配置时退回检查句柄是否有效。
-
-## 多相机同步（camera_sync）
-
-把多个相机槽位的同类流按时间戳配成一组，产出「同一时刻的多相机帧集合」。
-
-```python
-robot.skills.camera_sync.get_sync_groups(*, timeout_ms: int = 1000) -> SyncGroupList
-robot.skills.camera_sync.capture_synced(*, group_id: str = "", wait_for_fresh: bool = True, timeout_ms: int = 5000, transport_hint: FrameTransportHint = FrameTransportHint.AUTO, client_boot_id: str = "", rpc_timeout_ms: int | None = None) -> SyncedFrameSet
-robot.skills.camera_sync.sync_groups(qos_profile: str = "latest") -> SyncGroupsChannel
-robot.skills.camera_sync.synced_frames(qos_profile: str = "latest") -> SyncedFramesChannel
-```
-
-| 名称 | 类型 | 默认 | 说明 |
-|------|------|------|------|
-| `group_id` | `str` | `""` | 同步组 id；空串表示用配置里的缺省组 |
-| `wait_for_fresh` | `bool` | `True` | 是否等待一组新帧 |
-| `timeout_ms` | `int` | `5000` | 凑齐这组帧的等待（毫秒）。不传 `rpc_timeout_ms` 时也是调用超时 |
-| `rpc_timeout_ms` | `int \| None` | `None` | 只覆盖本次 RPC 超时 |
-| `transport_hint` | `FrameTransportHint` | `AUTO` | 帧传输方式偏好 |
-| `client_boot_id` | `str` | `""` | 客户端启动标识，空串自动填充 |
-
-**`SyncGroupList` 字段**：`groups`（`list[SyncGroup]`）/ `clock_domain` / `clock_epoch_id` / `ptp_locked` / `active_group_count` / `region_overrun_total`。
-
-**`SyncGroup` 字段**：`id` / `inputs`（`slot` / `stream` / `fps` / `encoding` / `max_width` / `max_height`）/ `tolerance_ms` / `max_wait_ms` / `queue_depth` / `missing_policy`（`MissingPolicy`）/ `emitted_sets` / `dropped_sets`。
-
-**`SyncedFrameSet` 字段**：`group_id` / `sequence` / `target_stamp_ns` / `clock_domain` / `clock_epoch_id` / `ptp_locked` / `tolerance_ns` / `max_uncertainty_ns` / `expires_at_ns`，以及成员列表。
-
-**`SyncedMember` 字段**：`slot` / `stream` / `match_status`（`MemberMatchStatus`）/ `delta_ns` / `timestamp_uncertainty_ns` / `frame`（`ImageFrame`）。
-
-| `MissingPolicy` | 含义 |
-|-----------------|------|
-| `DROP_SET` | 成员缺失时丢弃整组 |
-| `EMIT_PARTIAL` | 缺失成员留空，仍然发出 |
-| `REUSE_LATEST` | 用最近的旧帧补齐 |
-
-| `MemberMatchStatus` | 含义 |
-|---------------------|------|
-| `MATCHED` | 时间窗内匹配到新帧 |
-| `REUSED` | 复用了旧帧 |
-| `MISSING` | 缺失 |
-
-```python
-from fabot.capabilities.camera import FrameTransportHint
-
-sync = robot.skills.camera_sync
-frame_set = sync.capture_synced(group_id="wrist_pair", transport_hint=FrameTransportHint.AUTO)
-print(frame_set.sequence, frame_set.ptp_locked, frame_set.max_uncertainty_ns)
-for member in frame_set.members:
-    print(member.slot, member.stream, member.match_status, member.delta_ns)
-```
-
-`synced_frames()` 是持续推送的通道（`SyncedFramesChannel`），`sync_groups()` 推送同步组清单变化（`SyncGroupsChannel`，只有 `info` 属性与租约操作，不产出帧）。
-
-技能的配置域（同步组、容差、缺失策略、帧区域保留）经 `get_config()` / `set_config()` / `edit_config()` 读写，规则与能力配置相同，见 [配置管理](./configuration.md)。
 
 ## 语音语义（voice_aiui）
 
@@ -138,25 +82,25 @@ if aiui.is_available:
 
 ## 帧对齐（frame_align）
 
-按配置里的视图，把相机、关节、位姿等成员收成同一时刻的一组。入口是 `robot.skills.frame_align`。一次抓取用 `capture`，持续结果用 `bundles`。同一台机器上要连续读共享内存时，用 `robot.align` 返回的客户端会话，它不是技能代理本身。
+用 [FrameAlign](../../reference/skills/frame_align.md) 的 `capture` 获取 `AlignedBundle`，用 `bundles` 持续订阅。仅查缓存时关闭 `wait_for_fresh`。
 
-配置域是 `arena_budget` 与 `views`，经 `get_config()` / `set_config()` / `edit_config()` 读写。方法、返回形状和会话接口见 [帧对齐 FrameAlign](../../reference/skills/frame_align.md)。
+通过 `alignment.fps` 设置统一帧率，默认 30。
 
 ## 数据集录制（dataset_record）
 
-按帧对齐视图录制数据集。入口是 `robot.skills.dataset_record`。开会话用 `open_session`，分段用 `start_episode` / `stop_episode`。录制只读传感器，不发运动指令。详见 [数据集录制 DatasetRecord](../../reference/skills/dataset_record.md)。
+[数据集录制](../../reference/skills/dataset_record.md) 直接调用 `start_episode` 指定数据集，用返回的段 ID 停录，无需先打开会话。
 
 ## 手柄遥操（joystick_teleop）
 
-手柄遥操入口是 `robot.skills.joystick_teleop`。先读 `get_capabilities` 与 `status`。`start` 打开预览会话；真机跟随默认关闭。详见 [手柄遥操 JoystickTeleop](../../reference/skills/joystick_teleop.md)。
+[手柄技能](../../reference/skills/joystick_teleop.md) 用 `status()` 读取状态，`start()` 和 `stop()` 均为同步命令。配置 `joystick.joy_device` 可指定设备。
 
 ## VR 遥操（vr_teleop）
 
-VR 遥操入口是 `robot.skills.vr_teleop`。`open_session` 必须传入 `protocol_major`。默认只开预览。机载 PICO 预览需要 `robot.services.xrt`。详见 [VR 遥操 VrTeleop](../../reference/skills/vr_teleop.md)。
+[VR 技能](../../reference/skills/vr_teleop.md) 需要 XRT。用 `protocol_major=3` 打开预览，`execution_path` 默认为 `PREVIEW`。
 
 ## 自定义技能的接入
 
-技能在机器人侧是一个独立单元，配置与能力 adapter 一样通过配置域读写。应用侧要识别一个技能，需要机器人端的部署与配置；SDK 只暴露已生成的技能入口（当前为 `camera_sync`、`frame_align`、`dataset_record`、`joystick_teleop`、`vr_teleop` 与 `voice_aiui`）。接入新技能见 [配置管理](./configuration.md) 的配置域说明。
+技能在机器人侧是一个独立单元，配置与能力 adapter 一样通过配置域读写。应用侧要识别一个技能，需要机器人端的部署与配置；SDK 只暴露已生成的技能入口（当前为 `frame_align`、`dataset_record`、`joystick_teleop`、`vr_teleop` 与 `voice_aiui`）。接入新技能见 [配置管理](./configuration.md) 的配置域说明。
 
 ## 相关
 

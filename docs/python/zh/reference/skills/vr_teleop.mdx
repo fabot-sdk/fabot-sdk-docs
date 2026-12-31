@@ -1,9 +1,9 @@
 ---
 title: VR 遥操 VrTeleop
 status: draft
-description: VR 遥操技能参考：入口 robot.skills.vr_teleop。open_session 必须传入 protocol_major。默认只开预览，真机跟随默认关闭。机载 PICO 预览需要 robot.services.xrt。
+description: VR 遥操协议 3.14 默认预览，支持显式跟随、手柄位置查询和底盘来源诊断。
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,38 +14,30 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="fabot_vr_teleop"
   slots={['robot.skills.vr_teleop']}
   domain="motion"
-  version="1.2.0"
+  version="2.0.0"
   resource="session_transition"
   importPath="from fabot.skills.vr_teleop import VrTeleop, ControlGrant, VrTeleopConfig"
-  summary="打开 VR 预览会话，再按现场授权申请接管。open_session 必须带 protocol_major。省略特殊模式时仍走技能会话。"
-  traits={[
-    { label: '8 Commands', kind: 'command' },
-    { label: '3 Operations', kind: 'operation' },
-    { label: '1 Channel', kind: 'channel' },
-    { label: '支持 status()', kind: 'property' },
-  ]}
+  summary="VR 遥操协议 3.14 默认预览，支持显式跟随、手柄位置查询和底盘来源诊断。"
+  traits={[{ label: '9 Commands', kind: 'command' }, { label: '1 Operation', kind: 'operation' }, { label: '1 Channel', kind: 'channel' }]}
 />
 
 ## 核心概念与工作模型
 
-VR 遥操是技能，入口是 `robot.skills.vr_teleop`。先读 [`get_capabilities`](#get_capabilities) 的 `protocolMajor`，再把它传给 [`open_session`](#open_session)。`requested_grant` 默认 `PREVIEW_ONLY`。
+> 1.2.0-alpha.5 之后的开发版本 · 协议 3.14 新增机载采集绑定。先用 `get_capabilities()` 核对实际协议版本。
+
+机载 PICO 采集需要 [XRT](../services/xrt.md)。使用 `protocol_major=3` 打开会话。默认 `PREVIEW` 只采集。只有显式指定 `ROS_NODE_FOLLOW` 或由预览会话持有者调用 `request_follow` 才开始发布。普通会话无需心跳。急停会关闭会话。
 
 ```mermaid
 flowchart LR
-    Caps["get_capabilities"] --> Open["open_session"]
-    Open --> Preview["预览"]
-    Preview --> Cal["calibrate"]
-    Cal --> Acquire["acquire_control"]
-    Acquire --> Follow["request_follow"]
-    Follow --> Release["release_control"]
-    Preview --> Close["close_session"]
+    IDLE -->|open_session| PREVIEW
+    PREVIEW -->|request_follow| ACTIVE
+    ACTIVE -->|release_control| PREVIEW
+    PREVIEW -->|close_session| IDLE
 ```
 
-- **预览不发运动指令。** 默认可打开预览会话。真机跟随默认关闭，`acquire_control` 与 `request_follow` 需要现场授权。
-- **`open_session` / `calibrate` / `acquire_control` 是 Operation**，占用 `session_transition`。其余入口是 Command，外加一条 `telemetry` 通道。
-- **机载 PICO 预览**需要平台服务 `robot.services.xrt`，见 [XRT](../services/xrt.md)。省略特殊采集开关时，SDK 仍走本技能会话；外部程序按技能会话送入输入即可。
-- **`onboard_session` / `onboard_lease`** 默认 `False`。机载会话或机载租约按这两个开关显式打开。
+> 手柄与 VR 共用目标管理器。一次只允许一个输入源，禁止并行发送 SDK 运动指令。切换前先松开摇杆，按现场规程退回 HOLD（手柄 LB+B，VR X），核对实体停稳。拔线、关闭页面或停止技能都不能保证停稳。异常时使用现场急停。
 
+交还控制前用右摇杆按键从 UPDATE 切回 STORAGE。`release_control` 结束本地发布并回到预览，`close_session` 关闭会话。两者的确认都不能证明机器人已停稳。
 ## 快速上手
 
 下面只读能力、会话与采集概况，不申请接管。
@@ -65,10 +57,17 @@ with Robot.connect() as robot:
 打开预览会话时必须带上协议主版本：
 
 ```python
-caps = robot.skills.vr_teleop.get_capabilities()
-op = robot.skills.vr_teleop.open_session(protocol_major=caps.protocolMajor)
-opened = op.wait(timeout=15.0)
-print(opened.sessionId if opened else None)
+from fabot import Robot
+
+with Robot.connect() as robot:
+    vr = robot.skills.vr_teleop
+    caps = vr.get_capabilities()
+    opened = vr.open_session(protocol_major=caps.protocolMajor).wait(timeout=15.0)
+    if opened is not None:
+        try:
+            print(opened.snapshot.phase)
+        finally:
+            vr.close_session(session_id=opened.sessionId)
 ```
 
 默认 `requested_grant` 是预览。关闭会话用 `close_session(session_id=...)`。
@@ -82,12 +81,11 @@ print(opened.sessionId if opened else None)
 | [`keep_alive`](#keep_alive) | <ApiBadge kind="command" /> | `200 ms` | — | 会话心跳 |
 | [`get_capture_status`](#get_capture_status) | <ApiBadge kind="command" /> | `1000 ms` | — | 采集概况 |
 | [`get_capture_diagnostics`](#get_capture_diagnostics) | <ApiBadge kind="command" /> | `1000 ms` | — | 采集诊断 |
-| [`release_control`](#release_control) | <ApiBadge kind="command" /> | `2500 ms` | — | 释放接管 |
+| [`release_control`](#release_control) | <ApiBadge kind="command" /> | `2500 ms` | — | 停止发布，回到预览 |
 | [`close_session`](#close_session) | <ApiBadge kind="command" /> | `2500 ms` | — | 关闭会话 |
 | [`request_follow`](#request_follow) | <ApiBadge kind="command" /> | `1000 ms` | — | 请求跟随 |
-| [`open_session`](#open_session) | <ApiBadge kind="operation" /> | — | `session_transition` | 打开会话，必须带 `protocol_major` |
-| [`calibrate`](#calibrate) | <ApiBadge kind="operation" /> | — | `session_transition` | 标定 |
-| [`acquire_control`](#acquire_control) | <ApiBadge kind="operation" /> | — | `session_transition` | 申请接管 |
+| [`get_controller_positions`](#get_controller_positions) | <ApiBadge kind="command" /> | `200 ms` | — | 查询手柄相对位置与朝向（仅会话所有者用于可视化） |
+| [`open_session`](#open_session) | <ApiBadge kind="operation" /> | `5000 ms` | `session_transition` | 打开会话，必须带 `protocol_major` |
 | [`telemetry`](#telemetry) | <ApiBadge kind="channel" /> | — | — | 遥测帧 |
 | [`arm_teleop_failed`](#事件) / [`arm_teleop_stopped`](#事件) | <ApiBadge kind="event" /> | — | — | 会话失败或停止 |
 
@@ -103,7 +101,7 @@ print(opened.sessionId if opened else None)
 get_capabilities(*, timeout_ms: int = 1000) -> Capabilities
 ```
 
-**返回**：[`Capabilities`](#capabilities)。`protocolMajor` 缺省为 `2`。
+**返回**：[`Capabilities`](#capabilities)。当前技能返回协议版本 `3.14`。
 
 ### get_session
 
@@ -169,7 +167,7 @@ close_session(*, session_id: str, attempt_id: str = "", generation: int = 0, wai
 
 <ApiMetaBar kind="command" timeout="1000 ms" />
 
-真机跟随默认关闭。这一步需要现场授权。
+仅会话持有者可请求跟随，使用当前会话标识、配置修订号与代次。
 
 ```python
 request_follow(*, session_id: str, profile_revision: int, follow_revision: int, generation: int, alignment: Quaterniond, translation_scale: float = 1.0, rotation_scale: float = 1.0, timeout_ms: int = 1000) -> SessionSnapshot
@@ -177,48 +175,31 @@ request_follow(*, session_id: str, profile_revision: int, follow_revision: int, 
 
 **返回**：[`SessionSnapshot`](#sessionsnapshot)
 
+### get_controller_positions
+
+<ApiMetaBar kind="command" timeout="200 ms" />
+
+仅会话所有者可调用，返回相对首次有效手柄中点的位移（米）与机器人基朝向，专用于 3D 可视化，**绝不作为运动目标**。
+
+```python
+get_controller_positions(*, session_id: str, timeout_ms: int = 200) -> ControllerPositions
+```
+
+**返回**：[`ControllerPositions`](#controllerpositions)
+
 ### open_session
+
+1.2.0-alpha.5 之后的开发版本 · 机载采集使用协议 3.14。通过[临时场景](../scenarios.md#enter)同时请求 `skills/fabot_vr_teleop` 和 `services/fabot_xrt`，设置 `bind_to="skills/fabot_vr_teleop"`。将返回的 `binding` 作为 `temporary_binding` 传入。准备就绪后 60 秒内未认领会自动回收。关闭已绑定的采集会释放对应需求，跟随仍需显式确认。
 
 <ApiMetaBar kind="operation" resource="session_transition" cancellable />
 
 `protocol_major` 没有默认值，必须传入。其余参数可省略。
 
 ```python
-open_session(*, protocol_major: int, requested_grant: ControlGrant = ControlGrant.PREVIEW_ONLY, convention: CoordinateConvention = CoordinateConvention.RIGHT_HANDED_OPENXR, clock_sync_mode: ClockSyncMode = ClockSyncMode.PREVIEW_ARRIVAL, clock_offset_ns: int = 0, clock_max_error_ns: int = 0, diagnostic_preview: bool = False, sample_timeout_ms: int = 80, heartbeat_timeout_ms: int = 200, ready_timeout_ms: int = 10000, pair_timeout_ms: int = 120000, clock_tolerance_us: int = 5000, diagnostic_clock: ClockSyncMode = ClockSyncMode.PREVIEW_ARRIVAL, local_recording_sink: int = 0, optical_hands: bool = False, click_grippers: bool = False, onboard_lease: bool = False, onboard_session: bool = False) -> OpenSessionOperation
+open_session(*, protocol_major: int, requested_grant: ControlGrant = ControlGrant.PREVIEW_ONLY, convention: CoordinateConvention = CoordinateConvention.RIGHT_HANDED_OPENXR, clock_sync_mode: ClockSyncMode = ClockSyncMode.PREVIEW_ARRIVAL, clock_offset_ns: int = 0, clock_max_error_ns: int = 0, diagnostic_preview: bool = False, sample_timeout_ms: int = 80, heartbeat_timeout_ms: int = 200, ready_timeout_ms: int = 10000, pair_timeout_ms: int = 120000, clock_tolerance_us: int = 5000, diagnostic_clock: ClockSyncMode = ClockSyncMode.PREVIEW_ARRIVAL, local_recording_sink: int = 0, optical_hands: bool = False, click_grippers: bool = False, onboard_lease: bool = False, onboard_session: bool = False, controller_takeover: bool = False, controller_body: bool = False, controller_home: bool = False, execution_path: ExecutionPath = ExecutionPath.PREVIEW, translation_scale: float = 1.0, rotation_scale: float = 1.0, temporary_binding: str = "") -> OpenSessionOperation
 ```
 
-| 参数 | 类型 | 必填 / 默认 | 说明 |
-|------|------|-------------|------|
-| `protocol_major` | `int` | 必填 | 协议主版本，先读 `get_capabilities().protocolMajor` |
-| `requested_grant` | [`ControlGrant`](#controlgrant) | `PREVIEW_ONLY` | 申请的授权；默认只预览 |
-| `convention` | [`CoordinateConvention`](#coordinateconvention) | `RIGHT_HANDED_OPENXR` | 坐标约定 |
-| `clock_sync_mode` | [`ClockSyncMode`](#clocksyncmode) | `PREVIEW_ARRIVAL` | 时钟同步方式 |
-| `onboard_lease` | `bool` | `False` | 是否申请机载租约 |
-| `onboard_session` | `bool` | `False` | 是否打开机载会话 |
-
-**返回**：[`OpenSessionOperation`](#opensessionoperation)。成功结果是 [`OpenedSession`](#openedsession)。
-
-### calibrate
-
-<ApiMetaBar kind="operation" resource="session_transition" cancellable />
-
-```python
-calibrate(*, session_id: str, alignment: Quaterniond, mode: MappingMode = MappingMode.RELATIVE_POSE, translation_scale: float = 1.0, rotation_scale: float = 1.0, target_frame: str = "", end_frame: str = "", origin_id: int = 0) -> CalibrateOperation
-```
-
-**返回**：[`CalibrateOperation`](#calibrateoperation)。成功结果是 [`CalibrationState`](#calibrationstate)。
-
-### acquire_control
-
-<ApiMetaBar kind="operation" resource="session_transition" cancellable />
-
-真机跟随默认关闭。这一步需要现场授权。
-
-```python
-acquire_control(*, session_id: str, attempt_id: str, profile_revision: int, parts: list[ControlPart], calibration_id: int, max_linear_speed_mps: float = 0.0, max_angular_speed_radps: float = 0.0, auto_update: bool = False) -> AcquireControlOperation
-```
-
-**返回**：[`AcquireControlOperation`](#acquirecontroloperation)。成功结果是 [`ControlLease`](#controllease)。
+保持 `requested_grant=PREVIEW_ONLY`，并让 `controller_takeover`、`onboard_lease`、`onboard_session` 为假，否则请求会被拒绝。用 `execution_path` 选择 `PREVIEW` 或 `ROS_NODE_FOLLOW`。`translation_scale` 和 `rotation_scale` 默认均为 `1.0`。跟随不能与诊断预览或本机预览录制同时开启。
 
 ## 数据通道
 
@@ -257,10 +238,10 @@ with robot.skills.vr_teleop.telemetry() as channel:
 
 ### Capabilities
 
-| 属性 | 默认 | 说明 |
+| 属性 | 常见值 | 说明 |
 |------|------|------|
-| `protocolMajor` | `2` | 协议主版本 |
-| `protocolMinor` | `0` | 协议次版本 |
+| `protocolMajor` | `3` | 协议主版本 |
+| `protocolMinor` | `13` | 协议次版本 |
 | `profileRevision` | `0` | 配置修订号 |
 | `supportedBackends` / `supportedTransports` / `supportedParts` / `supportedMappings` / `supportedPaths` | `None` | 支持的后端、传输、部位、映射与执行路径 |
 | `onboardCapture` | `2` | [`CaptureLinkState`](#capturelinkstate)，缺省为服务已停 |
@@ -271,15 +252,24 @@ with robot.skills.vr_teleop.telemetry() as channel:
 | `maxControllerRangeM` | `4.0` | 控制器最大距离，米 |
 | `gripThreshold` | `0.65` | 握持阈值 |
 | `nodeAdmission` | `0` | [`NodeAdmission`](#nodeadmission) |
-| `supervisedAutoUpdate` | `False` | 是否允许受监督自动跟随 |
 
 ### OpenedSession
 
-`sessionId`、`protocolMajor`（缺省 `2`）、`protocolMinor`、`snapshot`、`executionPath`（缺省 `PREVIEW`）。
+`sessionId`、`protocolMajor`、`protocolMinor`、`snapshot`、`executionPath`（缺省 `PREVIEW`）。
 
 ### SessionSnapshot
 
-主要字段：`sessionRef`、`phase`、`gateState`、`grant`、`attemptId`、`generation`、`connected`、`inputValid`、`onboardLease`、`onboardSession`、`followRevision`、`followPending`、`executionPath`。
+`couplingShortcut`, `baseLockShortcut`, `homeReferenceShortcut`, `waistPlane`, `headFollow`, `leftTool`, `rightTool` 用于显示当前可用操作。缺少反馈时隐藏对应提示。工具左右侧按镜像映射前的机器人侧定义，提示不能用作控制授权或执行回执。
+
+`nodeFollowMode` 表示当前跟随模式（`UNKNOWN`、`STORAGE` 或 `UPDATE`）。
+
+`fsmState` 为 `-1` 表示尚未收到状态。跟随进入 ACTIVE 和 UPDATE 后，检查 `chassisSource`。完整动作组来自底盘桥时为 `BRIDGE`，来自隔离模拟时为 `SIMULATION`，缺少新鲜配对数据时为 `DISABLED`。该值只说明观测来源。
+
+主要字段：`sessionRef`、`phase`、`gateState`、`grant`、`attemptId`、`generation`、`connected`、`inputValid`、`onboardLease`、`onboardSession`、`controllerTakeover`、`controllerBody`、`controllerHome`、`homeMode`、`homeArrived`、`followRevision`、`followPending`、`executionPath`、`rightPrimaryKnown` / `rightPrimaryPresses` / `rightPrimaryStampNs`、`supportsControllerPositions`、`supportsRecordingShortcuts`、`recordingShortcuts`（`list[RecordingShortcut]`：`sequence`、`stampNs`、`code`、`update`）。
+
+### ControllerPositions
+
+仅会话所有者可读：`sessionRef`、`acceptedSeq`、`left` / `right`（`Vector3d`，机器人坐标系 +X 前/+Y 左/+Z 上，单位米）、`leftOrientation` / `rightOrientation`（`Quaterniond`，仅位置接收器时为空）。追踪无效或过期时位移向量为空。
 
 ### ControlGrant
 
@@ -315,20 +305,15 @@ with robot.skills.vr_teleop.telemetry() as channel:
 
 ### VrTeleopConfig
 
-配置域是 `pico`。`SKILL_ID` 为 `fabot_vr_teleop`。
+配置域 `pico` 默认使用 `convention=openxr`、`max_scale=1.0`、`max_controller_range_m=4.0`、`grip_threshold=0.65`。对齐四元数由 `alignment_qx`、`alignment_qy`、`alignment_qz`、`alignment_qw` 指定，`alignment_ready` 默认为假。光学手须配置 `optical_model`。
 
-| 字段 | 默认 | 说明 |
-|------|------|------|
-| `pico.max_scale` | `1.0` | 标定倍率上限 |
-| `pico.max_controller_range_m` | `4.0` | 控制器距追踪原点的最大距离，米 |
-| `pico.grip_threshold` | `0.65` | 模拟握力达到或超过此值视为按下 |
-| `pico.supervised_auto_update` | `False` | 受监督自动跟随，默认关闭 |
+`pico.chassis_source` 默认 `disabled`，实机桥接用 `bridge`，隔离模拟用 `simulation`。旧配置 `mobile_recording` 在读取时自动映射，新字段优先，不改原文件。模拟录制须显式选择 `chassis/sim_twist_target` 和 `chassis/sim_odom`。见[数据集录制](./dataset_record.md)。
 
 ## 状态、故障与资源并发
 
 | 资源 | 策略 | 占用成员 | 不占资源 |
 |------|------|----------|----------|
-| `session_transition` | 以机器人侧声明为准 | `open_session`、`calibrate`、`acquire_control` | 其余 Command 与 `telemetry` |
+| `session_transition` | 以机器人侧声明为准 | `open_session` | 其余 Command 与 `telemetry` |
 
 <ApiDetails summary="公共 Proxy 成员">
 

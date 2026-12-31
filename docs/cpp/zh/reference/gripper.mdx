@@ -3,7 +3,7 @@ title: 夹爪 Gripper
 status: draft
 description: C++ 夹爪能力参考：GripperProxy 的 Command 双重载、只收请求体的 move_opening 与 move_joint、两条通道，以及左右夹爪各自的 gripper 队列。运动 Operation 没有默认服务端时限。
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,13 +14,13 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="gripper"
   slots={['robot.left_gripper()', 'robot.right_gripper()']}
   domain="motion"
-  version="1.1.0"
+  version="1.2.0"
   resource="gripper (queue)"
   importPath="#include <fabot/capabilities/gripper/gripper_proxy.hpp>"
   summary="fabot::gripper::GripperProxy 控制单侧夹爪。每个 Command 都有便捷重载和 request 结构体重载。move_opening 与 move_joint 只接收请求体。左右夹爪 API 相同、锁各自独立。"
   traits={[
-    { label: '14 Commands · 双重载', kind: 'command' },
-    { label: '2 Operations', kind: 'operation' },
+    { label: '15 Commands · 双重载', kind: 'command' },
+    { label: '3 Operations', kind: 'operation' },
     { label: '2 Channels', kind: 'channel' },
     { label: '无状态袋', kind: 'neutral' },
   ]}
@@ -28,13 +28,13 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
 
 ## 核心概念与工作模型
 
-`robot.left_gripper()` 与 `robot.right_gripper()` 各持有一把 `gripper` 锁。读命令、限值和伺服不进锁；两段运动按提交顺序排队。`side()` 在左夹爪返回 `"left"`，在右夹爪返回 `"right"`。没有 `get_joints`，请调用 `get_joint`。
+`robot.left_gripper()` 与 `robot.right_gripper()` 各持有一把 `gripper` 锁。伺服需要对应夹爪资源，运动按提交顺序排队。`side()` 在左夹爪返回 `"left"`，在右夹爪返回 `"right"`。没有 `get_joints`，请调用 `get_joint`。
 
 ```mermaid
 flowchart LR
     Read["开合度、关节与限值\nCommand · 无锁"] --> Act["夹爪执行器"]
-    Servo["servo_opening / servo_joint\nCommand · 无锁"] --> Act
-    Motion["move_opening / move_joint\nOperation"] --> Queue["资源锁 gripper（queue）"]
+    Servo["servo_opening / servo_joint / servo_position\nCommand · gripper"] --> Act
+    Motion["move_opening / move_joint / move_position\nOperation"] --> Queue["资源锁 gripper（queue）"]
     Queue --> Act
     Act --> Streams["opening / joint 通道"]
 ```
@@ -91,25 +91,27 @@ int main() {
 
 ### 开合、关节与限值
 
-| 入口 | 类型 | 默认超时 | 说明 |
-|------|------|----------|------|
-| [`get_opening`](#get_opening) | <ApiBadge kind="command" /> | `1000 ms` | 便捷重载返回 `double`；请求体重载返回 `Float64` |
-| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | 两种重载都返回 `JointState` |
-| [速度与力](#限值读写) | <ApiBadge kind="command" /> | `8000 ms` | `velocity_limit` 与 `force_limit` |
-| [加速度、jerk 与缺省时长](#限值读写) | <ApiBadge kind="command" /> | `1000 ms` | 其余三对 |
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`get_opening`](#get_opening) | <ApiBadge kind="command" /> | `1000 ms` | — | 便捷重载返回 `double`；请求体重载返回 `Float64` |
+| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | — | 两种重载都返回 `JointState` |
+| [速度与力](#限值读写) | <ApiBadge kind="command" /> | `8000 ms` | — | `velocity_limit` 与 `force_limit` |
+| [加速度、jerk 与缺省时长](#限值读写) | <ApiBadge kind="command" /> | `1000 ms` | — | 其余三对 |
 
 ### 伺服、运动、通道与事件
 
-| 入口 | 类型 | 超时 / 时限 | 资源锁 | 说明 |
-|------|------|-------------|--------|------|
-| [`servo_opening`](#servo_opening) | <ApiBadge kind="command" /> | `1000 ms` | — | 便捷重载返回 `double` |
-| [`servo_joint`](#servo_joint) | <ApiBadge kind="command" /> | `1000 ms` | — | 便捷重载收 `vector<double>`，请求体重载收 `Doubles` 并返回 `JointPositions` |
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`servo_opening`](#servo_opening) | <ApiBadge kind="command" /> | `1000 ms` | `gripper` | 便捷重载返回 `double` |
+| [`servo_joint`](#servo_joint) | <ApiBadge kind="command" /> | `1000 ms` | `gripper` | 便捷重载收 `vector<double>`，请求体重载收 `Doubles` 并返回 `JointPositions` |
 | [`move_opening`](#move_opening) | <ApiBadge kind="operation" /> | 无 `default_timeout_ms` | `gripper` | 只收 [`OpeningMove`](#openingmove) |
 | [`move_joint`](#move_joint) | <ApiBadge kind="operation" /> | 无 `default_timeout_ms` | `gripper` | 只收 [`JointMove`](#jointmove) |
 | [`opening`](#opening) / [`joint`](#joint) | <ApiBadge kind="channel" /> | — | — | `on_frame` |
 | [`fault_changed`](#事件) / [`lifecycle_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 无模块专属事件 |
+| [`servo_position`](#servo_position) | <ApiBadge kind="command" /> | `1000 ms` | `gripper` | 按实际关节单位发送夹爪位置 |
+| [`move_position`](#move_position) | <ApiBadge kind="operation" /> | — | gripper | 按实际关节单位移动夹爪并等待到达 |
 
-## 方法与操作
+## 方法
 
 > 命名空间 `fabot::gripper`。超时都是 `std::chrono::milliseconds`。
 
@@ -217,6 +219,8 @@ int main() {
 
 #### move_opening
 
+取消、急停或停用后，旧目标失效。到位和堵转判定均需要本侧两次独立的新反馈。
+
 <ApiMetaBar kind="operation" resource="gripper · queue" cancellable />
 
 ```cpp
@@ -238,6 +242,26 @@ int main() {
 ```
 
 **参数**：[`JointMove`](#jointmove) · **返回**：`MoveJointOperation`
+
+### 控制器目标与运动接口
+
+#### servo_position
+
+1.2.0-alpha.5 之后的开发版本 · 按实际关节单位发送夹爪位置。可写回 `get_joint()` 的实测位置，须在模型行程内。`servo_joint` 仍使用归一化值。
+
+```cpp
+[[nodiscard]] double servo_position(
+    double value, std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### move_position
+
+1.2.0-alpha.5 之后的开发版本 · 按实际关节单位移动夹爪并等待到达。容差与目标同单位。`move_joint` 仍使用归一化值。
+
+```cpp
+[[nodiscard]] MovePositionOperation move_position(
+    const ::fabot::gripper::PositionMove& request) const;
+```
 
 ## 数据通道
 
@@ -325,7 +349,7 @@ ch.close();
 
 | 资源 | 策略 | 占用成员 | 不占资源 |
 |------|------|----------|----------|
-| `gripper` | `queue` | `move_opening`、`move_joint` | 全部 Command |
+| `gripper` | `queue` | `move_*` / `servo_opening` / `servo_joint` / `servo_position` | 其他命令与通道 |
 
 左右互不阻塞。同一侧的运动排队，`cancel()` 可取消。
 

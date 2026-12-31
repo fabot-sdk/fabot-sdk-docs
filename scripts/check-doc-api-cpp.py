@@ -74,7 +74,11 @@ def index_headers(roots: list[Path]) -> tuple[set[str], set[str]]:
             text = path.read_text(encoding="utf-8", errors="replace")
             callables.update(re.findall(r"([A-Za-z_][A-Za-z0-9_]*)\s*\(", text))
             types.update(
-                re.findall(r"\b(?:struct|class|enum class)\s+([A-Za-z_][A-Za-z0-9_]*)", text)
+                re.findall(
+                    r"\b(?:struct|class|enum class)\s+(?:\[\[[^\]]*\]\]\s*)*"
+                    r"([A-Za-z_][A-Za-z0-9_]*)",
+                    text,
+                )
             )
             types.update(re.findall(r"\busing\s+([A-Za-z_][A-Za-z0-9_]*)\s*=", text))
             # Public data members declared as `type name` or `type name{...}`.

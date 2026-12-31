@@ -1,8 +1,9 @@
 ---
 title: Robot Entry
 status: draft
+description: Complete fabot.Robot interface — connection and per-slot mixed mock, wait_ready, 23 slot proxies, e-stop / status / faults / self-check, logs / metrics / events, frames / config / services / skills / strategies / URDF / alignment / scenarios and manager entries.
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
 # Robot Entry
@@ -246,7 +247,7 @@ Convenience properties: `is_running` / `is_idle` / `is_estopped` (from `mode`), 
 | `nameplate` | `Nameplate \| None` | Nameplate; `None` when absent |
 | `bom` | `BillOfMaterials \| None` | Bill of materials |
 | `wiring` | `Wiring \| None` | Wiring |
-| `urdf` | `UrdfInfo \| None` | `path: str \| None` and `hash: str` |
+| `urdf` | `UrdfInfo \| None` | `path` (optional), `hash` (XML SHA-256), `snapshot` (combined XML + assets digest), `model_id`, `source`, `execution_mode`, `consistency`, `config_digest`, `complete` |
 | `xacro` | `XacroInfo \| None` | `path: str` |
 | `mesh` | `MeshInfo \| None` | `dirs: list[str]` |
 
@@ -333,11 +334,14 @@ Typed entries (each pushes a single event type):
 | `robot_state_changed` | `RobotStateChangedEvent` | `robot_state`: `RobotState` |
 | `registry_changed` | `RegistryChangedEvent` | `registry`: `RegistryEvent` (`registry_revision` / `capability_id`) |
 | `config_changed` | `ConfigChangedEvent` | `config`: `ConfigState` |
+| `operation_changed` | `OperationChangedEvent` | `operation` (dict) |
+| `workload_changed` | `WorkloadChangedEvent` | `workload` (dict) |
 | `service_state_changed` | `ServiceStateChangedEvent` | `service_state`: `ServiceState` (`is_running` / `is_ready` helpers) |
 | `faults_changed` | `FaultsChangedEvent` | `faults`: `RobotFaults` (typed bags per slot) |
 | `reset_pressed` | `ResetPressedEvent` | `reset_pressed`: `ResetPressed` (`chip: str` / `line: int`). Long press of the robot-wide reset button; event name `fabot.reset.pressed` |
 | `sdk_connected` | `SdkConnectedEvent` | `sdk_connected`: `SdkConnected`. Event name `fabot.sdk.connected` |
 | `sdk_disconnected` | `SdkDisconnectedEvent` | `sdk_disconnected`: `SdkDisconnected`. Event name `fabot.sdk.disconnected` |
+| `model_changed` | Model change stream | `robot.events.model_changed.subscribe(cb, on_error=...)` receives `ModelChanged` (snapshot, source, consistency, reason); see [urdf](#urdf) |
 
 Every event carries `EventHeader` (`name` / `slot_id` / `capability_id` / `sequence` / `timestamp_us` / `trace_id` / `node_id`). Subscriptions return a `SubscriptionToken`; `token.close()` unsubscribes, and `robot.close()` closes them all. Callbacks run on the SDK I/O thread: keep them short and never call blocking APIs.
 
@@ -468,40 +472,20 @@ Remaining robot-wide entries:
 
 | Entry | Description |
 |-------|-------------|
-| `robot.configuration` | Robot config read/write (`get()` / `apply()`), CAS-committed, see [Configuration](../examples/configuration.md). Motion settings and camera launch files are below |
+| `robot.configuration` | Whole-robot config read/write (`get()` / `apply()`), `RobotConfig` / `SlotBinding`, and `motion` / `camera` forwarding; see [Robot Configuration (Configuration)](./configuration.md) |
 | `robot.connection` | Connection state query and subscription (`is_connected()` / `connected` / `subscribe()`) |
-| `robot.services` | Platform service handles (including `obs_collector` / `urdf` / `xrt`), see [Platform Services](../usage/configuration/services.md); API in [Platform Services Overview](./services/index.md) |
+| `robot.services` | Platform service handles (including `obs_collector` / `urdf` / `kinematics` / `xrt`), see [Platform Services](../usage/configuration/services.md); API in [Platform Services Overview](./services/index.md) · [`robot.services.inex`](./services/inex.md), [`media`](./services/media.md), [`mediamtx`](./services/mediamtx.md), [`rmw_zenohd`](./services/rmw_zenohd.md), [`time_sync`](./services/time_sync.md), [`vr_video`](./services/vr_video.md) |
 | `robot.environments` | Runtime environment config (currently `ros2`), config only, see [Platform Services](../usage/configuration/services.md); API in [Runtime Environment](./services/ros2_environment.md) |
 | `robot.strategies` | Strategy entry; currently `recovery_strategy`. See [Platform Services Overview](./services/index.md) |
-| `robot.skills` | Skill handles (`camera_sync` / `frame_align` / `voice_aiui` / `joystick_teleop` / `vr_teleop` / `dataset_record`), see [Skills & Extensions](../usage/configuration/skills.md); API in [Skills Overview](./skills/index.md) |
+| `robot.skills` | Skill handles (`frame_align` / `voice_aiui` / `joystick_teleop` / `vr_teleop` / `dataset_record`), see [Skills & Extensions](../usage/configuration/skills.md); API in [Skills Overview](./skills/index.md) |
 | `robot.urdf` | Load the current robot model on demand; see below |
-| `robot.align` | Frame-alignment session; see below |
-| `robot.scenarios` | Scenario library and deployment preview; see below |
-| `robot.manager` | Supervised-unit status and control; see below |
+| `robot.kinematics` | Read-only kinematics and trajectory preview shortcut; see [Kinematics Service (Kinematics)](./services/kinematics.md) |
+| `robot.scenarios` | Versioned scenario library and confirmed deployments; see [Scenarios](./scenarios.md) |
+| `robot.manager` | Supervisor summary, online sessions, unit and whole-deployment control; see [Manager](./manager.md) |
 
-### Motion settings and camera launch files
+### configuration
 
-`robot.configuration.motion` and `robot.configuration.camera` are the whole-robot entries for motion settings and camera launch-file lookup. Each attribute is the matching method on the host service, so either spelling is the same host call:
-
-| Configuration entry | Same method on the host service |
-|---------------------|----------------------------------|
-| `configuration.motion.plan` | `services.host.motion_plan` |
-| `configuration.motion.settings` | `services.host.motion_settings` |
-| `configuration.motion.stage` | `services.host.motion_stage` |
-| `configuration.motion.apply` | `services.host.motion_apply` |
-| `configuration.camera.orbbec_launch_files` | `services.host.orbbec_launch_files` |
-
-Motion settings can be prepared and committed here while the motion side is stopped. The camera entry lists Orbbec launch files before a camera slot is bound.
-
-```python
-robot.configuration.motion.plan(*, timeout_ms: int = 5000) -> HostMotionPlan
-robot.configuration.motion.settings(*, timeout_ms: int = 5000) -> HostMotionSettings
-robot.configuration.motion.stage(*, manager_instance_id: str, revision: int, fields: list[HostMotionField], stage_id: str = "", profile_json: str = "", timeout_ms: int = 10000) -> HostMotionSettings
-robot.configuration.motion.apply(*, manager_instance_id: str, revision: int, stage_id: str, timeout_ms: int = 20000) -> HostMotionApplied
-robot.configuration.camera.orbbec_launch_files(*, timeout_ms: int = 5000) -> list[HostOrbbecLaunchFile]
-```
-
-`plan` only reads the current plan. `settings` reads the stage, `stage` writes it, and `apply` commits a stage id. Arguments, default timeouts and the `HostMotion*` fields match the host service; see [Host Service](./services/host.md). `HostOrbbecLaunchFile` has `path` and `cameraName`, either of which may be `None`.
+`robot.configuration` provides CAS-committed `get()` / `apply(patch)` whole-robot configuration (`RobotConfig` / `SlotBinding` and skill/service/strategy switches), plus `configuration.motion` (`plan` / `settings` / `stage` / `apply`) and `configuration.camera` (`orbbec_launch_files`) forwarding directly to the host service. See [Robot Configuration (Configuration)](./configuration.md) for full signatures and types.
 
 ## ping / freeze
 
@@ -534,108 +518,36 @@ from fabot.core.types import PingReport
 
 ## urdf
 
-`robot.urdf` returns a `UrdfClient` that loads the current robot model on demand. `load()` fetches the XML and the asset index; meshes and other assets move only when you read or export them.
+`robot.urdf` returns a `UrdfClient` for reading model manifests, pinning immutable snapshots, prefetching/caching meshes by role, and mapping slot joint feedback to URDF joint names.
 
 ```python
-model = robot.urdf.load()                 # -> UrdfModel
-text = model.xml                           # property: URDF XML text
+info = robot.urdf.info(source="auto")         # Manifest only (no XML or mesh download)
+model = robot.urdf.load(
+    source="auto",                            # "auto" | "runtime" | "installed"
+    prefetch_roles={"visual"},                # visual / collision / both / material / texture
+    cache_dir="cache",                        # Optional disk cache; default 256 MiB memory cache
+)
+model.prefetch(roles={"collision"}, max_concurrency=4)
+angles = model.joint_positions("left_arm", feedback.positions)  # Up to 8 mimic levels
 blob = model.read_asset("assets/link.stl")
 written = model.export_to("/tmp/robot-urdf")  # -> Path of the written robot.urdf
 ```
 
-`export_to(path)` writes a relocatable model into a new or empty directory and raises `FileExistsError` when the target exists and is not an empty directory. The model also exposes `hash` (XML digest) and `asset_paths` (asset URI to path). The manifest and offset reads are also available on `robot.services.urdf` as `get_manifest()` / `read_resource()`; see [URDF Service](./services/urdf.md).
+`load()` also accepts `timeout` (seconds), `max_bytes`, and `cancel: threading.Event`, retrying up to twice if the snapshot rolls during prefetch. A returned `UrdfModel` stays pinned to its snapshot; reload on `snapshot_expired`. It subclasses `Manifest` and exposes `xml`, `hash`, `snapshot`, `model_id`, `root_link`, `source`, `execution_mode`, `consistency`, `config_digest`, `complete`, `left_eef`, `right_eef`, `has_collision_geometry`, `floating_base`, `recommended_world_frame`, `joints`, `resources`, and `asset_paths`. Compare `info.urdf.snapshot` with `model.snapshot` across calls. See [Model Service (Urdf)](./services/urdf.md).
 
-## align
+## kinematics
 
-`robot.align` returns an `AlignSession`, the frame-alignment session. View semantics and member layout are in [Frame Alignment](./skills/frame_align.md). The methods on this entry are:
-
-| Method | Description |
-|--------|-------------|
-| `views(*, refresh: bool = False) -> list[AlignViewRecipe]` | View recipes |
-| `capture(view_id: str = "", *, wait_for_fresh: bool = True, allow_stale_on_timeout: bool = False, timeout_ms: int = 2000, max_age_ms: int = 0, include_tensors: bool = True, max_image_width: int = 0, max_tensor_bytes: int = 0) -> AlignedBundle` | One aligned output frame |
-| `bundles(view_id: str = "", *, period_ms: int = 30) -> AlignBundleSubscription` | Continuous aligned output; usable as a context manager |
-| `read_stream(slot: str, stream: str) -> tuple[int, Any, int]` | One read; returns `(status, sample, stamp_ns)` |
-| `wait_anchor(slot: str, timeout: float \| None = 5.0, stream: str = "color") -> bool` | Block until that slot publishes a new anchor frame; `timeout` is in seconds |
-| `snapshot(view_id: str = "", *, max_tensor_bytes: int = 0, max_image_width: int = 0) -> AlignedBundle` | Preview one frame |
-| `diagnostics(view_id: str = "")` | Read skill diagnostics |
-| `reset_diagnostics(view_id: str = "")` | Clear skill diagnostics |
-
-The old names `capture_aligned` / `get_snapshot` are gone from the session. Matching skill-side renames are in [Frame Alignment](./skills/frame_align.md).
+`robot.kinematics` is a shortcut to `robot.services.kinematics` for read-only forward/inverse kinematics, motion limits, collision checks, and trajectory validation without acquiring control locks. See [Kinematics Service (Kinematics)](./services/kinematics.md).
 
 ## scenarios
 
-`robot.scenarios` is the scenario-library entry. Every public method returns a `dict`. On a mock connection (`Robot.mock()`, or a connection with a non-empty `mock_slots`) these methods raise `ValueError` (`scenarios require a non-mock connection`).
-
-```python
-robot.scenarios.list(*, timeout_ms: int = 0) -> dict
-robot.scenarios.inventory(*, timeout_ms: int = 0) -> dict
-robot.scenarios.module_config(key: str, adapter: str = "", *, timeout_ms: int = 0) -> dict
-robot.scenarios.catalog(*, timeout_ms: int = 0) -> dict
-robot.scenarios.current(*, timeout_ms: int = 0) -> dict
-robot.scenarios.get_template(id: str, *, timeout_ms: int = 0) -> dict
-robot.scenarios.create_from_template(id: str, name: str, *, timeout_ms: int = 0) -> dict
-robot.scenarios.get(scene: Mapping[str, Any], *, timeout_ms: int = 0) -> dict
-robot.scenarios.save(scene: Mapping[str, Any], *, timeout_ms: int = 0) -> dict
-robot.scenarios.delete(scene: Mapping[str, Any], *, timeout_ms: int = 0) -> dict
-robot.scenarios.preview(scene: Mapping[str, Any], *, timeout_ms: int = 0) -> dict
-robot.scenarios.preview_system(current: Mapping[str, Any], values: Mapping[str, str], *, modules: Mapping[str, Any] | None = None, immediate: bool = False, timeout_ms: int = 0) -> dict
-robot.scenarios.preview_restore(*, timeout_ms: int = 0) -> dict
-robot.scenarios.apply(plan: Mapping[str, Any], request_id: str, *, confirm_empty: bool = False, timeout_ms: int = 0) -> dict
-robot.scenarios.result(request_id: str, *, timeout_ms: int = 0) -> dict
-```
-
-| Method | Description |
-|--------|-------------|
-| `list` | Scenario library listing |
-| `inventory` | Current modules and candidates |
-| `module_config` | Config for one module key; `adapter` may be empty |
-| `catalog` | Switches, fields, features and dependencies |
-| `current` | Current deployment state |
-| `get_template` / `create_from_template` | Read a template, or create a scene from one |
-| `get` / `save` / `delete` | Read, write or delete a scene by `id` + `version`. A new `save` uses `id=''` and `version=0` |
-| `preview` / `preview_system` / `preview_restore` | Preview a scene deploy, a direct system edit, or a restore |
-| `apply` | Confirm a preview plan. Raises `ValueError` when the plan has conflicts or blockers, or when `request_id` is empty |
-| `result` | Fetch the receipt for a `request_id` |
-
-`get` / `delete` / `preview` need at least `id` and `version` on `scene`. `save` also needs `name` and `values`. Omitting `modules` on `preview_system` keeps the current deployment membership. When the plan asks to remove every managed module, `apply` also needs `confirm_empty=True`.
+Use [Scenarios](./scenarios.md) to inspect (`list`, `current`, `get`), edit (`create`, `update`, `remove`) and deploy (`activate`, `restore`) scenes over a non-mock connection.
 
 ## manager
 
-`robot.manager` queries supervised-unit status and can start or stop a unit or the whole deployment. It is the supervisor control surface; integrations usually read status first.
+See [workload and modules](./manager.md#workload) for runtime control. Robot events `operation_changed` and `workload_changed` report operation progress and workload state changes.
 
-```python
-robot.manager.snapshot(*, timeout_ms: int = 0) -> ManagerSnapshot
-robot.manager.sdk_sessions(*, timeout_ms: int = 0) -> SdkSessions
-robot.manager.status(unit_id: str) -> ManagerUnitState
-robot.manager.start(unit_id: str) -> None
-robot.manager.stop(unit_id: str) -> None
-robot.manager.restart(unit_id: str) -> None
-robot.manager.start(*, request_id: str = "", timeout_ms: int = 0) -> dict
-robot.manager.stop(*, request_id: str = "", timeout_ms: int = 0) -> dict
-robot.manager.restart(*, request_id: str = "", timeout_ms: int = 0) -> dict
-robot.manager.reload(unit_id: str) -> None
-robot.manager.reprobe(unit_id: str) -> bool
-robot.manager.runtime(*, timeout_ms: int = 0) -> dict
-robot.manager.apply_and_start(plan: Mapping, request_id: str, *, confirm_empty: bool = False, timeout_ms: int = 0) -> dict
-robot.manager.result(request_id: str, *, timeout_ms: int = 0) -> dict
-```
-
-`start` / `stop` / `restart` with a `unit_id` control one supervised unit and return `None`. The keyword-only form without `unit_id` controls the whole deployment and returns a receipt `dict`. `apply_and_start` requires a scene preview (`plan` has `scene`, and is not a restore or system edit).
-
-`ManagerSnapshot`: `manager_instance_id: str`, `estop_asserted: bool`, `estop_revision: int`, `active_estop_sources: int`, `registered_nodes: int`, `registered_instances: int`, `pending_nodes: int`. `ManagerUnitState`: `observed: str`, `desired_running: bool`, `pid: int`. `reprobe` returns whether that unit is ready.
-
-`sdk_sessions` reads the SDK sessions currently online. `timeout_ms` of `0` uses `ClientOptions.resolve_timeout_ms` (1000 ms by default). The call blocks; calling it from an event callback raises `ClientThreadError`. When the robot system does not support session queries it raises `FabotError`. Import `SdkSessions` and `SdkSession` from `fabot.core`.
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `manager_instance_id` | `str` | Manager instance |
-| `revision` | `int` | Revision |
-| `sampled_at_us` | `int` | Sample time, microseconds |
-| `capacity` | `int` | Session-table capacity |
-| `sessions` | `list[SdkSession]` | Current sessions |
-| `self_session_id` | `str \| None` | This client's `session_id`; `None` when this client is absent from the list |
-
-Beyond the identity fields, `SdkSession` has `client_ip: str | None`, `last_seen_at_us: int` and `lease_remaining_ms: int`. The identity fields are `client_instance_id`, `client_id`, `sdk_version`, `sdk_language`, `runtime`, `client_type`, `app_name`, `app_version`, `transport`, `ip_source`, `endpoint`, `session_id` and `connected_at_us`. `app_name` and `app_version` may be `None`. `sdk_language`, `runtime`, `client_type`, `transport` and `ip_source` are lowercase names. `self_session_id` is the row whose `client_instance_id` matches this client.
+`robot.manager` is the supervisor control surface, offering manager summaries (`snapshot`), online SDK sessions (`sdk_sessions`), single-unit control (`status` / `start` / `stop` / `restart` / `reload` / `reprobe`), and whole-deployment lifecycle (`runtime` / `start` / `stop` / `restart` / `result`). See [Manager](./manager.md) for full signatures, thread-safety rules, and types.
 
 ## Observability store
 
@@ -650,3 +562,13 @@ Fields are in the "Observability store" section of [Logs, Metrics & Observabilit
 ## environments
 
 `robot.environments` reads and writes runtime environment config; currently only `ros2` (`Ros2EnvironmentHandle`: `get_config()` / `set_config()` / `edit_config()`). The difference from `robot.services.ros2` is explained in [Platform Services](../usage/configuration/services.md).
+
+## See Also
+
+- [Robot Configuration (Configuration)](./configuration.md): `RobotConfig` / `SlotBinding` and motion/camera forwarding
+- [Scenarios](./scenarios.md): versioned scenario library and two-phase confirmed deployments
+- [Manager](./manager.md): supervisor summary, online sessions, unit and whole-deployment control
+- [Connection & Robot Entry](../usage/basics/connection.md): connection lifecycle, timeouts and transport options
+- [Reference Overview](./index.md): 23 capability slots, skills and platform services
+- [Skills Overview](./skills/index.md) / [Platform Services Overview](./services/index.md)
+- [C++ Robot Entry](../../cpp/reference/robot.md)

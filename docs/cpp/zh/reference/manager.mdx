@@ -1,0 +1,384 @@
+---
+title: 监督与部署 Manager
+status: draft
+description: C++ 监督控制面参考：robot.manager()（Robot::Manager）的 13 个方法，涵盖监督摘要 snapshot、在线会话 sdk_sessions、返回 Result 的单单元控制（status / start / stop / restart / reload / reprobe）以及整机部署启停（runtime / result）。
+owner: fabot-core
+updated: 2026-12-31
+---
+
+import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
+
+# 监督与部署 Manager
+
+<ApiHeader
+  id="manager"
+  slots={['robot.manager()']}
+  domain="core"
+  version="1.2.0"
+  importPath="#include <fabot/robot.hpp>"
+  summary="查询监督状态和在线会话，控制单个监督单元或整机部署，按请求 ID 查询回执。"
+  traits={[
+    { label: '13 方法', kind: 'command' },
+    { label: '单单元返回 Result<T>', kind: 'overload' },
+    { label: '整机返回 Receipt', kind: 'neutral' },
+    { label: '无 Channel', kind: 'neutral' },
+  ]}
+/>
+
+## 核心概念与工作模型
+
+`robot.manager()` 返回 `Robot::Manager`，暴露监督单元控制面与整机部署生命周期。集成时通常先读状态（`snapshot()`、`sdk_sessions()`、`status(unit_id)`、`runtime()`），再执行控制。
+
+```mermaid
+flowchart LR
+    Diag["snapshot() / sdk_sessions()\\n查看急停锁存、节点计数与在线客户端"] --> Scope{"控制粒度与返回模型"}
+    Scope -->|"单个监督单元 (返回 Result)"| Unit["status / start / stop / restart\\nreload / reprobe(unit_id)"]
+    Scope -->|"整机部署 (同步抛错)"| Whole["runtime() / start() / stop() / restart()"]
+    Whole --> Receipt["result(request_id)\\n按请求 id 幂等查回执"]
+```
+
+- **两套错误返回模型**：
+  - **单单元控制**（接收 `std::string_view unit_id` 的 `status`、`start`、`stop`、`restart`、`reload`、`reprobe`）返回 `fabot::client::Result<T>`，错误由 `Result` 携带而非直接抛异常。
+  - **监督摘要、在线会话与整机部署**（`snapshot`、`sdk_sessions`、`runtime`、无 `unit_id` 的 `start` / `stop` / `restart`、`result`）为同步直接返回类型，失败抛出 `fabot::client::SdkError`。
+- **整机启停选项（`RuntimeOptions`）**：无参 `start()` / `stop()` / `restart()` 使用默认 `RuntimeOptions{}`；需要显式幂等 `request_id` 或超时时传入 [`RuntimeOptions`](#runtimeoptions)。
+- **阻塞与线程限制**：`sdk_sessions()` 等阻塞调用禁止在事件回调线程里执行。
+
+## 快速上手
+
+```cpp
+#include <fabot/robot.hpp>
+#include <iostream>
+
+auto mgr = robot.manager();
+
+// 1. 读取监督摘要与在线 SDK 会话
+const auto snap = mgr.snapshot();
+std::cout << "manager: " << snap.manager_instance_id
+          << ", nodes: " << snap.registered_nodes << '\n';
+
+const auto sessions = mgr.sdk_sessions();
+std::cout << "online sessions: " << sessions.sessions.size() << '\n';
+
+// 2. 读取整机部署运行态
+const auto rt = mgr.runtime();
+std::cout << "phase: " << rt.phase
+          << " (" << rt.ready << "/" << rt.required << ")\n";
+
+// 3. 查询单个监督单元（返回 Result<ManagerUnitState>）
+if (auto unit = mgr.status("fabot_host"); unit.ok()) {
+    std::cout << "fabot_host pid: " << unit.value().pid << '\n';
+}
+```
+
+## API 速查索引
+
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`workload`](#workload) / [`modules`](#modules) | <ApiBadge kind="property" /> | — | — | 整机业务与单槽控制 |
+| [`unit_status`](#unit_status) | <ApiBadge kind="command" /> | 客户端默认 | — | 查询进程状态 |
+| [`restart_unit`](#restart_unit) | <ApiBadge kind="command" /> | 客户端默认 | — | 重启整个单元 |
+| [`reload_unit`](#reload_unit) | <ApiBadge kind="command" /> | 客户端默认 | — | 重载单元 |
+| [`snapshot`](#snapshot) | <ApiBadge kind="command" /> | 客户端默认 (`{}`) | — | 读取管理器摘要 `fabot::client::ManagerSnapshot` |
+| [`sdk_sessions`](#sdk_sessions) | <ApiBadge kind="command" /> | `resolve_timeout` (`{}`) | — | 读取在线 SDK 会话 `fabot::client::SdkSessions` |
+| [`status`](#status) | <ApiBadge kind="command" /> | 单元 RPC 默认 | — | 读取单单元观测状态，返回 `Result<ManagerUnitState>` |
+| [`start`](#start) | <ApiBadge kind="command" /> | 单元 / 客户端默认 | — | 启动单单元（`Result<void>`）或启动整机部署（`Scenarios::Receipt`） |
+| [`stop`](#stop) | <ApiBadge kind="command" /> | 单元 / 客户端默认 | — | 停止单单元（`Result<void>`）或停止整机部署（`Scenarios::Receipt`） |
+| [`restart`](#restart) | <ApiBadge kind="command" /> | 单元 / 客户端默认 | — | 重启单单元（`Result<void>`）或重启整机部署（`Scenarios::Receipt`） |
+| [`reload`](#reload) | <ApiBadge kind="command" /> | 单元 RPC 默认 | — | 重载单个监督单元配置，返回 `Result<void>` |
+| [`reprobe`](#reprobe) | <ApiBadge kind="command" /> | 单元 RPC 默认 | — | 重新探测单个单元，返回 `Result<bool>`（是否就绪） |
+| [`runtime`](#runtime) | <ApiBadge kind="command" /> | 客户端默认 (`{}`) | — | 读取整机部署运行态 `Scenarios::RuntimeState` |
+| [`result`](#result) | <ApiBadge kind="command" /> | 客户端默认 (`{}`) | — | 按 `request_id` 取回整机部署回执 `Scenarios::Receipt` |
+
+## 方法
+
+### workload
+
+`robot.workload()` 管理整机业务，`robot.modules()` 管理槽位。
+
+```cpp
+WorkloadStatus status(Timeout timeout = {}) const;
+OperationReceipt operation(std::string id, Timeout timeout = {}) const;
+OperationReceipt wait(const std::string& id, Timeout timeout = {}) const;
+OperationReceipt start(bool reset_overrides = false, std::string id = {}) const;
+OperationReceipt stop(std::string id = {}) const;
+OperationReceipt restart(std::string id = {}) const;
+OperationReceipt apply_pending(std::optional<std::uint64_t> revision = {}, std::string id = {}) const;
+OperationReceipt discard_pending(std::optional<std::uint64_t> revision = {}, std::string id = {}) const;
+```
+
+优先用 `workload` 管理整机业务。`status()` 返回运行意图 `workload_mode`、实际阶段 `workload_phase` 和暂存状态 `pending_sync`。`start` 补齐缺失模块，`reset_overrides` 可清除业务覆盖。`stop`、`restart` 清空业务覆盖，管理服务保持在线。`apply_pending` 和 `discard_pending` 整体应用或放弃暂存。
+
+```cpp
+const auto state = robot.workload().status();
+std::cout << state.workload_phase << std::endl;
+```
+
+### modules
+
+```cpp
+OperationReceipt start(std::string slot, bool with_deps = false, std::string id = {}) const;
+OperationReceipt stop(std::string slot, bool cascade = false, std::string id = {}) const;
+OperationReceipt clear_override(std::string slot, std::string id = {}) const;
+```
+
+`modules` 只修改当前实例的运行目标。`start` 缺上游时可显式指定 `with_deps`，`stop` 影响下游时须确认后指定 `cascade`。`clear_override` 恢复槽位基线。已有同名业务命令时，用本入口区分。整机与模块操作均可用 `workload().operation` 查询或 `workload().wait` 等待，完成后检查 `state`。等待超时后用原 ID 查询，避免重复提交。
+
+```cpp
+auto op = robot.modules().start(slot_id, true);
+auto result = robot.workload().wait(op.operation_id);
+std::cout << result.state << std::endl;
+```
+
+以下进程操作作用于整个单元，可能影响多个槽位。原有 Manager 启停方法仍可使用。
+
+### 进程级操作
+
+#### unit_status
+
+`robot.manager().unit_status("fabot_inex")` 返回的 `inex` 诊断字段可选。监测实例不匹配或报告超过 5 秒时，现场读数无效。缺失的上电或通信反馈应显示为未知。见 [INEX 监测服务](./services/inex.md)。
+
+**C++ ABI 破坏性变更**。`Robot::UnitStatus::pid` 从 `std::uint64_t` 改为 `std::int64_t`，默认值为 `-1`，可表示停机状态。新增 `std::optional<fabot::component::ConfigJsonValue> inex`。升级后须重新编译调用方。
+
+查询进程状态。
+
+```cpp
+[[nodiscard]] UnitStatus unit_status(std::string unit) const;
+```
+
+#### restart_unit
+
+重启整个单元。
+
+```cpp
+[[nodiscard]] OperationReceipt restart_unit(std::string unit, std::string id = {}) const;
+```
+
+#### reload_unit
+
+重载单元。
+
+```cpp
+[[nodiscard]] OperationReceipt reload_unit(std::string unit, std::string id = {}) const;
+```
+
+### 监督摘要与在线会话
+
+#### snapshot
+
+<ApiMetaBar kind="command" timeout="客户端默认 ({})" />
+
+```cpp
+[[nodiscard]] fabot::client::ManagerSnapshot snapshot(
+    std::chrono::milliseconds timeout = {});
+```
+
+返回 [`ManagerSnapshot`](#managersnapshot)。失败抛 `fabot::client::SdkError`。
+
+#### sdk_sessions
+
+<ApiMetaBar kind="command" timeout="resolve_timeout (1000 ms)" />
+
+```cpp
+[[nodiscard]] fabot::client::SdkSessions sdk_sessions(
+    std::chrono::milliseconds timeout = {});
+```
+
+读取当前在线 SDK 会话列表 [`SdkSessions`](#sdksessions)。`timeout` 为 `0` 时采用 `ClientOptions::resolve_timeout`。阻塞调用，不可在事件回调线程中调用；失败抛 `fabot::client::SdkError`。
+
+### 启停控制（单单元 / 整机部署）
+
+#### status
+
+<ApiMetaBar kind="command" timeout="单元 RPC 默认" />
+
+```cpp
+[[nodiscard]] fabot::client::Result<fabot::client::ManagerUnitState> status(
+    std::string_view unit_id) const;
+```
+
+查询单个监督单元的观测状态，返回 `Result<ManagerUnitState>`（见 [`ManagerUnitState`](#managerunitstate)）。
+
+#### start
+
+<ApiMetaBar kind="command" timeout="单元 / 客户端默认" overloads="单单元 / 整机多重载" />
+
+```cpp
+// 控制单个监督单元（返回 Result）
+[[nodiscard]] fabot::client::Result<void> start(std::string_view unit_id) const;
+
+// 控制整机部署（同步抛错）
+[[nodiscard]] Scenarios::Receipt start() const;
+[[nodiscard]] Scenarios::Receipt start(const RuntimeOptions& options) const;
+```
+
+传入 `unit_id` 时启动单个监督单元并返回 `Result<void>`；无参或传入 [`RuntimeOptions`](#runtimeoptions) 时启动整机部署并返回 `Scenarios::Receipt`。
+
+#### stop
+
+<ApiMetaBar kind="command" timeout="单元 / 客户端默认" overloads="单单元 / 整机多重载" />
+
+```cpp
+// 控制单个监督单元（返回 Result）
+[[nodiscard]] fabot::client::Result<void> stop(std::string_view unit_id) const;
+
+// 控制整机部署（同步抛错）
+[[nodiscard]] Scenarios::Receipt stop() const;
+[[nodiscard]] Scenarios::Receipt stop(const RuntimeOptions& options) const;
+```
+
+传入 `unit_id` 时停止单个监督单元并返回 `Result<void>`；无参或传入 [`RuntimeOptions`](#runtimeoptions) 时停止整机部署并返回 `Scenarios::Receipt`。
+
+#### restart
+
+<ApiMetaBar kind="command" timeout="单元 / 客户端默认" overloads="单单元 / 整机多重载" />
+
+```cpp
+// 控制单个监督单元（返回 Result）
+[[nodiscard]] fabot::client::Result<void> restart(std::string_view unit_id) const;
+
+// 控制整机部署（同步抛错）
+[[nodiscard]] Scenarios::Receipt restart() const;
+[[nodiscard]] Scenarios::Receipt restart(const RuntimeOptions& options) const;
+```
+
+传入 `unit_id` 时重启单个监督单元并返回 `Result<void>`；无参或传入 [`RuntimeOptions`](#runtimeoptions) 时重启整机部署并返回 `Scenarios::Receipt`。
+
+#### reload
+
+<ApiMetaBar kind="command" timeout="单元 RPC 默认" />
+
+```cpp
+[[nodiscard]] fabot::client::Result<void> reload(std::string_view unit_id) const;
+```
+
+重载指定监督单元的配置。
+
+#### reprobe
+
+<ApiMetaBar kind="command" timeout="单元 RPC 默认" />
+
+```cpp
+[[nodiscard]] fabot::client::Result<bool> reprobe(std::string_view unit_id) const;
+```
+
+重新探测指定监督单元，成功时值表示该单元当前是否就绪。
+
+### 整机部署运行态
+
+#### runtime
+
+<ApiMetaBar kind="command" timeout="客户端默认 ({})" />
+
+```cpp
+[[nodiscard]] Scenarios::RuntimeState runtime(Scenarios::Timeout timeout = {}) const;
+```
+
+返回整机部署运行态 [`Scenarios::RuntimeState`](./scenarios.md#runtimestate)。
+
+#### result
+
+<ApiMetaBar kind="command" timeout="客户端默认 ({})" />
+
+```cpp
+[[nodiscard]] Scenarios::Receipt result(
+    const std::string& request_id,
+    Scenarios::Timeout timeout = {}) const;
+```
+
+按 `request_id` 幂等取回整机部署回执 [`Scenarios::Receipt`](./scenarios.md#receipt)。
+
+## 数据通道
+
+本入口不提供独立的数据通道。
+
+## 事件
+
+监督与会话状态变化经整机事件总线广播（详见 [Robot 入口 · events](./robot.md#events)）：
+
+| 事件 | 说明 |
+|------|------|
+| `robot.events().sdk_connected()` / `sdk_disconnected()` | SDK 客户端上线 / 下线通知 |
+| `robot.events().estop_changed()` | 管理器急停锁存变化 |
+| `robot.events().robot_state_changed()` | 整机运行模式、健康与域根因变化 |
+| `robot.events().service_state_changed()` | 平台服务进程状态变化 |
+
+## 数据类型与枚举
+
+### RuntimeOptions
+
+定义于 `fabot::Robot::Manager`：
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `request_id` | `std::string` | 可选幂等请求 id（留空时由客户端生成） |
+| `timeout` | `Scenarios::Timeout` | `std::chrono::milliseconds`，默认 `{}` 表示客户端缺省 |
+
+### ManagerSnapshot
+
+定义于 `fabot::client`：
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `manager_instance_id` | `std::string` | 管理器实例 id |
+| `estop_asserted` | `bool` | 急停锁存是否置位 |
+| `estop_revision` | `std::uint64_t` | 急停修订号 |
+| `active_estop_sources` | `std::uint32_t` | 活跃急停源数量 |
+| `registered_nodes` | `std::uint32_t` | 已注册节点数 |
+| `registered_instances` | `std::uint32_t` | 已注册能力实例数 |
+| `pending_nodes` | `std::uint32_t` | 待就绪节点数 |
+
+### ManagerUnitState
+
+定义于 `fabot::client`：
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `observed` | [`ManagerUnitPhase`](#managerunitphase) | 单元观测运行阶段 |
+| `desired_running` | `bool` | 监督器期望运行标志 |
+| `pid` | `std::int32_t` | 进程 PID |
+
+### ManagerUnitPhase
+
+定义于 `fabot::client`：`Unknown`、`Starting`、`Ready`、`Stopping`、`Stopped`、`Failed`。
+
+### SdkSessions
+
+定义于 `fabot::client`：
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `manager_instance_id` | `std::string` | 管理器实例 id |
+| `revision` | `std::uint64_t` | 会话表修订号 |
+| `sampled_at_us` | `std::uint64_t` | 采样时间（微秒） |
+| `capacity` | `std::uint32_t` | 会话表容量 |
+| `sessions` | `std::vector<SdkSession>` | 在线会话列表 |
+| `self_session_id` | `std::optional<std::string>` | 本客户端的 `session_id`（按 `client_instance_id` 匹配）；不在列表时为空 |
+
+### SdkSession
+
+定义于 `fabot::client`（继承 `SdkIdentity`）：
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `session_id` / `client_instance_id` / `client_id` | `std::string` | 会话 id、客户端实例 id 与客户端名称 |
+| `sdk_version` / `sdk_language` / `runtime` | `std::string` | SDK 版本、语言与运行环境 |
+| `client_type` | `std::string` | 客户端类型 |
+| `app_name` / `app_version` | `std::optional<std::string>` | 可选应用名称与版本 |
+| `transport` / `ip_source` / `endpoint` | `std::string` | 传输方式、IP 来源与端点 |
+| `client_ip` | `std::optional<std::string>` | 可选客户端 IP |
+| `connected_at_us` / `last_seen_at_us` | `std::uint64_t` | 连接时间与最近心跳时间（微秒） |
+| `lease_remaining_ms` | `std::uint32_t` | 剩余租约时长（毫秒） |
+
+## 状态、故障与资源并发
+
+- **线程安全约束**：所有阻塞调用均不可在事件回调线程中执行。
+- **错误模型区分**：调用单单元方法请检查 `result.ok()` 并通过 `result.error()` 读取错误详情；调用整机部署与摘要查询则捕获 `fabot::client::SdkError`。
+- **与平台服务句柄分工**：常规启停 5 个托管平台服务（`host`、`ros2`、`obs_collector`、`ocs2`、`xrt`）优先用 [平台服务概览](./services/index.md) 下的 `robot.services().<name>()`；整机部署与任意监督单元控制走 `robot.manager()`。
+
+## 相关
+
+- [Robot 入口](./robot.md)：连接、急停、事件与整机查询
+- [场景管理](./scenarios.md#activate) 的 `activate` 支持切换场景并启动业务。
+- [整机配置 Configuration](./configuration.md)：直接读写槽位绑定与开关
+- [平台服务概览](./services/index.md)：平台服务进程句柄与生命周期
+- [Python 监督与部署 Manager](../../python/reference/manager.md)

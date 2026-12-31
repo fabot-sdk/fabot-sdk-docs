@@ -1,0 +1,124 @@
+---
+title: ROS 2 Zenoh Router
+status: draft
+description: robot.services().rmw_zenohd() — Manage the ROS 2 Zenoh router. Check dependent nodes before restarting it.
+owner: fabot-core
+updated: 2026-12-31
+---
+
+import { ApiBadge, ApiHeader } from '@theme';
+
+# ROS 2 Zenoh Router
+
+<ApiHeader
+  id="fabot_rmw_zenohd"
+  slots={['robot.services().rmw_zenohd()']}
+  domain="service"
+  version="1.2.0"
+  importPath="#include <fabot/services.hpp>"
+  summary="Manage the ROS 2 Zenoh router. Check dependent nodes before restarting it."
+  traits={[{ label: 'RmwZenohdServiceHandle', kind: 'property' }]}
+/>
+
+## Core Concepts & Working Model
+
+> Since 1.2.0-alpha.4
+
+`robot.services().rmw_zenohd()` — Manage the ROS 2 Zenoh router. Check dependent nodes before restarting it.
+
+```mermaid
+flowchart LR
+    S["robot.services().rmw_zenohd()"] --> A["status / is_running"]
+    S --> B["start / stop / restart"]
+    S --> C["RmwZenohdConfig"]
+```
+
+## Quick Start
+
+```cpp
+auto& svc = robot.services().rmw_zenohd();
+const auto state = svc.status();
+```
+
+## API Quick Index
+
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`start`](#start) / [`stop`](#stop) / [`restart`](#restart) | <ApiBadge kind="command" /> | — | — | Process control |
+| [`status`](#status) / [`is_running`](#is_running) | <ApiBadge kind="command" /> | — | — | Process status |
+| [`get_config`](#get_config) / [`set_config`](#set_config) / [`edit_config`](#edit_config) | <ApiBadge kind="command" /> | — | — | RmwZenohdConfig |
+
+## Methods
+
+To start dependencies too, use `start(true)`. After checking downstream impact, use `stop(true)` to stop dependents. Check the final result using the operation receipt.
+
+### start
+
+```cpp
+void start();
+```
+
+### stop
+
+```cpp
+void stop();
+```
+
+### restart
+
+```cpp
+void restart();
+```
+
+### status
+
+```cpp
+fabot::client::ServiceState status() const;
+```
+
+### is_running
+
+```cpp
+bool is_running() const;
+```
+
+### get_config
+
+```cpp
+RmwZenohdConfig get_config() const;
+```
+
+### set_config
+
+```cpp
+void set_config(const RmwZenohdConfig& config) const;
+```
+
+### edit_config
+
+```cpp
+void edit_config(const std::function<void(RmwZenohdConfig&)>& change) const;
+```
+
+## Channels
+
+No SDK data channels.
+
+## Events
+
+No service-specific events.
+
+## Types & Enums
+
+### RmwZenohdConfig
+
+There are no writable configuration domains.
+
+## Status, Faults & Resources
+
+All service handles expose `start()`, `stop()`, `restart()`, `status()` and `is_running()`. Dependency and interlock checks still apply.
+
+## See Also
+
+- [Platform services](./index.md)
+- [Manager](../manager.md)

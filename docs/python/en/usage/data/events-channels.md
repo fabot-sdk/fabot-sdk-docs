@@ -2,7 +2,7 @@
 title: Events & Data Channels
 status: draft
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
 # Events & Data Channels
@@ -87,6 +87,8 @@ robot.events.emit(
 | `robot.events.robot_state_changed` | `RobotStateChangedEvent` | `robot_state`: `RobotState` |
 | `robot.events.registry_changed` | `RegistryChangedEvent` | `registry`: `RegistryEvent` (`registry_revision` / `capability_id`) |
 | `robot.events.config_changed` | `ConfigChangedEvent` | `config`: `ConfigState` |
+| `robot.events.operation_changed` | `OperationChangedEvent` | `operation` (dict) |
+| `robot.events.workload_changed` | `WorkloadChangedEvent` | `workload` (dict) |
 | `robot.events.service_state_changed` | `ServiceStateChangedEvent` | `service_state`: `ServiceState` |
 | `robot.events.faults_changed` | `FaultsChangedEvent` | `faults`: `RobotFaults` (fault bags per slot) |
 | `robot.events.reset_pressed` | `ResetPressedEvent` | `reset_pressed`: `ResetPressed` (`chip` / `line`). Long press of the robot-wide reset button; event name `fabot.reset.pressed` |
@@ -161,9 +163,10 @@ finally:
 | camera (5 camera slots) | `frameset()` / `color()` / `depth()` / `registered_depth()` / `infrared()` / `infrared_left()` / `infrared_right()` / `confidence()` / `points()` / `imu()` / `rtsp()` / `webrtc()` |
 | lift (`lift`) | `height()` |
 | voice (`voice`) | `wake()` / `capture()` / `playback()` |
-| skills.camera_sync | `sync_groups()` / `synced_frames()` |
 
 Payload types and per-channel notes are in each module page ([Python API Reference](../../index.md)). Note that the camera `rtsp()` / `webrtc()` channels publish media endpoint descriptors (`MediaEndpoint`) rather than frames.
+
+Use [FrameAlign](../../reference/skills/frame_align.md) `bundles()` for multiple cameras or sensor types. Keep the cameras streaming. Choose `reliable` for frame-by-frame delivery. Slow consumers can cause backpressure. Release the channel when done.
 
 ### QoS profiles
 

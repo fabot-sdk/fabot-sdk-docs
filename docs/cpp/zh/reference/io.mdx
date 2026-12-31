@@ -3,7 +3,7 @@ title: IO（GPIO 线与芯片）
 status: draft
 description: C++ GPIO 能力参考：IoProxy 五条 Command 的便捷重载与 request 结构体重载，芯片与线号寻址，LineApplied / Chips / PinDirection。没有资源锁，也没有状态袋。UNKNOWN 不是合法方向。
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,7 +14,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="io"
   slots={['robot.io()']}
   domain="io"
-  version="1.1.0"
+  version="1.2.0"
   resource="无"
   importPath="#include <fabot/capabilities/io/io_proxy.hpp>"
   summary="fabot::io::IoProxy 占用、释放 GPIO 线并读写数字电平。每条 Command 都提供便捷参数重载与 request 结构体重载。"

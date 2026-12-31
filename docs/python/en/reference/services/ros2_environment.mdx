@@ -1,20 +1,20 @@
 ---
-title: Runtime Environment Ros2Environment
+title: ROS 2 Environment (Ros2Environment)
 status: draft
 description: "Runtime environment reference. ROS 2 domain id, localhost-only traffic, and who owns the router. Entry point robot.environments.ros2. There is no start() or stop()."
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
 
-# Runtime Environment Ros2Environment
+# ROS 2 Environment (Ros2Environment)
 
 <ApiHeader
   id="fabot_env_ros2"
   slots={['robot.environments.ros2']}
   domain="—"
-  version="0.1.0"
+  version="1.2.0"
   importPath="from fabot.environments.ros2 import CommunicationRouter, Ros2EnvironmentConfig"
   summary="Config surface for environment identity fabot_env_ros2. This is not a process. The only methods are get_config, set_config, and edit_config. The identity has an id and a version and no capability domain."
   traits={[
@@ -22,7 +22,7 @@ import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
   ]}
 />
 
-## Core Concepts & Environment Model
+## Core Concepts & Working Model
 
 `robot.environments.ros2` is a `Ros2EnvironmentHandle`. It stores the ROS 2 graph identity: domain id, whether traffic stays on the host, and who starts the data-plane router. Process start and stop live on the [ROS 2 service](./ros2.md).
 
@@ -54,8 +54,8 @@ with Robot.connect() as robot:
 
 ## API Quick Index
 
-| Entry | Kind | Default timeout | Resource | Description |
-|------|------|----------|--------|------|
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
 | [`get_config`](#get_config) | <ApiBadge kind="command" /> | — | — | Read `Ros2EnvironmentConfig` |
 | [`set_config`](#set_config) | <ApiBadge kind="command" /> | — | — | CAS commit |
 | [`edit_config`](#edit_config) | <ApiBadge kind="command" /> | — | — | Read, edit, write |
@@ -128,7 +128,7 @@ There is no event entry.
 | `Owned` | `"owned"` | Start the router here; a busy 7447 moves to the next port |
 | `Attach` | `"attach"` | Connect to the existing router at `tcp/localhost:7447` |
 
-## Status, Faults & Concurrency
+## Status, Faults & Resources
 
 There is no process state, no resource lock, and no environment-specific fault catalog. A commit conflict raises `ConfigurationConflict`.
 

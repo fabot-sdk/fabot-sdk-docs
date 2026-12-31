@@ -2,7 +2,7 @@
 title: Events and Data Channels
 status: draft
 owner: fabot-core
-updated: 2026-12-17
+updated: 2026-12-31
 ---
 
 # Events and Data Channels
@@ -24,7 +24,7 @@ auto token = robot.events().faults_changed().subscribe(
     });
 ```
 
-Shared platform events: `fault_changed` / `lifecycle_changed` (slot level); `estop_changed` / `robot_state_changed` / `registry_changed` / `config_changed` / `service_state_changed` / `faults_changed` / `reset_pressed` / `sdk_connected` / `sdk_disconnected` (robot level). `reset_pressed` is a long press of the robot-wide reset button. The event is `fabot::client::ResetPressedEvent`, with `reset_pressed.chip` and `reset_pressed.line`.
+Shared platform events: `fault_changed` / `lifecycle_changed` (slot level); `estop_changed` / `robot_state_changed` / `registry_changed` / `config_changed` / `service_state_changed` / `operation_changed` / `workload_changed` / `faults_changed` / `reset_pressed` / `sdk_connected` / `sdk_disconnected` (robot level). `reset_pressed` is a long press of the robot-wide reset button. The event is `fabot::client::ResetPressedEvent`, with `reset_pressed.chip` and `reset_pressed.line`.
 
 `sdk_connected()` delivers `Result<fabot::client::SdkConnectedEvent>`. The payload is `sdk_connected`: the identity fields plus `manager_instance_id` and `revision`. `sdk_disconnected()` delivers `SdkDisconnected`, which adds `reason`, `last_seen_at_us` and `duration_ms`. The identity fields are `session_id`, `client_instance_id`, `client_id`, `sdk_version`, `sdk_language`, `runtime`, `client_type`, `app_name`, `app_version`, `transport`, `ip_source`, `endpoint` and `connected_at_us`.
 
@@ -48,6 +48,8 @@ auto sub = channel.on_frame([](fabot::arm::JointChannelEvent event) {
 ```
 
 The event is `std::variant<Frame, OperationError>`: a decode failure arrives as `OperationError` rather than throwing.
+
+Use [FrameAlign](../../reference/skills/frame_align.md) `bundles()` for multiple cameras or sensor types. Keep the cameras streaming. Choose `reliable` for frame-by-frame delivery. Slow consumers can cause backpressure. Release the channel when done.
 
 ### QoS
 

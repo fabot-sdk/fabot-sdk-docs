@@ -1,0 +1,136 @@
+---
+title: Time Synchronization
+status: draft
+description: robot.services.time_sync — Inspect the clock domain, PTP lock, offset and uncertainty.
+owner: fabot-core
+updated: 2026-12-31
+---
+
+import { ApiBadge, ApiHeader } from '@theme';
+
+# Time Synchronization
+
+<ApiHeader
+  id="fabot_time_sync"
+  slots={['robot.services.time_sync']}
+  domain="service"
+  version="1.2.0"
+  importPath="from fabot.services import TimeSyncConfig"
+  summary="Inspect the clock domain, PTP lock, offset and uncertainty."
+  traits={[{ label: 'TimeSyncServiceHandle', kind: 'property' }]}
+/>
+
+## Core Concepts & Working Model
+
+> Since 1.2.0-alpha.4
+
+`robot.services.time_sync` — Inspect the clock domain, PTP lock, offset and uncertainty.
+
+```mermaid
+flowchart LR
+    S["robot.services.time_sync"] --> A["status / is_running"]
+    S --> B["start / stop / restart"]
+    S --> C["TimeSyncConfig"]
+```
+
+## Quick Start
+
+```python
+svc = robot.services.time_sync
+print(svc.status())
+print(svc.get_state().offsetNs)
+```
+
+## API Quick Index
+
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`get_state`](#get_state) | <ApiBadge kind="command" /> | 3000 ms | — | Read clock synchronization state |
+| [`start`](#start) / [`stop`](#stop) / [`restart`](#restart) | <ApiBadge kind="command" /> | — | — | Process control |
+| [`status`](#status) / [`is_running`](#is_running) | <ApiBadge kind="command" /> | — | — | Process status |
+| [`get_config`](#get_config) / [`set_config`](#set_config) / [`edit_config`](#edit_config) | <ApiBadge kind="command" /> | — | — | TimeSyncConfig |
+
+## Methods
+
+To start dependencies too, use `start(with_deps=True)`. After checking downstream impact, use `stop(cascade=True)` to stop dependents. Check the final result using the operation receipt.
+
+### get_state
+
+Read clock synchronization state
+
+```python
+get_state(*, timeout_ms: int = 3000) -> TimeSyncState
+```
+
+`clockDomain`, `ptpLocked`, `offsetNs`, `uncertaintyNs` report clock domain, lock, offset and uncertainty. Both time values use nanoseconds.
+
+### start
+
+```python
+start(**options) -> dict | None
+```
+
+### stop
+
+```python
+stop(**options) -> dict | None
+```
+
+### restart
+
+```python
+restart() -> None
+```
+
+### status
+
+```python
+status() -> ServiceState
+```
+
+### is_running
+
+```python
+is_running() -> bool
+```
+
+### get_config
+
+```python
+get_config() -> TimeSyncConfig
+```
+
+### set_config
+
+```python
+set_config(config: TimeSyncConfig, *, only_domains=None) -> TimeSyncConfig
+```
+
+### edit_config
+
+```python
+edit_config()
+```
+
+## Channels
+
+No SDK data channels.
+
+## Events
+
+No service-specific events.
+
+## Types & Enums
+
+### TimeSyncConfig
+
+`time_sync` → `pmc_enabled, pmc_domain, lock_offset_threshold_ns, poll_interval_ms`
+
+## Status, Faults & Resources
+
+All service handles expose `start()`, `stop()`, `restart()`, `status()` and `is_running()`. Dependency and interlock checks still apply.
+
+## See Also
+
+- [Platform services](./index.md)
+- [Manager](../manager.md)

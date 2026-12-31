@@ -3,7 +3,7 @@ title: Chassis
 status: draft
 description: "C++ chassis reference: 24 Commands with convenience and request overloads, 3 navigation Operations that also take a convenience argument list, 3 Channels, MANUAL / AUTONOMOUS behavior, and the chassis resource queue (180-second default limit)."
 owner: fabot-core
-updated: 2026-12-16
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,7 +14,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="chassis"
   slots={['robot.chassis()']}
   domain="motion"
-  version="1.1.0"
+  version="1.2.0"
   resource="chassis (queue)"
   importPath="#include <fabot/capabilities/chassis/chassis_proxy.hpp>"
   summary="fabot::chassis::ChassisProxy controls the planar chassis. Every Command has a convenience overload and a request overload. The three navigation Operations have both as well. Channels push frames through on_frame."
@@ -39,8 +39,8 @@ flowchart LR
 ```
 
 - **Mode and planning**:
-  - `ChassisMode::MANUAL` allows `servo_twist` and body-relative motion (`move_pose_relative`). `servo_twist` is allowed only in `MANUAL`.
-  - `ChassisMode::AUTONOMOUS` allows map navigation (`move_pose`, `move_station`).
+  - On the in-house chassis, `servo_twist` uses the confirmed MANUAL or AUTONOMOUS mode without switching modes.
+  - `ChassisMode::AUTONOMOUS` allows navigation: on the in-house chassis, `move_pose`, `move_pose_relative`, and `move_station` all require `AUTONOMOUS` (otherwise returning `PreconditionFailed`, without auto-switching); the Linghou adapter prepares manual mode per device protocol.
   - `NavigationMode` only selects the planner. It does not change `ChassisMode`.
 - **Frames and units**: position is meters, heading is radians, linear velocity is m/s, angular velocity is rad/s, linear acceleration is m/s², and angular acceleration is rad/s². An empty `frame_id` selects the slot default. `base_frame()`, `map_frame()`, and `odom_frame()` return `base_link`, `map`, and `odom`. Frame names on a sample still live on `Pose2d` / `Twist2d`.
 - **Timeouts**: Command timeouts are `std::chrono::milliseconds`. The Operation default limit is 180 seconds. `wait_timeout` is the navigation wait budget in seconds; `0` keeps the default policy.
@@ -93,35 +93,35 @@ int main() {
 
 ### Pose & Odometry
 
-| Entry | Kind | Default timeout | Summary |
-|-------|------|-----------------|---------|
-| [`get_pose`](#get_pose) | <ApiBadge kind="command" /> | `3000 ms` | Map-frame pose `Pose2d` |
-| [`set_pose`](#set_pose) | <ApiBadge kind="command" /> | `5000 ms` | Reset the map-frame pose |
-| [`get_twist`](#get_twist) | <ApiBadge kind="command" /> | `3000 ms` | Planar velocity `Twist2d` |
-| [`get_odometer`](#get_odometer) | <ApiBadge kind="command" /> | `3000 ms` | Accumulated odometry `Odometer` |
-| [`get_stage`](#get_stage) | <ApiBadge kind="command" /> | `3000 ms` | Read-only stage; convenience overload returns `ChassisStage` |
-| [`get_station`](#get_station) | <ApiBadge kind="command" /> | `5000 ms` | Station list; no `get_stations` alias |
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`get_pose`](#get_pose) | <ApiBadge kind="command" /> | `3000 ms` | — | Map-frame pose `Pose2d` |
+| [`set_pose`](#set_pose) | <ApiBadge kind="command" /> | `5000 ms` | — | Reset the map-frame pose |
+| [`get_twist`](#get_twist) | <ApiBadge kind="command" /> | `3000 ms` | — | Planar velocity `Twist2d` |
+| [`get_odometer`](#get_odometer) | <ApiBadge kind="command" /> | `3000 ms` | — | Accumulated odometry `Odometer` |
+| [`get_stage`](#get_stage) | <ApiBadge kind="command" /> | `3000 ms` | — | Read-only stage; convenience overload returns `ChassisStage` |
+| [`get_station`](#get_station) | <ApiBadge kind="command" /> | `5000 ms` | — | Station list; no `get_stations` alias |
 
 ### Mode, Parking, Lock & Pause
 
-| Entry | Kind | Default timeout | Summary |
-|-------|------|-----------------|---------|
-| [`get_mode`](#get_mode) / [`set_mode`](#set_mode) | <ApiBadge kind="command" /> | `3000 ms` | `ChassisMode` |
-| [`get_parking`](#get_parking) / [`set_parking`](#set_parking) | <ApiBadge kind="command" /> | `3000 ms` | Parking latch |
-| [`get_lock`](#get_lock) / [`set_lock`](#set_lock) | <ApiBadge kind="command" /> | `3000 ms` | Degree-of-freedom lock |
-| [`get_pause`](#get_pause) / [`set_pause`](#set_pause) | <ApiBadge kind="command" /> | `3000 ms` | Pause or resume in-flight navigation |
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`get_mode`](#get_mode) / [`set_mode`](#set_mode) | <ApiBadge kind="command" /> | `3000 ms` | — | `ChassisMode` |
+| [`get_parking`](#get_parking) / [`set_parking`](#set_parking) | <ApiBadge kind="command" /> | `3000 ms` | — | Parking latch |
+| [`get_lock`](#get_lock) / [`set_lock`](#set_lock) | <ApiBadge kind="command" /> | `3000 ms` | — | Degree-of-freedom lock |
+| [`get_pause`](#get_pause) / [`set_pause`](#set_pause) | <ApiBadge kind="command" /> | `3000 ms` | — | Pause or resume in-flight navigation |
 
 ### Speed & Acceleration Limits
 
-| Entry | Kind | Default timeout | Summary |
-|-------|------|-----------------|---------|
-| [Speed & acceleration limits (8 accessors)](#speed--acceleration-limits) | <ApiBadge kind="command" /> | `3000 ms` | Linear / angular velocity and acceleration caps |
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [Speed & acceleration limits (8 accessors)](#speed--acceleration-limits) | <ApiBadge kind="command" /> | `3000 ms` | — | Linear / angular velocity and acceleration caps |
 
 ### Navigation & Servo
 
-| Entry | Kind | Default timeout / limit | Resource | Summary |
-|-------|------|-------------------------|----------|---------|
-| [`servo_twist`](#servo_twist) | <ApiBadge kind="command" /> | `2000 ms` | — | Velocity servo, `MANUAL` only |
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`servo_twist`](#servo_twist) | <ApiBadge kind="command" /> | `2000 ms` | — | Velocity servo |
 | [`stop`](#stop) | <ApiBadge kind="command" /> | `5000 ms` | — | Platform brake; does not cancel handles |
 | [`move_pose`](#move_pose) | <ApiBadge kind="operation" /> | `180 s` | `chassis` | Absolute map-frame pose |
 | [`move_pose_relative`](#move_pose_relative) | <ApiBadge kind="operation" /> | `180 s` | `chassis` | Body-frame relative motion |
@@ -129,7 +129,7 @@ int main() {
 | [`pose`](#pose) / [`twist`](#twist) / [`stage`](#stage) | <ApiBadge kind="channel" /> | — | — | Pose, velocity, and stage streams |
 | [`fault_changed`](#events) / [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | — | Fault set and lifecycle |
 
-## Methods & Operations
+## Methods
 
 > Namespace `fabot::chassis`, proxy `ChassisProxy`. Each Command lists the convenience overload and the request overload. Nested objects are `std::unique_ptr`; test them before dereference.
 
@@ -374,7 +374,7 @@ Eight scalar accessors share one dual-overload pattern. The default timeout is *
 
 <ApiMetaBar kind="command" timeout="2000 ms" overloads="2 overloads" />
 
-Allowed only in `ChassisMode::MANUAL`.
+In both modes the in-house chassis limits resultant linear speed to 1.5 m/s and angular speed magnitude to 1.5 rad/s. Unconfirmed mode or stale feedback returns `PreconditionFailed`. Nonzero commands require safety IO to confirm emergency stop release and motion permission. Autonomous mode also requires healthy monitoring and no active faults.
 
 ```cpp
 [[nodiscard]] ::fabot::types::Twist2d servo_twist(
@@ -436,7 +436,7 @@ Absolute map-frame navigation. `AUTONOMOUS` allows it. The request type is [`Pos
 
 <ApiMetaBar kind="operation" timeout="180 s" resource="chassis · queue" cancellable overloads="2 overloads" />
 
-Body-frame relative motion. `target.x` / `y` / `theta` are `dx` / `dy` / `dyaw`. There is no `mode` parameter. `MANUAL` allows it. The request type is [`RelativePoseMove`](#relativeposemove).
+Body-frame relative motion. `target.x` / `y` / `theta` are `dx` / `dy` / `dyaw`. There is no `mode` parameter. The in-house chassis requires `AUTONOMOUS`; the Linghou adapter prepares manual mode per device protocol. The request type is [`RelativePoseMove`](#relativeposemove).
 
 ```cpp
 [[nodiscard]] MovePoseRelativeOperation move_pose_relative(
@@ -533,7 +533,7 @@ Structs live in `fabot::chassis` (`<fabot/generated/chassis_generated.h>`). Fiel
 
 | Member | Value | Summary |
 |--------|-------|---------|
-| `MANUAL` | `0` | Manual: allows `servo_twist` and body-relative motion |
+| `MANUAL` | `0` | Manual: allows `servo_twist` |
 | `AUTONOMOUS` | `1` | Autonomous: allows map navigation |
 
 ### NavigationMode
@@ -621,7 +621,7 @@ Convenience overloads already unwrap these. Request overloads return the wrapper
 | `Pause` | `paused: bool` | `false` | `bool` |
 | `Stations` | `stations: vector<unique_ptr<StationInfo>>` | empty | The same `vector` |
 
-## Status, Faults & Concurrency
+## Status, Faults & Resources
 
 ### Status Notes
 
@@ -637,7 +637,7 @@ A member takes the lock only when its resource list is non-empty. Navigation que
 
 ### Common Errors & Faults
 
-- **Mode mismatch**: `servo_twist` is allowed only in `MANUAL`. Map navigation belongs to `AUTONOMOUS`; body-relative motion belongs to `MANUAL`.
+- All three navigation operations on the in-house chassis require AUTONOMOUS.
 - **Brake versus cancel**: `stop()` does not finish a handle. End navigation with `op.cancel()`. `set_pause(true)` only pauses.
 - **Null pointers and odometry**: do not dereference a null `StationInfo::pose` or `PoseMove::target`. When `Odometer::available == false`, do not close a loop on `x` / `y` / `w`.
 - **Fault bag**: `get_faults()` returns `Faults`. See [Error Codes](./error-codes.md) for readable text.

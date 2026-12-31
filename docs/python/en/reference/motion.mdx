@@ -3,7 +3,7 @@ title: Motion
 status: draft
 description: "Whole-body motion reference: MotionMode, whole-body joint and pose goals, homing and presets, whole-body control state, and center-of-mass margin. Slot robot.motion; motion Operations take motion_controller (queue, 60-second default limit)."
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,25 +14,25 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="motion"
   slots={['robot.motion']}
   domain="motion"
-  version="1.1.0"
+  version="1.2.0"
   resource="motion_controller (queue)"
   importPath="from fabot.capabilities.motion import MotionMode, HomePose"
   summary="Whole-body motion: control regime, joint and pose goals, homing and named presets, pose servo, joint limits, default duration, whole-body control state, and center-of-mass margin. Five motion Operations queue on motion_controller."
   traits={[
-    { label: '18 Commands', kind: 'command' },
-    { label: '5 Operations', kind: 'operation' },
+    { label: '22 Commands', kind: 'command' },
+    { label: '6 Operations', kind: 'operation' },
     { label: '3 Channels', kind: 'channel' },
   ]}
 />
 
 ## Core Concepts & Working Model
 
-`MotionMode` is the whole-body control regime. It is not the run state (`mode` / `health`) on the whole-robot `robot.status()` snapshot. State reads and limit changes are synchronous Commands and do not take the lock. The five `move_*` calls are long-running Operations. They share `motion_controller` with policy `queue` and a default limit of **60 seconds** (60000 ms).
+`MotionMode` is the whole-body control regime. It is not the run state (`mode` / `health`) on the whole-robot `robot.status()` snapshot. State reads and limit changes are synchronous Commands and do not take the lock. The six `move_*` calls are long-running Operations. They share `motion_controller` with policy `queue` and a default limit of **60 seconds** (60000 ms).
 
 ```mermaid
 flowchart LR
     Read["Joint and regime reads\nCommand · no lock"] --> Ctrl["Whole-body controller"]
-    Servo["Pose servo\nservo_pose\nCommand · no lock"] --> Ctrl
+    Servo["Pose servo\nservo_pose\nCommand · motion_controller"] --> Ctrl
     Motion["Trajectory motion\nmove_home / move_joint / move_pose\nOperation"] --> Queue["Resource lock motion_controller · queue"]
     Queue --> Ctrl
     Ctrl --> Streams["Channels\njoint / wbc_state / center_of_mass"]
@@ -71,28 +71,28 @@ with Robot.connect() as robot:
 
 ### State & Mode
 
-| Entry | Kind | Default timeout | Summary |
-|-------|------|-----------------|---------|
-| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | Whole-body joint sample |
-| [`get_wbc_state`](#get_wbc_state) | <ApiBadge kind="command" /> | `1000 ms` | Per-part modes, arm enables, and chassis lock |
-| [`get_center_of_mass`](#get_center_of_mass) | <ApiBadge kind="command" /> | `1000 ms` | Center-of-mass projection and support margin |
-| [`get_mode`](#get_mode) / [`set_mode`](#set_mode) | <ApiBadge kind="command" /> | `1000 / 7000 ms` | Read or switch `MotionMode` |
-| [`get_control_owner`](#get_control_owner) | <ApiBadge kind="command" /> | `1000 ms` | Read the current control owner |
-| [`get_active_stack`](#get_active_stack) | <ApiBadge kind="command" /> | `1000 ms` | Read the bound motion stack |
-| [`get_wbc_capabilities`](#get_wbc_capabilities) | <ApiBadge kind="command" /> | `1000 ms` | Read the whole-body capability snapshot |
-| [`set_home_joint_reference`](#set_home_joint_reference) | <ApiBadge kind="command" /> | `2000 ms` | Enable or disable the Home joint reference |
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | — | Whole-body joint sample |
+| [`get_wbc_state`](#get_wbc_state) | <ApiBadge kind="command" /> | `1000 ms` | — | Per-part modes, arm enables, and chassis lock |
+| [`get_center_of_mass`](#get_center_of_mass) | <ApiBadge kind="command" /> | `1000 ms` | — | Center-of-mass projection and support margin |
+| [`get_mode`](#get_mode) / [`set_mode`](#set_mode) | <ApiBadge kind="command" /> | `1000 / 7000 ms` | — | Read or switch `MotionMode` |
+| [`get_control_owner`](#get_control_owner) | <ApiBadge kind="command" /> | `1000 ms` | — | Read the current control owner |
+| [`get_active_stack`](#get_active_stack) | <ApiBadge kind="command" /> | `1000 ms` | — | Read the bound motion stack |
+| [`get_wbc_capabilities`](#get_wbc_capabilities) | <ApiBadge kind="command" /> | `1000 ms` | — | Read the whole-body capability snapshot |
+| [`set_home_joint_reference`](#set_home_joint_reference) | <ApiBadge kind="command" /> | `2000 ms` | `motion_controller` | Enable or disable the Home joint reference |
 
 ### Joint Limits & Duration
 
-| Entry | Kind | Default timeout | Summary |
-|-------|------|-----------------|---------|
-| [Joint limits & default duration (8 accessors)](#joint-limits--default-duration) | <ApiBadge kind="command" /> | `1000 ms` | Joint velocity, acceleration, jerk, and default motion duration |
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [Joint limits & default duration (8 accessors)](#joint-limits--default-duration) | <ApiBadge kind="command" /> | `1000 ms` | — | Joint velocity, acceleration, jerk, and default motion duration |
 
 ### Servo & Motion
 
-| Entry | Kind | Default timeout / limit | Resource | Summary |
-|-------|------|-------------------------|----------|---------|
-| [`servo_pose`](#servo_pose) | <ApiBadge kind="command" /> | `1000 ms` | — | One pose servo for left arm, right arm, and body |
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`servo_pose`](#servo_pose) | <ApiBadge kind="command" /> | `1000 ms` | `motion_controller` | One pose servo for left arm, right arm, and body |
 | [`move_home`](#move_home) | <ApiBadge kind="operation" /> | `60 s` | `motion_controller` | Move to a preset home |
 | [`move_preset`](#move_preset) | <ApiBadge kind="operation" /> | `60 s` | `motion_controller` | Named preset configuration |
 | [`move_joint`](#move_joint) | <ApiBadge kind="operation" /> | `60 s` | `motion_controller` | Whole-body joint-space motion |
@@ -100,8 +100,13 @@ with Robot.connect() as robot:
 | [`move_pose`](#move_pose) | <ApiBadge kind="operation" /> | `60 s` | `motion_controller` | Whole-body end-effector motion |
 | [`joint`](#joint) / [`wbc_state`](#wbc_state) / [`center_of_mass`](#center_of_mass) | <ApiBadge kind="channel" /> | — | — | Joint, control-state, and center-of-mass streams |
 | [`fault_changed`](#events) / [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | — | Fault-set and lifecycle changes |
+| [`servo_joint`](#servo_joint) | <ApiBadge kind="command" /> | `3000 ms` | `motion_controller` | Send one joint target |
+| [`get_base_target_pose`](#get_base_target_pose) | <ApiBadge kind="command" /> | `1000 ms` | — | Read the whole-body controller’s base pose target |
+| [`set_base_mode`](#set_base_mode) | <ApiBadge kind="command" /> | `2000 ms` | `motion_controller` | Set the whole-body controller base mode |
+| [`servo_base_pose`](#servo_base_pose) | <ApiBadge kind="command" /> | `1000 ms` | `motion_controller` | Send a base pose to the whole-body controller |
+| [`move_joint_trajectory`](#move_joint_trajectory) | <ApiBadge kind="operation" /> | `60000 ms` | motion_controller | Execute a named joint trajectory |
 
-## Methods & Operations
+## Methods
 
 > Signatures below are authoritative for names and defaults. Parameters before `*` accept positional or keyword form; parameters after `*` are keyword-only. Documented fields use snake_case (`left_arm`, `wait_timeout`). Generated objects also accept the camelCase alias (`leftArm`, `waitTimeout`).
 
@@ -157,6 +162,8 @@ get_mode(*, timeout_ms: int = 1000) -> MotionMode
 
 #### set_mode
 
+`HOME` is read only. Call `move_home` to begin homing.
+
 <ApiMetaBar kind="command" timeout="7000 ms" />
 
 Switch the motion regime and return the applied value. The call waits for the controller, so the default timeout is longer than other Commands. `HOLD`, `OCS2`, `MOVEJ`, and `COMPLIANCE` are accepted.
@@ -185,6 +192,8 @@ get_control_owner(*, timeout_ms: int = 1000) -> ControlOwner
 **Returns**: [`ControlOwner`](#controlowner)
 
 #### get_active_stack
+
+Check the active stack for named trajectory, direct head pose and preset support before use.
 
 <ApiMetaBar kind="command" timeout="1000 ms" />
 
@@ -250,7 +259,7 @@ duration = robot.motion.get_default_duration()
 
 <ApiMetaBar kind="command" timeout="1000 ms" />
 
-One whole-body pose servo. All three goals are required. The call returns the applied values. It does not create an Operation handle and does not take `motion_controller`.
+Servo commands acquire `motion_controller` for each frame. The response acknowledges dispatch. Queries do not take this resource.
 
 ```python
 servo_pose(*, left_arm: Pose3d, right_arm: Pose3d, body: Pose3d, end_frame: str = "", timeout_ms: int = 1000) -> WholeBodyPoseTarget
@@ -269,7 +278,7 @@ servo_pose(*, left_arm: Pose3d, right_arm: Pose3d, body: Pose3d, end_frame: str 
 Each `move_*` returns a handle immediately, takes `motion_controller`, and queues with policy `queue`. The default limit is 60 seconds. Each handle provides `id` / `get()` / `wait()` / `cancel()` / `events()`, and works as an iterator and a `with` context manager. Feedback is `Progress` and the terminal result is `Outcome`. See [Commands & Operations](../usage/basics/commands-operations.md).
 
 :::note Shared motion timing parameters
-These keyword parameters mean the same thing on all five motion Operations. Later tables do not repeat them.
+These keyword parameters mean the same thing on the five operations below. Later tables do not repeat them.
 
 | Parameter | Type | Default | Summary |
 |-----------|------|---------|---------|
@@ -282,6 +291,8 @@ These keyword parameters mean the same thing on all five motion Operations. Late
 :::
 
 #### move_home
+
+Homing checks the target in controller joint order against two fresh samples. Repeated or stalled feedback cannot confirm arrival.
 
 <ApiMetaBar kind="operation" timeout="60 s" resource="motion_controller · queue" cancellable />
 
@@ -371,6 +382,52 @@ move_pose(target: WholeBodyPoseTarget, *, end_frame: str = "", position_toleranc
 
 **Returns**: `MovePoseOperation`
 
+### Controller targets and motion
+
+#### servo_joint
+
+1.2.0-alpha.5 · Send one joint target. The first frame checks mode and servo settings. Subsequent frames reuse the mode. When updates stop, the system requests HOLD and restores interpolation settings. Verify arrival separately from the command acknowledgment.
+
+```python
+servo_joint(*, body: JointPositions, left_arm: JointPositions, right_arm: JointPositions, head: JointPositions, timeout_ms: int = 3000) -> WholeBodyJointTarget
+```
+
+Pair `names` with `positions` from the same `get_joint()` sample for each chain. Older systems may omit names. Velocity or effort arrays can be empty.
+
+#### get_base_target_pose
+
+Development builds after 1.2.0-alpha.5 · Read the whole-body controller’s base pose target. Use feedback for the measured position.
+
+```python
+get_base_target_pose(*, timeout_ms: int = 1000) -> Pose3d
+```
+
+#### set_base_mode
+
+Development builds after 1.2.0-alpha.5 · Set the whole-body controller base mode. `BaseState` distinguishes `LOCKED`, `UNLOCKED` and `TRACKING`. `UNKNOWN` indicates missing state information.
+
+```python
+set_base_mode(mode: BaseState, *, timeout_ms: int = 2000) -> BaseState
+```
+
+#### servo_base_pose
+
+Development builds after 1.2.0-alpha.5 · Send a base pose to the whole-body controller. Chassis velocity commands use a separate interface.
+
+```python
+servo_base_pose(target: Pose3d | None = None, *, x: float = 0.0, y: float = 0.0, z: float = 0.0, qx: float = 0.0, qy: float = 0.0, qz: float = 0.0, qw: float = 1.0, frame_id: str = "", stamp_ns: int = 0, timeout_ms: int = 1000) -> Pose3d
+```
+
+#### move_joint_trajectory
+
+Development builds after 1.2.0-alpha.5 · Execute a named joint trajectory. Motion runtime 1.6.37 requires one controller and at least two `JointWaypoint` entries. Names must be unique. Order positions and per-axis limits by those names. Completion requires execution success and two fresh samples within endpoint tolerance.
+
+```python
+move_joint_trajectory(*, joint_names: list[str], waypoints: list[JointWaypoint], use_waypoint_blend_ratio: bool = False, constrained: bool = False, tolerance: float = 0.0, wait_timeout: float = 0.0) -> MoveJointTrajectoryOperation
+```
+
+Use strictly increasing cumulative seconds in `timeFromStart`, starting at zero or later. With `constrained=true`, set every time to zero and supply positive per-axis `maxVelocity`, `maxAcceleration` and `maxJerk`. Only enable nonzero `blendRatio` values (0–1) with `use_waypoint_blend_ratio`.
+
 ## Channels
 
 Opening a channel takes a lease and returns a typed Channel (`frames()`, `next()`, `renew()`, `close()`, and `with`). The default is `qos_profile="latest"`. See [Events & Channels](../usage/data/events-channels.md). Frame fields are defined once under Types & Enums.
@@ -398,6 +455,8 @@ wbc_state(qos_profile: str = "latest") -> WbcStateChannel
 ```
 
 #### center_of_mass
+
+Center-of-mass calculation matches positions by joint name within one frame. A frame missing end joint positions is skipped. If updates are intermittent, check joint feedback for missing positions.
 
 <ApiMetaBar kind="channel" />
 
@@ -440,6 +499,7 @@ This is not the run state (`mode` / `health`) on the whole-robot `robot.status()
 | `OCS2` | `1` | Whole-body control |
 | `MOVEJ` | `2` | Joint servo |
 | `COMPLIANCE` | `3` | Force-position hybrid control |
+| `HOME` | `4` | Read only. Use `move_home` for homing |
 
 ### HomePose
 
@@ -487,6 +547,7 @@ Values of `WbcState.body_mode`.
 | `SAFE` | `0` | Margin is on the safe side |
 | `WARNING` | `1` | Margin is low |
 | `VIOLATION` | `2` | Projection is outside the support rectangle |
+| `UNKNOWN` | `3` | Support margin unavailable |
 
 ### WholeBodyJointState
 
@@ -522,6 +583,8 @@ A `None` part keeps that part's current joint angles during the motion.
 | `head_midpoint_gaze_active` | `bool` | `False` | Whether head midpoint gaze is active |
 
 ### ControlOwner
+
+When `available=false`, `idle` cannot rule out other control sources.
 
 | Field | Type | Default | Summary |
 |-------|------|---------|---------|
@@ -559,6 +622,8 @@ A `None` part keeps that part's current joint angles during the motion.
 
 ### CenterOfMass
 
+When `marginAvailable` is false, support status is `UNKNOWN`. The numeric default cannot establish stability.
+
 | Field | Type | Default | Summary |
 |-------|------|---------|---------|
 | `position` | `Vector3d \| None` | `None` | Center of mass in `base_footprint`, meters |
@@ -575,7 +640,7 @@ Field definitions are in [Common Types & Enums](./types.md).
 
 </ApiDetails>
 
-## Status, Faults & Concurrency
+## Status, Faults & Resources
 
 ### Status Notes
 
@@ -585,9 +650,9 @@ This module has **no `status()` bag**. Read joints, regime, whole-body state, an
 
 | Resource | Policy | Holders | Not locked |
 |----------|--------|---------|------------|
-| `motion_controller` | `queue` | `move_home`, `move_preset`, `move_joint`, `move_joint_path`, `move_pose` | Every Command and all three Channels |
+| `motion_controller` | `queue` | `move_*` / `servo_pose` / `set_home_joint_reference` / `servo_joint` / `set_base_mode` / `servo_base_pose` | Other commands and channels |
 
-A member takes the lock only when its resource list is non-empty. The five motions queue in submission order and all support `cancel()`. `servo_pose`, queries, limits, and `set_mode` do not take `motion_controller`.
+Servo commands acquire `motion_controller` for each frame. The response acknowledges dispatch. Queries do not take this resource.
 
 ### Common Errors & Faults
 

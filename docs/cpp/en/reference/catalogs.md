@@ -1,12 +1,12 @@
 ---
-title: Text Catalogs
+title: Catalogs
 status: draft
 description: The C++ text catalog fabot::Catalogs. load binds the tables compiled into the SDK. format_error, format_fault, format_log, format_metric and format_event render codes and keys as short sentences. The full error report is format_diagnostic.
 owner: fabot-core
-updated: 2026-12-17
+updated: 2026-12-29
 ---
 
-# Text Catalogs
+# Catalogs
 
 C++ has `fabot::Catalogs`. `Catalogs::load()` binds the text tables compiled into the SDK. A failed call already carries its reason and advice on `diagnostics.description` / `advice`. The catalog turns diagnostic codes, log keys, metric names and event names into short sentences. The full error report is `fabot::format_diagnostic`; see [Error Handling](../usage/diagnostics/errors.md).
 
@@ -35,7 +35,7 @@ The free functions `fabot::format_error` and the rest are the same methods on `C
 
 `format_error` is the short reason and does not include `advice`. Print the full report — reason, context, advice on the last line — with `fabot::format_diagnostic(error, locale)`. `SdkError::what()` on a failed sync call is already that report.
 
-## See also
+## See Also
 
 - [Diagnostic Codes](./error-codes.md): code layout and classification
 - [Error Handling](../usage/diagnostics/errors.md): `description`, `advice` and `format_diagnostic`

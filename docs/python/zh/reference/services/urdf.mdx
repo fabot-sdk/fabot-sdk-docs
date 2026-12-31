@@ -1,9 +1,9 @@
 ---
 title: 模型服务 Urdf
 status: draft
-description: 机器人侧 URDF 服务。读取模型清单和按范围读取资源。整份模型用 robot.urdf.load()。入口 robot.services.urdf。
+description: 机器人侧 URDF 模型服务参考：get_manifest / query_manifest 获取快照与关节映射、read_resource 按范围读资源、model_changed 变更通道，以及 auto / runtime / installed 模型来源与资源角色。入口 robot.services.urdf，客户端高层入口 robot.urdf。
 owner: fabot-core
-updated: 2026-12-16
+updated: 2026-12-31
 ---
 
 import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,24 +14,38 @@ import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
   id="fabot_urdf"
   slots={['robot.services.urdf']}
   domain="service"
-  version="0.1.0"
+  version="1.3.0"
   importPath="from fabot.services.urdf import UrdfServiceHandle"
-  summary="机器人侧模型服务。UrdfServiceHandle 就是 FabotUrdfProxy。公开 get_manifest 与 read_resource，没有进程启停。"
+  summary="机器人侧模型服务：支持 auto / runtime / installed 来源查询、完整关节描述与 mimic 映射、按字节范围分段读 XML/网格，以及 model_changed 变更通知通道。支持进程启停。"
   traits={[
-    { label: '模型清单', kind: 'command' },
-    { label: '按范围读资源', kind: 'command' },
+    { label: '3 Commands', kind: 'command' },
+    { label: '无 Operation', kind: 'neutral' },
+    { label: '1 Channel', kind: 'channel' },
+    { label: '支持进程启停', kind: 'neutral' },
   ]}
 />
 
 ## 核心概念与工作模型
 
-`robot.services.urdf` 是机器人侧的模型服务，一次拿清单，再按字节范围读 XML 或网格。它没有 `start()` / `stop()` / `status()`，也没有服务配置。
+> 自 1.2.0-alpha.4 起 · 所有服务句柄均提供 `start()`、`stop()`、`restart()`、`status()` 和 `is_running()`。启停仍受依赖和联锁检查约束。 需要连同依赖启动时用 `start(with_deps=True)`。确认下游影响后可用 `stop(cascade=True)` 级联停止。返回操作回执后检查最终结果。
 
-要整份模型时用客户端入口 `robot.urdf`（`UrdfClient`），不要自己拼范围。`robot.urdf` 是属性，调用是 `robot.urdf.load()`。见 [Robot](../robot.md)。
+`robot.services.urdf` 是机器人侧的模型服务，支持获取完整模型清单（含资源角色与关节描述）、按字节范围分段拉取 XML 或网格，以及通过 `model_changed` 通道推送模型快照变化。支持 `model` 配置域（`description_topic`，默认 `/robot_description`）。
 
-`load()` 先 `get_manifest()`，再把 XML 读进来。网格等资源要等 `read_asset()` 或 `export_to()` 才传输。`UrdfModel` 上可以直接用的是 `xml`、`hash`、`asset_paths`、`read_asset(uri)` 和 `export_to(path)`。
+```mermaid
+flowchart LR
+    Client["客户端 robot.services.urdf"] --> Query["1. 获取清单与快照\\nget_manifest / query_manifest"]
+    Query --> Range["2. 按字节范围分段读取\\nread_resource (≤256 KiB/次)"]
+    Client --> Watch["3. 变更通知通道\\nmodel_changed"]
+    Range --> High["整份加载、缓存、预取与关节映射\\n推荐使用 robot.urdf"]
+```
 
-返回对象的属性名是驼峰（`xmlHash`、`sizeBytes`）。
+- **三种模型来源（`SourcePreference`）**：
+  - `AUTO`（默认）：优先返回运行态模型（`RUNTIME`），不可用时回退已安装离线模型包（`INSTALLED`）。
+  - `RUNTIME`：仅读取运行态描述话题（默认 `/robot_description`）；单发布者校验失败或模型损坏时撤销快照，5 秒无关节反馈标为 `STALE`。
+  - `INSTALLED`：离线展开当前受管机型与末端配置对应的几何 Xacro（`UNVERIFIED`），适合未启运控时的几何预演与渲染。
+- **快照一致性**：`snapshot` 同时绑定 XML 摘要、`model_id` 与按 URI 排序的全部资源摘要。单独替换一份网格也会改变 `snapshot`。跨调用确认整套模型一致请比较 `info.urdf.snapshot` 与 `model.snapshot`。
+- **高层封装**：加载整份模型、按角色预取（`visual` / `collision`）、本地缓存与实时关节映射请直接使用 `robot.urdf`（`robot.urdf.info()`、`robot.urdf.load(...)`、`robot.events.model_changed`），见 [Robot 入口](../robot.md#urdf)。
+- **资源与格式限制**：XML 最大 `4 MiB`，单文件最大 `512 MiB`，资源最多 `1024` 个；GLB 2.0 仅接受自包含内容（JSON 块最大 `4 MiB`）。返回对象属性为驼峰命名（如 `xmlHash`、`sizeBytes`）。
 
 ## 快速上手
 
@@ -39,18 +53,23 @@ import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
 from fabot import Robot
 
 with Robot.connect() as robot:
-    manifest = robot.services.urdf.get_manifest()
-    print(manifest.snapshot, manifest.xmlBytes, len(manifest.assets or []))
-    model = robot.urdf.load()
-    print(model.hash)
+    # 底层服务：按来源查询清单（可省略关节表减少传输）
+    manifest = robot.services.urdf.query_manifest(source_preference=0, include_joints=False)
+    print(manifest.snapshot, manifest.modelId, manifest.source, manifest.consistency)
+
+    # 推荐高层入口：固定快照并预取视觉资源
+    model = robot.urdf.load(prefetch_roles={"visual"}, cache_dir="cache")
+    print(model.snapshot, model.complete, len(model.joints))
 ```
 
 ## API 速查索引
 
-| 入口 | 类型 | 默认超时 | 说明 |
-|------|------|----------|------|
-| [`get_manifest`](#get_manifest) | <ApiBadge kind="command" /> | `3000 ms` | 模型清单 |
-| [`read_resource`](#read_resource) | <ApiBadge kind="command" /> | `3000 ms` | 按范围读字节 |
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`get_manifest`](#get_manifest) | <ApiBadge kind="command" /> | `3000 ms` | — | 按 `AUTO` 策略获取当前完整模型清单 |
+| [`query_manifest`](#query_manifest) | <ApiBadge kind="command" /> | `3000 ms` | — | 指定来源偏好与是否包含关节表来查询模型清单 |
+| [`read_resource`](#read_resource) | <ApiBadge kind="command" /> | `3000 ms` | — | 按快照与字节范围分段读取 `robot.urdf` 或资产文件（单次 ≤ 256 KiB） |
+| [`model_changed`](#model_changed) | <ApiBadge kind="channel" /> | — | — | 推送模型初始状态及后续快照/来源/一致性变更通知 |
 
 ## 方法
 
@@ -62,44 +81,149 @@ with Robot.connect() as robot:
 get_manifest(*, timeout_ms: int = 3000) -> ModelManifest
 ```
 
-**返回** [`ModelManifest`](#modelmanifest)。`snapshot` 同时绑定 XML 和全部资源摘要，单独的 XML 摘要不能代替它。
+等价于 `query_manifest(source_preference=AUTO, include_joints=True)`。**返回** [`ModelManifest`](#modelmanifest)。
+
+### query_manifest
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+```python
+query_manifest(
+    *,
+    source_preference: int = 0,
+    include_joints: bool = True,
+    timeout_ms: int = 3000,
+) -> ModelManifest
+```
+
+| 参数 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `source_preference` | [`SourcePreference`](#sourcepreference) | `AUTO` (`0`) | `AUTO` / `RUNTIME` / `INSTALLED` |
+| `include_joints` | `bool` | `True` | 为 `False` 时略去 `joints` 表以减小响应体积 |
+| `timeout_ms` | `int` | `3000` | 命令超时（毫秒） |
+
+**返回** [`ModelManifest`](#modelmanifest)。
 
 ### read_resource
 
 <ApiMetaBar kind="command" timeout="3000 ms" />
 
 ```python
-read_resource(*, snapshot: str, uri: str, offset: int, length: int, timeout_ms: int = 3000) -> list[int]
+read_resource(
+    *,
+    snapshot: str,
+    uri: str,
+    offset: int,
+    length: int,
+    source_preference: int = 0,
+    timeout_ms: int = 3000,
+) -> list[int]
 ```
 
-四个业务参数都必填。`uri` 相对 `robot.urdf`。`offset` 与 `length` 是字节范围。**返回** 该范围的字节，每个元素是 `0`–`255` 的整数。没有路径或摘要的资源表示缺失。
+| 参数 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `snapshot` | `str` | （必填） | 清单返回的快照 id；已过期时报错 |
+| `uri` | `str` | （必填） | `"robot.urdf"` 或清单中的资源相对路径（以 `assets/` 开头） |
+| `offset` / `length` | `int` | （必填） | 字节偏移与读取长度（单次最多 `256 KiB`） |
+| `source_preference` | [`SourcePreference`](#sourcepreference) | `AUTO` (`0`) | 与查询清单时一致的来源偏好 |
+| `timeout_ms` | `int` | `3000` | 命令超时（毫秒） |
+
+**返回** 该范围的字节列表（元素为 `0`–`255` 整数）。
+
+## 数据通道
+
+### model_changed
+
+<ApiMetaBar kind="channel" />
+
+```python
+model_changed(qos_profile: str = "latest") -> ModelChangedChannel
+```
+
+订阅时立即给出当前模型状态，后续在快照切换、来源切换、一致性更新或仿真时钟重置时推送 [`ModelChanged`](#modelchanged)。业务代码通常更适合使用 `robot.events.model_changed.subscribe(cb)`（高层封装），收到事件后在业务线程重新 `load()` 并整体替换模型与关节映射。
+
+## 事件
+
+`events` 上有公共的 `fault_changed` 与 `lifecycle_changed`。模型变更通知走 `model_changed` 通道（或 `robot.events.model_changed`）。
 
 ## 数据类型与枚举
 
 ### ModelManifest
 
+轻量外观按需读取。若 `preview_pending` 为真，稍后重新查询模型信息并再次 `load()`。用原始 GLB 的 SHA-256 匹配 `previews` 中的 `assets/preview-v2/<SHA-256>.bin`，通过 `model.read_asset(entry.uri)` 读取。旧服务或不支持的几何可能没有预览。原资源预取和导出范围不变。
+
 | 属性 | 类型 | 默认 | 说明 |
 |------|------|------|------|
-| `snapshot` | `str \| None` | `None` | 这一版模型的快照 id |
-| `xmlHash` | `str \| None` | `None` | XML 摘要 |
+| `snapshot` | `str` | — | 绑定 XML、`model_id` 与全部资源摘要的快照 id |
+| `xmlHash` | `str` | — | UTF-8 XML 的 SHA-256 小写十六进制摘要 |
 | `xmlBytes` | `int` | `0` | XML 字节数 |
 | `assets` | `list[ModelResource] \| None` | `None` | 资源清单 |
+| `modelId` / `rootLink` / `revision` | `str \| None` | `None` | 机型标识、根连杆名与版本 |
+| `source` | [`ModelSource`](#modelsource) | `UNKNOWN` | 实际来源（`RUNTIME` / `INSTALLED`） |
+| `executionMode` | [`ExecutionMode`](#executionmode) | `UNKNOWN` | 运行环境（`REAL` / `SIMULATION` / `MOCK`） |
+| `consistency` | [`ConsistencyState`](#consistencystate) | `UNKNOWN` | 一致性状态（`VERIFIED` / `UNVERIFIED` / `MISMATCH` / `STALE`） |
+| `configDigest` / `selectedConfigDigest` | `str \| None` | `None` | 当前产出与已选配置的几何配置摘要 |
+| `complete` | `bool` | `True` | 资源是否全部完整可用 |
+| `leftEef` / `rightEef` | `str \| None` | `None` | 左右末端型号 |
+| `hasCollisionGeometry` / `floatingBase` | `bool` | `False` | 是否含碰撞体、是否为浮动基座 |
+| `recommendedWorldFrame` | `str \| None` | `None` | 移动底盘推荐场景世界系（如 `world` / `odom`） |
+| `joints` | `list[JointDescription] \| None` | `None` | URDF 关节属性与实时反馈映射表 |
 
 ### ModelResource
 
 | 属性 | 类型 | 默认 | 说明 |
 |------|------|------|------|
-| `uri` | `str \| None` | `None` | 相对 `robot.urdf` 的路径 |
-| `path` | `str \| None` | `None` | 机器人上的路径；缺失时为空 |
-| `sha256` | `str \| None` | `None` | 摘要；缺失时为空 |
+| `uri` | `str` | — | 相对 `robot.urdf` 的路径 |
+| `path` | `str \| None` | `None` | 机器人上的原始路径；缺失时为空 |
+| `sha256` | `str \| None` | `None` | 文件 SHA-256；缺失时为空 |
 | `sizeBytes` | `int` | `0` | 字节数 |
+| `contentType` | `str \| None` | `None` | MIME 类型（如 `model/gltf-binary`、`model/stl`、`image/png`） |
+| `missing` | `bool` | `False` | 为 `True` 表示机器人侧缺失该文件 |
+| `role` | [`ResourceRole`](#resourcerole) | `UNKNOWN` | `VISUAL` / `COLLISION` / `BOTH` / `MATERIAL` / `TEXTURE` |
 
-## 事件
+### JointDescription
 
-`events` 上有 `fault_changed` 与 `lifecycle_changed`。
+描述单个 URDF 关节的运动学属性与实时反馈映射：`name`、`kind`（`JointKind`：`FIXED`/`REVOLUTE`/`CONTINUOUS`/`PRISMATIC`/`FLOATING`/`PLANAR`）、`isActuated`、`parentLink`、`childLink`、`slotId`、`feedbackIndex`（`-1` 表示无直接反馈）、`expectedSlotDof`、`unit`（`JointUnit`：`NONE`/`RADIAN`/`METER`）、`hasLimits`、`lower`、`upper`、`velocityLimit`、`effortLimit`、`mimic`（`JointMimic`：`joint`/`multiplier`/`offset`）、`hasOpeningRange`、`openingClosedPos`、`openingOpenPos`。
+
+### ModelChanged
+
+| 属性 | 类型 | 说明 |
+|------|------|------|
+| `previousSnapshot` | `str \| None` | 变更前快照 id |
+| `snapshot` | `str \| None` | 变更后快照 id；空串表示当前无可用模型 |
+| `source` / `executionMode` / `consistency` | 枚举 | 当前来源、运行环境与一致性 |
+| `reason` | `str` | 原因：`initial_load`、`xml_changed`、`asset_changed`、`source_switched`、`publisher_lost`、`config_changed`、`consistency_updated`、`sim_clock_reset` |
+| `stampNs` | `int` | 事件时间戳（纳秒） |
+
+### SourcePreference
+
+`0` `AUTO`、`1` `RUNTIME`、`2` `INSTALLED`。
+
+### ModelSource
+
+`0` `UNKNOWN`、`1` `RUNTIME`、`2` `INSTALLED`。
+
+### ExecutionMode
+
+`0` `UNKNOWN`、`1` `REAL`、`2` `SIMULATION`、`3` `MOCK`。
+
+### ConsistencyState
+
+`0` `UNKNOWN`、`1` `VERIFIED`、`2` `UNVERIFIED`、`3` `MISMATCH`、`4` `STALE`。
+
+### ResourceRole
+
+`0` `UNKNOWN`、`1` `VISUAL`、`2` `COLLISION`、`3` `BOTH`、`4` `MATERIAL`、`5` `TEXTURE`。
+
+## 状态、故障与资源并发
+
+- 用 `status()` 查询进程状态，`is_running()` 判断是否运行。
+- **并发与资源锁**：清单查询与分段读取均无资源锁，可并发调用（`UrdfModel` 默认按 4 并发拉取大资源与预取）。
+- **常见失败**：读取资源时快照已变化会报 `snapshot_expired`（`ResourceConflict`），应重新调用 `robot.urdf.load()` 获取整套模型，不要在旧模型对象内混用新文件。
 
 ## 相关
 
-- [Robot](../robot.md)：`robot.urdf.load()`
+- [Robot 入口 · urdf](../robot.md#urdf)：`robot.urdf.info()`、`load()`、`prefetch()`、`joint_positions()` 与 `robot.events.model_changed`
+- [运动学服务 Kinematics](./kinematics.md)：基于固定模型快照执行正逆解与轨迹预演
 - [平台服务概览](./index.md)
 - [C++ 模型服务](../../../cpp/reference/services/urdf.md)

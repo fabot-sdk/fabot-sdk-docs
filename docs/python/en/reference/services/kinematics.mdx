@@ -1,0 +1,317 @@
+---
+title: Kinematics Service (Kinematics)
+status: draft
+description: Read-only kinematics and trajectory preview service reference — compute_fk, compute_ik, get_motion_limits, check_collision, validate_trajectory, and L1 / L2 / L3 confidence levels. Accessed via robot.kinematics or robot.services.kinematics.
+owner: fabot-core
+updated: 2026-12-31
+---
+
+import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
+
+# Kinematics Service (Kinematics)
+
+<ApiHeader
+  id="fabot_kinematics"
+  slots={['robot.kinematics', 'robot.services.kinematics']}
+  domain="service"
+  version="1.2.0"
+  importPath="from fabot.services.kinematics import KinematicsServiceHandle"
+  summary="Read-only kinematics and trajectory preview service: forward/inverse kinematics, joint and Cartesian motion limits, self and scene collision checks, and trajectory validation. Creates no ROS node, acquires no control lock, and sends no motion commands."
+  traits={[
+    { label: '5 Commands', kind: 'command' },
+    { label: 'No Operation', kind: 'neutral' },
+    { label: 'No Channel', kind: 'neutral' },
+    { label: 'Start/Stop', kind: 'neutral' },
+  ]}
+/>
+
+## Core Concepts & Working Model
+
+> Since 1.2.0-alpha.4 · All service handles expose `start()`, `stop()`, `restart()`, `status()` and `is_running()`. Dependency and interlock checks still apply. To start dependencies too, use `start(with_deps=True)`. After checking downstream impact, use `stop(cascade=True)` to stop dependents. Check the final result using the operation receipt.
+
+`robot.kinematics` (an alias of `robot.services.kinematics`) is an optional robot-side read-only service depending on [Model Service (Urdf)](./urdf.md) and optionally reading [Frame Service (Tf)](./tf.md). It performs geometric, limit, collision, and trajectory preview checks without acquiring motion locks or sending control commands; active controllers and e-stop states do not block geometric queries.
+
+```mermaid
+flowchart LR
+    Model["Pin snapshot via robot.urdf.load()"] --> Limits["get_motion_limits\\nFetch joint order & bounds"]
+    Limits --> FK["compute_fk / compute_ik\\nFK & IK solving"]
+    Limits --> Col["check_collision\\nSelf & obstacle checks"]
+    Limits --> Traj["validate_trajectory\\nDiscrete limit & collision preview"]
+    FK --> Prov["Check status & provenance.confidence_level"]
+    Col --> Prov
+    Traj --> Prov
+```
+
+- **Units and ordering**: Pin a model snapshot (`model.snapshot`) first and order joint inputs strictly by `get_motion_limits().joint_names`. Units are **meters (m)**, **radians (rad)**, and **seconds (s)**.
+- **Supported groups**: Single slots (`left_arm`, `right_arm`, `body`, `head`), `both_arms`, and `whole_body`. Dual-arm inputs are ordered left then right; pass the primary goal in `target` and the right goal in the single-element list `secondary_target` (outputs map to `pose` and `secondary_pose`).
+- **Frames and static calibration**: `compute_fk` and `compute_ik` default to the model root and active TCP (falling back to the flange when no tool is active). Only static calibration is composed; dynamic TF from other timestamps is never mixed into hypothetical joint states.
+- **IK strategy**: `solver="auto"` runs adaptive damped least squares (`dls`) first and falls back to bounded projected `bfgs` from the original seed if stalled or exhausted; `"dls"` or `"bfgs"` may also be requested explicitly. Each pass runs up to `1500` iterations with default damping `0.01` and tolerances `0.0001 m` / `0.0001 rad`. Random restarts are off by default (at most three extra BFGS rounds when enabled). Non-convergence returns `NO_CONVERGENCE`.
+- **Head coupling and trajectory sampling**: When head coupling is active, yaw spans `±80°` and pitch `-23°..30°`, tightening the upper pitch bound to `14°` when `|yaw| > 40°` (violations report `head_coupling`). `validate_trajectory` requires strictly increasing timestamps and samples linear segments at steps no larger than `0.025 rad` or `0.005 m`. Missing scene declarations return `UNVERIFIABLE` (pass `scene_provided=True` for an explicitly empty scene).
+
+## Quick Start
+
+```python
+from fabot import Robot
+
+with Robot.connect() as robot:
+    model = robot.urdf.load()
+    kin = robot.kinematics
+    args = dict(group="left_arm", model_snapshot=model.snapshot)
+
+    limits = kin.get_motion_limits(**args)
+    if int(limits.status) == 0:
+        q = [
+            min(hi, max(lo, 0.0))
+            for lo, hi in zip(limits.lower_positions, limits.upper_positions)
+        ]
+        fk = kin.compute_fk(joints=q, **args)
+        if int(fk.status) == 0:
+            ik = kin.compute_ik(target=fk.pose, seed=q, solver="auto", **args)
+            print(ik.status, ik.used_solver, ik.provenance.confidence_level)
+```
+
+## API Quick Index
+
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`compute_fk`](#compute_fk) | <ApiBadge kind="command" /> | `10000 ms` | — | Compute forward kinematics for a joint vector |
+| [`compute_ik`](#compute_ik) | <ApiBadge kind="command" /> | `10000 ms` | — | Solve inverse kinematics (`auto`, `dls`, or `bfgs`) |
+| [`get_motion_limits`](#get_motion_limits) | <ApiBadge kind="command" /> | `10000 ms` | — | Query ordered joint names, joint limits, and Cartesian limits |
+| [`check_collision`](#check_collision) | <ApiBadge kind="command" /> | `10000 ms` | — | Check self-collision and root-frame scene obstacles for a pose |
+| [`validate_trajectory`](#validate_trajectory) | <ApiBadge kind="command" /> | `10000 ms` | — | Validate limits, kinematics differences, and discrete collisions along a trajectory |
+
+## Methods
+
+> Parameters after `*` are keyword-only. Every response includes `status` ([`SolveStatus`](#solvestatus)) and `provenance` ([`KinematicsProvenance`](#kinematicsprovenance)); always check both.
+
+### compute_fk
+
+<ApiMetaBar kind="command" timeout="10000 ms" />
+
+```python
+compute_fk(
+    *,
+    group: str,
+    joints: list[float],
+    base_frame: str = "",
+    tip_frame: str = "",
+    model_snapshot: str = "",
+    timeout_ms: int = 10000,
+) -> ForwardKinematicsPose
+```
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `group` | `str` | (required) | Group name such as `"left_arm"`, `"right_arm"`, `"both_arms"`, `"body"`, `"head"`, or `"whole_body"` |
+| `joints` | `list[float]` | (required) | Joint positions ordered by `get_motion_limits().joint_names` |
+| `base_frame` | `str` | `""` | Reference frame; empty defaults to `root_link` |
+| `tip_frame` | `str` | `""` | Tip frame; empty defaults to active TCP (or flange when no tool is set) |
+| `model_snapshot` | `str` | `""` | Optional snapshot pin; mismatch returns `SNAPSHOT_MISMATCH` |
+| `timeout_ms` | `int` | `10000` | Command timeout in ms |
+
+**Returns** [`ForwardKinematicsPose`](#forwardkinematicspose).
+
+### compute_ik
+
+<ApiMetaBar kind="command" timeout="10000 ms" />
+
+```python
+compute_ik(
+    *,
+    group: str,
+    target: Pose3d,
+    seed: list[float] | None = None,
+    secondary_target: list[Pose3d] | None = None,
+    base_frame: str = "",
+    tip_frame: str = "",
+    solver: str = "",
+    max_iterations: int = 1500,
+    position_tolerance_m: float = 0.0001,
+    orientation_tolerance_rad: float = 0.0001,
+    dls_damping: float = 0.01,
+    enable_random_restart: bool = False,
+    check_collision: bool = False,
+    model_snapshot: str = "",
+    timeout_ms: int = 10000,
+) -> InverseKinematicsSolution
+```
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `group` | `str` | (required) | Group to solve |
+| `target` | `Pose3d` | (required) | Primary target pose (left arm for `both_arms`) |
+| `seed` | `list[float] \| None` | `None` | Initial joint seed; omitted defaults to the legal pose closest to zero |
+| `secondary_target` | `list[Pose3d] \| None` | `None` | Single-element right-arm target for `both_arms` |
+| `base_frame` / `tip_frame` | `str` | `""` | Reference and tip frames |
+| `solver` | `str` | `""` | `"auto"` (default, `dls` then `bfgs`), `"dls"`, or `"bfgs"` |
+| `max_iterations` | `int` | `1500` | Iteration cap per pass |
+| `position_tolerance_m` | `float` | `0.0001` | Position tolerance (m) |
+| `orientation_tolerance_rad` | `float` | `0.0001` | Orientation tolerance (rad) |
+| `dls_damping` | `float` | `0.01` | Initial DLS damping |
+| `enable_random_restart` | `bool` | `False` | Allow up to three random restarts on BFGS |
+| `check_collision` | `bool` | `False` | Run collision check on the converged solution |
+| `model_snapshot` | `str` | `""` | Optional snapshot pin |
+
+**Returns** [`InverseKinematicsSolution`](#inversekinematicssolution).
+
+### get_motion_limits
+
+<ApiMetaBar kind="command" timeout="10000 ms" />
+
+```python
+get_motion_limits(
+    *,
+    group: str,
+    model_snapshot: str = "",
+    timeout_ms: int = 10000,
+) -> GroupMotionLimits
+```
+
+**Returns** [`GroupMotionLimits`](#groupmotionlimits). When runtime soft limits are unavailable, `runtime_limits_available` is `False` and dynamic limit arrays are empty.
+
+### check_collision
+
+<ApiMetaBar kind="command" timeout="10000 ms" />
+
+```python
+check_collision(
+    *,
+    group: str,
+    joint_names: list[str],
+    positions: list[float],
+    obstacles: list[Obstacle] | None = None,
+    scene_provided: bool = False,
+    check_self: bool = True,
+    model_snapshot: str = "",
+    timeout_ms: int = 10000,
+) -> CollisionReport
+```
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `group` | `str` | (required) | Group name |
+| `joint_names` | `list[str]` | (required) | Full ordered joint names for the group |
+| `positions` | `list[float]` | (required) | Joint positions matching `joint_names` |
+| `obstacles` | `list[Obstacle] \| None` | `None` | Root-frame obstacles (sphere, box, cylinder, or capsule) |
+| `scene_provided` | `bool` | `False` | Whether scene geometry was explicitly supplied (`True` for an empty scene) |
+| `check_self` | `bool` | `True` | Check whole-robot and planning self-collision |
+| `model_snapshot` | `str` | `""` | Optional snapshot pin |
+
+**Returns** [`CollisionReport`](#collisionreport). Unknown meshes, missing geometry, or empty collision pairs return `UNVERIFIABLE`.
+
+### validate_trajectory
+
+<ApiMetaBar kind="command" timeout="10000 ms" />
+
+```python
+validate_trajectory(
+    *,
+    group: str,
+    points: list[TrajectoryPoint],
+    obstacles: list[Obstacle] | None = None,
+    scene_provided: bool = False,
+    check_limits: bool = True,
+    check_collision: bool = True,
+    model_snapshot: str = "",
+    timeout_ms: int = 10000,
+) -> TrajectoryReport
+```
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `group` | `str` | (required) | Group name |
+| `points` | `list[TrajectoryPoint]` | (required) | Strictly increasing timestamped points; `velocities` may be omitted on all points or provided on every point |
+| `obstacles` | `list[Obstacle] \| None` | `None` | Root-frame scene obstacles |
+| `scene_provided` | `bool` | `False` | Set `True` when the scene is known to be empty |
+| `check_limits` | `bool` | `True` | Check position/velocity/acceleration/jerk and head-coupling limits |
+| `check_collision` | `bool` | `True` | Check discrete segment collisions |
+| `model_snapshot` | `str` | `""` | Optional snapshot pin |
+
+**Returns** [`TrajectoryReport`](#trajectoryreport).
+
+## Channels
+
+This service exposes no data channels.
+
+## Events
+
+`events` exposes the shared `fault_changed` and `lifecycle_changed` streams. For model snapshot updates, subscribe to `robot.events.model_changed` (see [Robot Entry](../robot.md#urdf) and [Model Service (Urdf)](./urdf.md#model_changed)).
+
+## Types & Enums
+
+### ConfidenceLevel
+
+| Value | Name | Criteria & Usage |
+|-------|------|------------------|
+| `0` | `UNVERIFIABLE` | Required evidence missing, or time/sampling budget exceeded; inspect `detail` |
+| `1` | `L1_GEOMETRIC` | URDF, hard limits, and available static calibration; used for offline models, older motion stacks, or when motion is stopped |
+| `2` | `L2_CONTROLLER_ALIGNED` | Verified 1.6.37 runtime model with matching config, TF generation, and live joint limits (custom tools fall back to L1) |
+| `3` | `L3_TRAJECTORY_VALIDATED` | L2 plus limits and collision enabled, scene and planning self-collision verified, and all discrete checks passed; preview only, not a hardware safety guarantee |
+
+### SolveStatus
+
+| Value | Name | Description |
+|-------|------|-------------|
+| `0` | `OK` | Solve or validation succeeded |
+| `1` | `OUT_OF_REACH` | Target outside reachable workspace |
+| `2` | `JOINT_LIMIT_VIOLATION` | Exceeds joint limits or head-coupling constraint |
+| `3` | `SINGULARITY` | Singular configuration |
+| `4` | `COLLISION` | Self-collision, scene obstacle contact, or insufficient planning clearance |
+| `5` | `NO_CONVERGENCE` | IK failed to converge within tolerance and iteration cap |
+| `6` | `INVALID_GROUP` | Unsupported group name |
+| `7` | `SNAPSHOT_MISMATCH` | `model_snapshot` differs from the active model |
+| `8` | `UNVERIFIABLE` | Missing scene, geometry, unsupported mesh, or budget exceeded |
+| `9` | `INVALID_INPUT` | Invalid vector length or non-monotonic timestamps |
+
+### KinematicsProvenance
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `model_snapshot` | `str` | Model snapshot id used for the solve |
+| `tf_generation` | `int` | TF generation observed |
+| `config_digest` | `str` | Geometric config digest |
+| `consistency` | `str` | Model consistency state |
+| `solver_id` | `str` | Solver identifier (`"pinocchio_dls"`, `"pinocchio_bfgs"`, `"analytic_waist"`) |
+| `confidence_level` | [`ConfidenceLevel`](#confidencelevel) | Result confidence level |
+
+### ForwardKinematicsPose
+
+Fields: `status` (`SolveStatus`), `pose` (`Pose3d | None`), `secondary_pose` (`Pose3d | None`), `computation_time_ms` (`float`), `provenance` (`KinematicsProvenance`), `detail` (`str | None`).
+
+### InverseKinematicsSolution
+
+Fields: `status`, `joints` (`list[float] | None`), `used_solver` (`"dls"` or `"bfgs"`), `position_error_m`, `orientation_error_rad`, `iterations`, `computation_time_ms`, `provenance`, `detail`.
+
+### GroupMotionLimits
+
+Fields: `status`, `group`, `joint_names`, `lower_positions`, `upper_positions`, `max_joint_velocities`, `max_joint_accelerations`, `max_joint_efforts`, `max_joint_jerks`, `max_linear_velocity`, `max_angular_velocity`, `max_linear_acceleration`, `max_angular_acceleration`, `runtime_limits_available` (`bool`), `provenance`.
+
+### Obstacle
+
+Root-frame obstacle geometry: `name` (`str`), `shape` (`str`: sphere, box, cylinder, or capsule), `pose` (`Pose3d`), `size` (`list[float]`: `[radius]` for sphere, full lengths `[lx, ly, lz]` for box, `[radius, length]` for cylinder/capsule).
+
+### CollisionReport
+
+Fields: `status`, `in_collision` (`bool`), `min_distance_m` (`float`), `pairs` (`list[CollisionPair]` with `link_a`, `link_b`, `distance_m`), `provenance`, `detail` (`"planning_clearance"` when planning clearance is violated).
+
+### TrajectoryPoint
+
+Fields: `time_s` (`float`), `positions` (`list[float]`), `velocities` (`list[float] | None`).
+
+### TrajectoryReport
+
+Fields: `status`, `valid` (`bool`), `detail`, `violations` (`list[TrajectoryViolation]` with `point_index`, `time_s`, `kind`, `joint_or_link`, `detail`), `provenance`.
+
+## Status, Faults & Resources
+
+- Read process state with `status()` and check `is_running()` for a running process.
+- **Concurrency & resources**: Pure read-only service; all commands are lock-free and remain available at `L1_GEOMETRIC` even while e-stop is latched.
+- **Common failures**: `SNAPSHOT_MISMATCH` means the active model changed — reload via `robot.urdf.load()`. `UNVERIFIABLE` indicates missing scene confirmation, missing collision geometry, or unverified planning files. Passing trajectory validation is a discrete preview check only and **does not grant motion authority or serve as a hardware safety guarantee**.
+
+## See Also
+
+- [Model Service (Urdf)](./urdf.md): pinned model snapshots and joint metadata
+- [Frame Service (Tf)](./tf.md): static calibration and active TCP frames
+- [Robot Entry](../robot.md): `robot.kinematics`, `robot.urdf`, and `robot.events.model_changed`
+- [Platform Services Overview](./index.md)
+- [C++ Kinematics Service](../../../cpp/reference/services/kinematics.md)

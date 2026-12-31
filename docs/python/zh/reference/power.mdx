@@ -3,7 +3,7 @@ title: 电源 Power
 status: draft
 description: 电源能力参考：电池电量、电压、电流、温度与充电状态。槽位 robot.power_1 与 robot.power_2 共用同一套只读状态袋，彼此独立。没有 Command、Operation 与数据通道。id 给出该路电源编号。
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,7 +14,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="power"
   slots={['robot.power_1', 'robot.power_2']}
   domain="power"
-  version="1.1.0"
+  version="1.2.0"
   resource="无"
   importPath="from fabot.capabilities.power import Status"
   summary="读取两路电源的电量、电压、电流、温度与充电状态。两路是同一套 API、各自独立的槽位。没有命令，也没有数据通道。"

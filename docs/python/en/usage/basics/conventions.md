@@ -2,7 +2,7 @@
 title: Time Bases and Coordinate Conventions
 status: draft
 owner: fabot-core
-updated: 2026-11-16
+updated: 2026-12-31
 ---
 
 # Time Bases and Coordinate Conventions
@@ -68,7 +68,7 @@ Camera optical frames are named `*_optical` and follow the ROS convention (+Z fo
 ## Timestamps and time bases
 
 - Every `stamp_ns` is on the **same robot time base**; never mix it with host `time.time()`.
-- Camera frames carry `clock_domain` and `clock_quality`: confirm the `clock_domain` matches before comparing timestamps across cameras. Multi-camera sync (`robot.skills.camera_sync`) requires one `clock_domain`; PTP lock state is in `SyncGroupList.ptp_locked`.
+- Camera frames carry `clock_domain` and `clock_quality`: confirm the `clock_domain` matches before comparing timestamps across cameras. Multi-camera sync (`robot.skills.frame_align`) requires one `clock_domain`; PTP lock state is in `SyncGroupList.ptp_locked`.
 - The shared-memory frame-tree snapshot carries its own `clock_domain`; a cross-domain query raises `FrameClockError`.
 - To measure client-to-robot round-trip latency use `robot.ping()`, not the difference of two `stamp_ns` values.
 

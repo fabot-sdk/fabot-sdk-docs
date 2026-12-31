@@ -2,7 +2,7 @@
 title: 安装总览
 status: draft
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-30
 ---
 
 # 安装总览
@@ -76,5 +76,5 @@ $ fabot start
 - [第一个程序（Python）](../../python/getting-started/quickstart.md)：从零跑通一个最小示例
 - [第一个 C++ 程序](../../cpp/getting-started/quickstart.md)：建 CMake 工程并连机器人
 - [连接与 Robot 入口](../../python/usage/basics/connection.md)：连接方式、超时与连接状态订阅
-- [机器人系统运维与本地控制台](../../robot-system/operations.md)：`fabot` 命令与 `fabot console` 界面
+- [机器人系统运维与本地控制台](../../robot-system/operations.md)：`fabot` 命令与 `fabot open` 界面
 - 连不上机器人或 `wait_ready` 超时时查 [故障排除](../../python/troubleshooting.md)

@@ -3,7 +3,7 @@ title: Lift
 status: draft
 description: "Lift capability reference: height, velocity/acceleration/jerk limits, default duration, absolute and relative moves, homing, and named height points. Slot robot.lift; heights are metres. The four motion Operations take resource lift (queue) with a 60 s server deadline; Commands use their own timeout_ms and do not enter that queue."
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,7 +14,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="lift"
   slots={['robot.lift']}
   domain="motion"
-  version="1.0.0"
+  version="1.2.0"
   resource="lift (queue)"
   importPath="from fabot.capabilities.lift import HeightMove, HomeMove, LiftEvent, LiftState, Status"
   summary="Drive the lift axis: read height, set velocity, acceleration, jerk, and the default duration, run absolute or relative height moves and homing, and save or recall named height points."
@@ -85,15 +85,15 @@ with Robot.connect() as robot:
 
 ### State and Limits
 
-| Entry | Kind | Default timeout | Description |
-|-------|------|-----------------|-------------|
-| [`get_height`](#get_height) | <ApiBadge kind="command" /> | `1000 ms` | Read [`LiftState`](#liftstate), including the fault code and sample time |
-| [Motion limits and default duration (8 commands)](#motion-limits-and-default-duration) | <ApiBadge kind="command" /> | `1000 ms` | Velocity, acceleration, and jerk caps, plus the `TimingMode.DEFAULT` duration |
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`get_height`](#get_height) | <ApiBadge kind="command" /> | `1000 ms` | — | Read [`LiftState`](#liftstate), including the fault code and sample time |
+| [Motion limits and default duration (8 commands)](#motion-limits-and-default-duration) | <ApiBadge kind="command" /> | `1000 ms` | — | Velocity, acceleration, and jerk caps, plus the `TimingMode.DEFAULT` duration |
 
 ### Servo, Stop, and Height Moves
 
-| Entry | Kind | Timeout / deadline | Resource | Description |
-|-------|------|--------------------|----------|-------------|
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
 | [`servo_height`](#servo_height) | <ApiBadge kind="command" /> | `timeout_ms=1000` | — | Send one height target and return the applied value |
 | [`stop`](#stop) | <ApiBadge kind="command" /> | `timeout_ms=2000` | — | Stop motion and return an [`Outcome`](./types.md) |
 | [`get_height_points`](#get_height_points) | <ApiBadge kind="command" /> | `timeout_ms=1000` | — | Read the saved height points |
@@ -106,15 +106,15 @@ with Robot.connect() as robot:
 
 ### Channel and Events
 
-| Entry | Kind | Description |
-|-------|------|-------------|
-| [`height`](#height) | <ApiBadge kind="channel" /> | Height stream; frame payload is [`LiftState`](#liftstate) |
-| [`lift_state_changed`](#events) | <ApiBadge kind="event" /> | State event; `lift_state` is a [`LiftEvent`](#liftevent) |
-| [`fault_changed`](#events) / [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | Fault-set and lifecycle changes |
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`height`](#height) | <ApiBadge kind="channel" /> | — | — | Height stream; frame payload is [`LiftState`](#liftstate) |
+| [`lift_state_changed`](#events) | <ApiBadge kind="event" /> | — | — | State event; `lift_state` is a [`LiftEvent`](#liftevent) |
+| [`fault_changed`](#events) / [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | — | Fault-set and lifecycle changes |
 
 Every Command accepts `timeout_ms` to override that call. Operations do not take `timeout_ms`. See [Commands and Operations](../usage/basics/commands-operations.md).
 
-## Methods & Operations
+## Methods
 
 > Names and defaults in the signature blocks are authoritative. Parameters after `*` are keyword-only. The proxy unwraps `Float64` to `float`. Setters return the value the controller actually applied.
 
@@ -465,7 +465,7 @@ Lightweight bag from `robot.lift.status()`, also aggregated at `robot.status().l
 | `homed` | `bool` | `False` | Homed |
 | `moving` | `bool` | `False` | Moving |
 
-## Status, Faults & Concurrency
+## Status, Faults & Resources
 
 ### Status Bag
 

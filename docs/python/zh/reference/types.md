@@ -1,11 +1,12 @@
 ---
-title: 通用类型与枚举
+title: 类型与枚举
 status: draft
+description: Python SDK 通用数据类型与枚举速查：Pose3d / Twist3d / Wrench3d / JointPositions / Outcome / Progress、标量包装表、fabot.core 传输与状态类型，以及各能力枚举索引。
 owner: fabot-core
-updated: 2026-11-16
+updated: 2026-12-31
 ---
 
-# 通用类型与枚举
+# 类型与枚举
 
 能力方法在请求与响应里复用的数据类型都定义在 `fabot.types`（可从 `fabot` 顶层导入）。它们是 FlatBuffers 对象 API 的 dataclass，字段用小写下划线写法，同时接受原样的驼峰别名（如 `frame_id` ↔ `frameId`）。
 
@@ -38,7 +39,7 @@ updated: 2026-11-16
 | 类型 | 字段 | 说明 |
 |------|------|------|
 | `JointPositions` | `positions: list[float]` | 关节角，弧度 |
-| `JointState` | `positions` / `velocities` / `efforts` / `stamp_ns` | 一次关节采样；三个数组长度一致 |
+| `JointState` | `names` / `positions` / `velocities` / `efforts` / `stamp_ns` | 按同帧名称配对位置。旧版本可能缺少名称，速度和力矩可能为空。 |
 | `Doubles` | `values: list[float]` | 标量数组；**缺省该表与空数组含义不同** |
 | `Rgb8` | `r` / `g` / `b` | 颜色，各 0–255 |
 | `Empty` | — | 空请求 |
@@ -92,3 +93,9 @@ updated: 2026-11-16
 | `CaptureEnd` / `PlaybackState` | 见文档 | [语音](./voice.md) |
 
 枚举值在 SDK 里是整型常量（定义在对应能力的 `types` 模块），`LightMode` 等部分枚举同时提供名称常量，可直接与整数比较。
+
+## 相关
+
+- [坐标系](./frames.md)：`Transform3d` 代数与坐标变换
+- [状态、故障与生命周期](../usage/data/status-faults.md)：整机与槽位健康状态模型
+- [C++ 类型与枚举](../../cpp/reference/types.md)

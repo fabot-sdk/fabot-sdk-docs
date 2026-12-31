@@ -2,43 +2,26 @@
 title: Teleop Example
 status: draft
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-29
 ---
 
 # Teleop Example
 
-The former `teleop` capability slot has been removed. Joystick teleop uses `robot.skills().joystick_teleop()`. VR teleop uses `robot.skills().vr_teleop()`.
+> Joystick and VR share a target manager. Use one input source at a time and never send concurrent SDK motion commands. Release the sticks, return to HOLD per site procedure (LB+B on the gamepad or X in VR) and verify physical standstill before switching. Unplugging, closing the page or stopping the skill cannot guarantee a stop. Use the site emergency stop in an emergency.
 
-Preview does not send motion commands. Real-robot follow is off by default. The examples below read capabilities and status, and may open a preview session. Takeover steps need on-site authorization.
-
-## Read joystick capabilities and status
+## Read joystick status
 
 ```cpp
 auto& joy = robot.skills().joystick_teleop();
-if (!joy.is_available()) {
-    return;
-}
-const auto caps = joy.get_capabilities();
-std::cout << caps.backend << ' ' << caps.mode << ' ' << caps.can_control << '\n';
-if (const auto status = joy.status()) {
-    std::cout << status->phase << '\n';
+if (joy.is_available()) {
+    if (const auto state = joy.status()) {
+        std::cout << state->phase << ' ' << state->connected << ' ' << state->driver << std::endl;
+        if (state->mode_known) {
+            std::cout << state->control_mode << ' ' << state->speed_level << std::endl;
+        }
+    }
 }
 ```
-
-## Open a joystick preview session
-
-`start` takes an `OpenSession` request. Set `backend` and `mode`.
-
-```cpp
-::fabot::joystick_teleop::OpenSession request;
-const auto caps = robot.skills().joystick_teleop().get_capabilities();
-request.backend = caps.backend;
-request.mode = caps.mode;
-auto op = robot.skills().joystick_teleop().start(request);
-const auto info = op.wait(std::chrono::seconds{15});
-```
-
-`enable` requests takeover. Real-robot follow is off by default; call it only with on-site authorization.
 
 ## Read VR capabilities and capture status
 
@@ -63,11 +46,11 @@ request.protocol_major = robot.skills().vr_teleop().get_capabilities().protocol_
 auto op = robot.skills().vr_teleop().open_session(request);
 const auto opened = op.wait(std::chrono::seconds{15});
 if (opened) {
-    robot.skills().vr_teleop().close_session(opened->session_id);
+    (void)robot.skills().vr_teleop().close_session(opened->session_id);
 }
 ```
 
-`acquire_control` and `request_follow` need on-site authorization. Onboard PICO preview needs the `xrt` platform service.
+Onboard PICO preview requires XRT. Leave `execution_path` at its default for preview.
 
 ## See also
 

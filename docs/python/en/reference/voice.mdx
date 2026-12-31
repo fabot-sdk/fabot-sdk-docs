@@ -3,7 +3,7 @@ title: Voice
 status: draft
 description: "Voice hardware reference: volume and mute, wake word, microphone capture, and speaker playback. Slot robot.voice. listen takes speaker and microphone; playback and wake-word configuration take speaker. The policy is reject. Transcription is not part of this module."
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,7 +14,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="voice"
   slots={['robot.voice']}
   domain="interaction"
-  version="1.1.0"
+  version="1.2.0"
   resource="speaker, microphone (reject)"
   importPath="from fabot.capabilities.voice import CaptureChunk, CaptureEnd, CaptureSummary, PlaybackEvent, PlaybackState, VoiceActivity, VoiceStatus, VoiceStatusApplied, WakeEvent"
   summary="Drive the voice hardware: volume, mute, wake word, one capture round, and either file playback or chunked streaming. Transcription, intent, and spoken replies are not in this module."
@@ -77,7 +77,7 @@ The URI is read on the robot, not as a file object in this process.
 
 ### Volume, Mute, and Status
 
-| Entry | Kind | Default timeout | Resource | Description |
+| Entry | Kind | Default Timeout | Resource | Description |
 |-------|------|-----------------|----------|-------------|
 | [`set_volume`](#set_volume) | <ApiBadge kind="command" /> | `3000 ms` | — | Linear gain in [0.0, 1.0] |
 | [`set_mute`](#set_mute) | <ApiBadge kind="command" /> | `1000 ms` | — | Mute, or restore the pre-mute volume |
@@ -86,8 +86,8 @@ The URI is read on the robot, not as a file object in this process.
 
 ### Wake Word and Capture
 
-| Entry | Kind | Timeout / deadline | Resource | Description |
-|-------|------|--------------------|----------|-------------|
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
 | [`set_wakeword_enabled`](#set_wakeword_enabled) | <ApiBadge kind="command" /> | `timeout_ms=1000` | — | Toggle only |
 | [`configure_wakeword`](#configure_wakeword) | <ApiBadge kind="operation" /> | `default_timeout_ms=30000` | `speaker` | Write phrase and threshold; result is [`WakewordApplied`](#wakewordapplied) |
 | [`listen`](#listen) | <ApiBadge kind="operation" /> | `default_timeout_ms=60000` | `speaker` + `microphone` | One capture round; result is [`CaptureSummary`](#capturesummary) |
@@ -95,8 +95,8 @@ The URI is read on the robot, not as a file object in this process.
 
 ### Playback, Channels, and Events
 
-| Entry | Kind | Timeout / deadline | Resource | Description |
-|-------|------|--------------------|----------|-------------|
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
 | [`play_audio`](#play_audio) | <ApiBadge kind="operation" /> | `default_timeout_ms=30000` | `speaker` | Play one URI |
 | [`begin_playback`](#begin_playback) | <ApiBadge kind="command" /> | `timeout_ms=3000` | `speaker` | Open a stream; default 16000 Hz, mono |
 | [`write_audio`](#write_audio) | <ApiBadge kind="command" /> | `timeout_ms=3000` | `speaker` | Push one PCM block; `final=True` closes the session |
@@ -104,7 +104,7 @@ The URI is read on the robot, not as a file object in this process.
 | [`audio_wake_word_detected`](#events) | <ApiBadge kind="event" /> | — | — | Wake-word hit; payload is [`WakeEvent`](#wakeevent) |
 | [`fault_changed`](#events) / [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | — | Fault set and lifecycle |
 
-## Methods & Operations
+## Methods
 
 > Parameters after `*` are keyword-only. `outcome` on a result may be empty; test it before reading `success`.
 
@@ -539,7 +539,7 @@ The methods fill these from their parameters. Defaults:
 
 </ApiDetails>
 
-## Status, Faults & Concurrency
+## Status, Faults & Resources
 
 ### Status Bag
 

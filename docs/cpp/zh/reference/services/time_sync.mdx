@@ -1,0 +1,137 @@
+---
+title: 时间同步服务
+status: draft
+description: robot.services().time_sync() — 查询时钟域、PTP 锁定状态、偏移与不确定度。
+owner: fabot-core
+updated: 2026-12-31
+---
+
+import { ApiBadge, ApiHeader } from '@theme';
+
+# 时间同步服务
+
+<ApiHeader
+  id="fabot_time_sync"
+  slots={['robot.services().time_sync()']}
+  domain="service"
+  version="1.2.0"
+  importPath="#include <fabot/services.hpp>"
+  summary="查询时钟域、PTP 锁定状态、偏移与不确定度。"
+  traits={[{ label: 'TimeSyncServiceHandle', kind: 'property' }]}
+/>
+
+## 核心概念与工作模型
+
+> 自 1.2.0-alpha.4 起
+
+`robot.services().time_sync()` — 查询时钟域、PTP 锁定状态、偏移与不确定度。
+
+```mermaid
+flowchart LR
+    S["robot.services().time_sync()"] --> A["status / is_running"]
+    S --> B["start / stop / restart"]
+    S --> C["TimeSyncConfig"]
+```
+
+## 快速上手
+
+```cpp
+auto& svc = robot.services().time_sync();
+const auto state = svc.status();
+const auto clock_state = svc.get_state();
+```
+
+## API 速查索引
+
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`get_state`](#get_state) | <ApiBadge kind="command" /> | 3000 ms | — | 读取时间同步状态 |
+| [`start`](#start) / [`stop`](#stop) / [`restart`](#restart) | <ApiBadge kind="command" /> | — | — | 启停与重启 |
+| [`status`](#status) / [`is_running`](#is_running) | <ApiBadge kind="command" /> | — | — | 进程状态 |
+| [`get_config`](#get_config) / [`set_config`](#set_config) / [`edit_config`](#edit_config) | <ApiBadge kind="command" /> | — | — | TimeSyncConfig |
+
+## 方法
+
+需要连同依赖启动时用 `start(true)`。确认下游影响后可用 `stop(true)` 级联停止。返回操作回执后检查最终结果。
+
+### get_state
+
+读取时间同步状态
+
+```cpp
+[[nodiscard]] ::fabot::time_sync::TimeSyncState get_state(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+`clock_domain`, `ptp_locked`, `offset_ns`, `uncertainty_ns` 分别表示时钟域、锁定状态、偏移和不确定度，后两项单位为纳秒。
+
+### start
+
+```cpp
+void start();
+```
+
+### stop
+
+```cpp
+void stop();
+```
+
+### restart
+
+```cpp
+void restart();
+```
+
+### status
+
+```cpp
+fabot::client::ServiceState status() const;
+```
+
+### is_running
+
+```cpp
+bool is_running() const;
+```
+
+### get_config
+
+```cpp
+TimeSyncConfig get_config() const;
+```
+
+### set_config
+
+```cpp
+void set_config(const TimeSyncConfig& config) const;
+```
+
+### edit_config
+
+```cpp
+void edit_config(const std::function<void(TimeSyncConfig&)>& change) const;
+```
+
+## 数据通道
+
+无 SDK 数据通道。
+
+## 事件
+
+无专用业务事件。
+
+## 数据类型与枚举
+
+### TimeSyncConfig
+
+`time_sync` → `pmc_enabled, pmc_domain, lock_offset_threshold_ns, poll_interval_ms`
+
+## 状态、故障与资源并发
+
+所有服务句柄均提供 `start()`、`stop()`、`restart()`、`status()` 和 `is_running()`。启停仍受依赖和联锁检查约束。
+
+## 相关
+
+- [平台服务](./index.md)
+- [Manager](../manager.md)

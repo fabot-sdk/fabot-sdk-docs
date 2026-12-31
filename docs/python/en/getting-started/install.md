@@ -2,7 +2,7 @@
 title: Installing the Python SDK
 status: draft
 owner: fabot-core
-updated: 2026-12-16
+updated: 2026-12-29
 ---
 
 # Installing the Python SDK
@@ -44,7 +44,8 @@ These are installed by pip automatically:
 
 | Dependency | Constraint | Purpose |
 |------------|-----------|---------|
-| `flatbuffers` | Exactly pinned (`==23.5.26`) | Serialization of requests, responses and channel frames |
+| `flatbuffers` | Exactly pinned (`==25.12.19`) | Serialization of requests, responses and channel frames |
+| `iceoryx2` | `==0.10.1` | Installed by default on Linux x86_64 for local shared memory transport |
 | `eclipse-zenoh` | Exactly pinned (`==1.6.2`) | Communication with the robot control plane; must stay in the same version family as the robot side |
 | `PyYAML` | Not pinned | Configuration file I/O (`from_yaml` / `to_yaml`) |
 

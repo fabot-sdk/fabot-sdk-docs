@@ -3,7 +3,7 @@ title: Screen
 status: draft
 description: "Screen capability reference: three-layer display model (background media, text overlay, battery bar), complete Command signatures and semantics, ScreenStatus / ScreenContent definitions, plus status bag, events, faults, and display resource queuing."
 owner: fabot-core
-updated: 2026-12-16
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,7 +14,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="screen"
   slots={['robot.screen']}
   domain="screen"
-  version="1.1.0"
+  version="1.2.0"
   resource="display (queue)"
   importPath="from fabot.capabilities.screen import ScreenContent, ScreenStatus, ScreenStatusApplied, Status, Activity"
   summary="Controls the robot face screen across three independent layers — mutually exclusive background media (idle / image / video), text overlay, and bottom battery bar — with full snapshot and status-bag queries."
@@ -26,7 +26,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   ]}
 />
 
-## Core Concepts & Display Model
+## Core Concepts & Working Model
 
 The face screen is composed of **three independent visual layers**. Updating one layer does not implicitly clear the others:
 
@@ -77,8 +77,8 @@ with Robot.connect() as robot:
 
 ## API Quick Index
 
-| Entry | Kind | Default timeout | Resource | Summary |
-|-------|------|-----------------|----------|---------|
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
 | [`show_text`](#show_text) | <ApiBadge kind="command" /> | `1000 ms` | `display` | Set or clear text overlay (`""` hides it) |
 | [`show_image`](#show_image) | <ApiBadge kind="command" /> | `3000 ms` | `display` | Display and hold an image |
 | [`play_video`](#play_video) | <ApiBadge kind="command" /> | `3000 ms` | `display` | Start video playback (loops by default, returns immediately) |
@@ -286,7 +286,7 @@ Lightweight status bag returned by `robot.screen.status()` (`Activity` is a `Str
 |-------|------|---------|-------------|
 | `activity` | `Activity` (`str`) | `Activity.Idle` (`"idle"`) | Values: `Activity.Idle` (`"idle"`), `Activity.Image` (`"image"`), `Activity.Video` (`"video"`) |
 
-## Status, Faults & Concurrency
+## Status, Faults & Resources
 
 ### Resource Locking
 

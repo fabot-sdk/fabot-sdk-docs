@@ -3,7 +3,7 @@ title: ROS 2 服务 Ros2
 status: draft
 description: C++ ROS 2 服务参考。图查询双重载、话题、参数与 send_goal。send_goal 占用 goal，策略 queue，时限 30000 ms，可取消。入口 robot.services().ros2()。
 owner: fabot-core
-updated: 2026-12-16
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,7 +14,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="fabot_ros2"
   slots={['robot.services().ros2()']}
   domain="service"
-  version="0.1.0"
+  version="1.2.0"
   resource="goal (queue)"
   importPath="#include <fabot/services.hpp>"
   summary="fabot::Ros2ServiceHandle 继承 FabotRos2Proxy。便捷重载返回展开后的值，request 重载返回包装类型。句柄上的 get_config / set_config 使用 Ros2Config，set_config 返回 void。"

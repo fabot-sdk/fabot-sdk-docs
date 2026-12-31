@@ -2,7 +2,7 @@
 title: Commands & Operations
 status: draft
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-29
 ---
 
 # Commands & Operations
@@ -109,7 +109,7 @@ Operations on the same resource follow the declared policy:
 | Policy | Behaviour |
 |--------|-----------|
 | `queue` | New tasks queue behind the running one (arm, chassis navigation, motion control, gripper, hand, body, head, camera open/close) |
-| `reject` | Fail immediately while the resource is busy (joystick teleop session, voice capture and playback) |
+| `reject` | Fail immediately while the resource is busy (opening a VR session, voice capture and playback) |
 
 Ownership and policy are listed in each capability page's Resources section. Under `reject`, a rejected call raises `ResourceConflict` at the call site.
 
@@ -118,7 +118,7 @@ Ownership and policy are listed in each capability page's Resources section. Und
 - `cancel()` is **best effort**: whether a running task can be interrupted is up to the server; on success the state becomes `Canceled`.
 - The task may have finished first: inspect the returned snapshot's `state`; if it is already `Succeeded` / `Failed`, the task completed before the cancel landed.
 - Tasks run on the robot; the SDK handle is only an observation and control surface, and dropping it does not affect the server-side task.
-- Voice `listen()` / `play_audio()` and the joystick skill `robot.skills.joystick_teleop.start(...)` exist as session-style Operations: cancelling one ends the session.
+- Joystick `start()` is a synchronous Command. VR `open_session` is an Operation. After it succeeds, use `close_session` to end the session.
 
 ## Timeouts and budgets
 
@@ -127,7 +127,7 @@ Do not confuse the four time concepts:
 | Concept | Where | Meaning |
 |---------|-------|---------|
 | Command timeout | `timeout_ms` | Wait budget for one request/response |
-| Operation default budget | per capability (for example 180 s chassis navigation, 60 s motion control, 45 s teleop) | Server-side ceiling for the task; it ends automatically |
+| Operation default budget | per capability (for example 180 s chassis navigation, 60 s motion control, 5 s to open a VR session) | Server-side ceiling for the task; it ends automatically |
 | Motion `duration` | method parameter | The planned trajectory time (s); only takes effect with `mode=TimingMode.DURATION` and must be > 0 |
 | Motion `velocity` / `acceleration` / `jerk` | method parameter | Constraints under `mode=TimingMode.VELOCITY`; the solved duration is a lower bound |
 | Arrival wait `wait_timeout` | method parameter | The arrival wait budget: an **extra** wait on top of the planned time for arms / torso / head / whole-body motion; for the gripper / hand / lift / chassis there is no planned time, so it **is** the total budget. `0` keeps the default policy |

@@ -1,0 +1,370 @@
+---
+title: 场景管理 Scenarios
+status: draft
+description: 管理本机场景版本，预览部署差异，切换或恢复整机配置。
+owner: fabot-core
+updated: 2026-12-31
+---
+
+import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
+
+# 场景管理 Scenarios
+
+<ApiHeader
+  id="scenarios"
+  slots={['robot.scenarios()']}
+  domain="core"
+  version="1.2.0"
+  importPath="#include <fabot/robot.hpp>"
+  summary="管理本机场景版本，预览部署差异，切换或恢复整机配置。"
+  traits={[{ label: "10 个方法", kind: "command" }]}
+/>
+
+## 核心概念与工作模型
+
+> 1.2.0-alpha.5 之后的开发版本 · 首次安装会创建并关联「默认场景」v1，不会启动业务。升级保留已有场景和关联，删除默认场景后不会自动补建。按 ID 和版本识别场景，并处理未关联状态。
+
+> **版本提示**　切换栈和重新应用适用于 1.2.0-alpha.3。旧版的独立预览方法已合并到 `update`、`activate`、`restore`。
+
+`robot.scenarios()` 需要支持 `SCENARIOS` 的 Manager v2 和非 Mock 连接。场景库保存版本，`current()` 读取现场状态。编辑场景默认只写库，切换部署用 `activate`。
+
+```mermaid
+flowchart LR
+    list --> get --> activate
+    create --> update --> activate
+    activate --> current --> restore
+```
+
+## 快速上手
+
+以下示例只预览库中第一个场景，不改变部署。
+
+```cpp
+using S = fabot::Robot::Scenarios;
+auto sc = robot.scenarios();
+auto library = sc.list();
+if (!library.scenes.empty()) {
+    S::ActivateOptions opts;
+    opts.dry_run = true;
+    auto preview = sc.activate(library.scenes.front(), opts);
+    if (preview.plan) {
+        const auto& plan = *preview.plan;
+        std::cout << plan.changes.size() << " changes, "
+                  << plan.conflicts.size() << " conflicts, "
+                  << plan.blocked.size() << " blocked" << std::endl;
+    }
+}
+```
+
+## API 速查索引
+
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`list`](#list) | <ApiBadge kind="command" /> | 客户端默认 | — | 列出场景和库代次 |
+| [`current`](#current) | <ApiBadge kind="command" /> | 客户端默认 | — | 检查现场配置与运行态 |
+| [`get`](#get) | <ApiBadge kind="command" /> | 客户端默认 | — | 读取指定版本 |
+| [`create`](#create) | <ApiBadge kind="command" /> | 客户端默认 | — | 创建场景 |
+| [`update`](#update) | <ApiBadge kind="command" /> | 客户端默认 | — | 修改场景或现场配置 |
+| [`remove`](#remove) | <ApiBadge kind="command" /> | 客户端默认 | — | 删除场景并返回新库代次 |
+| [`activate`](#activate) | <ApiBadge kind="command" /> | 客户端默认 | — | 切换场景，可同时启动业务 |
+| [`switch_stack`](#switch_stack) | <ApiBadge kind="command" /> | 客户端默认 | — | 从旧到新查询已生效的切换点 |
+| [`reapply_current`](#reapply_current) | <ApiBadge kind="command" /> | 客户端默认 | — | 重新应用关联版本，修复漂移并保留切换栈 |
+| [`restore`](#restore) | <ApiBadge kind="command" /> | 客户端默认 | — | 撤回上次切换 |
+| [`switch_to`](#switch_to) | <ApiBadge kind="command" /> | — | — | 切换基础场景，等同于替换式 `activate`。 |
+| [`history`](#history) | <ApiBadge kind="command" /> | — | — | 查询生效的切换点，兼容 `switch_stack`。 |
+| [`enter`](#enter) | <ApiBadge kind="command" /> | — | — | 在运行中的业务上增加临时模块需求和参数。仅准备模块，不启动采集或跟随。 |
+| [`exit`](#exit) | <ApiBadge kind="command" /> | — | — | 按实例释放需求。保留原有部署、手动启动以及其他实例仍在使用的模块。 |
+
+## 方法
+
+以下类型均位于 `Robot::Scenarios` 下。`timeout` 为毫秒，零值采用客户端默认超时。
+
+### 查询与编辑
+
+#### list
+
+<ApiMetaBar kind="command" />
+
+```cpp
+struct ListOptions {
+    bool include_activity{false};
+    Timeout timeout{};
+};
+List list() const;
+List list(const ListOptions& options) const;
+```
+
+设置 `include_activity` 后，`activity` 包含最近最多 128 条记录。
+
+#### current
+
+<ApiMetaBar kind="command" />
+
+```cpp
+struct CurrentOptions {
+    bool include_meta{false};
+    std::vector<std::pair<std::string, std::string>> module_configs;
+    Timeout timeout{};
+    Names config_for{};
+};
+State current() const;
+State current(const CurrentOptions& options) const;
+```
+
+开启 `include_meta` 获取 `catalog` 和 `inventory`。用 `module_configs` 指定要查询的模块键与适配器名称对。
+
+#### get
+
+<ApiMetaBar kind="command" />
+
+```cpp
+struct GetOptions {
+    std::optional<std::uint64_t> version;
+    Timeout timeout{};
+};
+Scene get(const Target& target) const;
+Scene get(const Target& target, const GetOptions& options) const;
+```
+
+传名称或 ID 默认取最新版，也可指定 `version` 或传版本引用。
+
+#### create
+
+同一份描述既可保存为场景，也可直接临时进入。 `Scene create(const Spec& spec, Timeout timeout = {}) const;`
+
+<ApiMetaBar kind="command" />
+
+```cpp
+struct CreateOptions {
+    std::string name;
+    std::optional<Target> base;
+    std::optional<Modules> modules;
+    Values values;
+    std::optional<std::string> description;
+    Timeout timeout{};
+    Config config{};
+};
+Scene create(const CreateOptions& options) const;
+```
+
+用 `base` 从已有场景派生，或直接指定 `modules` 和 `values`。
+
+#### update
+
+`staged` 与 `deferred` 等价。双方支持分块传输时，大场景自动分块，编码上限 2 MiB。传输失败不会自动重试写入。
+
+<ApiMetaBar kind="command" />
+
+```cpp
+struct UpdateOptions {
+    std::optional<std::string> name;
+    Values values;
+    Names unset_values;
+    std::optional<Modules> modules;
+    Names unset_modules;
+    bool replace{false};
+    std::optional<std::string> description;
+    std::optional<std::string> change_note;
+    ApplyMode apply{ApplyMode::kDefault};
+    std::optional<State> base_state;
+    bool dry_run{false};
+    std::optional<Plan> plan;
+    bool confirm_empty{false};
+    std::string request_id;
+    Timeout timeout{};
+    Config config{};
+};
+Result update(const std::optional<Target>& target, const UpdateOptions& options) const;
+```
+
+默认增量合并，用 `unset_values` / `unset_modules` 删除覆盖项，`replace` 开启整份替换。`apply` 的 `ApplyMode::kNone` / `kDeferred` / `kImmediate` 分别表示只写库、延后生效、立即生效。指定场景默认只写库，此时不能预览。直接修改现场配置时传 `std::nullopt` 作为目标，默认延后生效。
+
+#### remove
+
+<ApiMetaBar kind="command" />
+
+```cpp
+struct RemoveOptions {
+    std::optional<std::uint64_t> version;
+    Timeout timeout{};
+};
+std::uint64_t remove(const Target& target) const;
+std::uint64_t remove(const Target& target, const RemoveOptions& options) const;
+```
+
+删除前用 `get` 核对目标版本。返回值是库代次。
+
+### 切换与恢复
+
+#### activate
+
+默认 `switch_kind="replace"`，临时切入用 `"push"`。`mode="staged"` 暂存，默认 `"immediate"` 立即应用。连续暂存仅在最终应用时产生一次切换记录。
+
+<ApiMetaBar kind="command" />
+
+```cpp
+struct ActivateOptions {
+    std::optional<std::uint64_t> version;
+    bool start{false};
+    bool wait{false};
+    bool dry_run{false};
+    std::optional<Plan> plan;
+    bool confirm_empty{false};
+    std::string request_id;
+    Timeout timeout{};
+    std::string mode{"immediate"}, switch_kind{"replace"};
+};
+Result activate(const Target& target) const;
+Result activate(const Target& target, const ActivateOptions& options) const;
+```
+
+开启 `start` 同时启动业务。开启 `wait` 等待切换或启动完成，检查返回的 `runtime`。
+
+#### switch_stack
+
+从旧到新查询已生效的切换点。
+
+```cpp
+std::vector<SwitchCheckpoint> switch_stack(Timeout timeout = {}) const;
+```
+
+#### reapply_current
+
+重新应用关联版本，修复漂移并保留切换栈。
+
+```cpp
+Result reapply_current() const;
+Result reapply_current(const ActivateOptions& options) const;
+```
+
+#### restore
+
+默认返回上一层。指定 `checkpoint_id` 会同时弹出该层及以上记录。预览检查 `external_edits`，默认 `exact` 恢复快照，`preserve_external` 保留外部变更并复核依赖。
+
+<ApiMetaBar kind="command" />
+
+```cpp
+struct RestoreOptions {
+    bool wait{false};
+    bool dry_run{false};
+    std::optional<Plan> plan;
+    bool confirm_empty{false};
+    std::string request_id;
+    Timeout timeout{};
+    std::string mode{"immediate"}, strategy{"exact"}, checkpoint_id;
+};
+Result restore() const;
+Result restore(const RestoreOptions& options) const;
+```
+
+先用 `dry_run` 检查恢复范围，再用同一方法传回恢复计划。
+
+### 基础配置与临时实例
+
+1.2.0-alpha.5 之后的开发版本
+
+
+#### switch_to
+
+切换基础场景，等同于替换式 `activate`。
+
+```cpp
+[[nodiscard]] Result switch_to(const Target& target) const;
+[[nodiscard]] Result switch_to(const Target& target, const ActivateOptions& options) const;
+```
+
+#### history
+
+查询生效的切换点，兼容 `switch_stack`。
+
+```cpp
+[[nodiscard]] std::vector<SwitchCheckpoint> history(Timeout timeout = {}) const;
+```
+
+#### enter
+
+在运行中的业务上增加临时模块需求和参数。仅准备模块，不启动采集或跟随。
+
+```cpp
+[[nodiscard]] Session enter(const Spec& spec) const;
+[[nodiscard]] Session enter(const Target& target) const;
+[[nodiscard]] Session enter(const Spec& spec, const EnterOptions& options) const;
+[[nodiscard]] Session enter(const Target& target, const EnterOptions& options) const;
+[[nodiscard]] SessionPreview enter(const Spec& spec, const PreviewOptions& options) const;
+[[nodiscard]] SessionPreview enter(const Target& target, const PreviewOptions& options) const;
+[[nodiscard]] Session enter(const SessionPlan& plan) const;
+[[nodiscard]] Session enter(const SessionPlan& plan, const SessionOptions& options) const;
+```
+
+#### exit
+
+按实例释放需求。保留原有部署、手动启动以及其他实例仍在使用的模块。
+
+```cpp
+OperationReceipt exit(const SessionRef& ref) const;
+OperationReceipt exit(const SessionRef& ref, const ExitOptions& options) const;
+OperationReceipt exit(const SessionPlan& plan) const;
+OperationReceipt exit(const SessionPlan& plan, const ExitOptions& options) const;
+[[nodiscard]] SessionPreview exit(const SessionRef& ref, const PreviewOptions& options) const;
+```
+
+预览后检查阻塞项和配置差异。若需重配正在运行的模块，必须提交原计划。未绑定的实例在 SDK 断连后仍保留，请显式退出。`restore()` 回退基础配置，不能释放临时实例。
+
+```cpp
+using Scenarios = fabot::Robot::Scenarios;
+auto scenes = robot.scenarios();
+Scenarios::Spec spec;
+spec.name = "Alignment";
+spec.modules = {"skills/fabot_frame_align"};
+spec.config.set("skills/fabot_frame_align", {"alignment", "fps"}, 60);
+const auto preview = scenes.enter(spec, Scenarios::PreviewOptions{});
+```
+
+确认后用 `auto job = scenes.enter(preview.plan);` 进入，结束后调用 `scenes.exit(job)`。在 `current().temporary` 查看实例。`config` 按模块、域和字段嵌套。同一字段不能同时通过 `values` 指定。临时可改字段以当前目录为准。 `CurrentOptions::include_meta` → `catalog.temporary_fields`
+
+## 数据通道
+
+无独立通道。使用 `current()` 读取最新状态。
+
+## 事件
+
+使用 `list` 的 `include_activity` 选项查询近期操作。
+
+## 数据类型与枚举
+
+`values` 中的配置项使用原生值。用 `Scenarios::Value::live()` 沿用现场值。模块开关接受布尔值或 `on`、`off`、`auto`、`keep`。
+
+设备序列号按字符串填写，以保留前导零。
+
+### Scene
+
+`id` 和 `version` 确定版本，`base` 指向父版本。`values` 保存本版本的覆盖项，`inherited` 列出继承值。模块成员的 `adapter`、`required`、`removed` 分别指定适配器、是否必需、是否移除继承的成员。
+
+### State
+
+`scene` 是当前关联版本，`drift` 列出偏离项，`pending` 列出待生效的模块。按现场状态编辑时，可将读到的状态作为 `update` 的 `base_state`。
+
+### Result
+
+常用字段为 `committed`, `saved`, `scene`, `plan`, `request_id`, `runtime`。
+
+### Plan
+
+常用字段为 `changes`, `affected`, `added`, `removed`, `rebound`, `conflicts`, `blocked`, `confirm_empty`。
+
+### RuntimeState
+
+常用字段为 `phase`, `desired_running`, `ready`, `required`, `waiting`, `blocker`。
+
+### Receipt
+
+常用字段为 `manager`, `token`, `request_id`, `revision`, `scene`, `restored`, `immediate`, `runtime`。
+
+## 状态、故障与资源并发
+
+设置 `dry_run` 只生成计划。核对 `changes` 和受影响模块，处理 `conflicts`、`blocked` 后重新预览。确认时关闭 `dry_run`，把原计划传给同一方法的 `plan`。只有明确要清空全部受管模块时才设置 `confirm_empty`。省略计划会直接预览并提交。保留 `request_id`，用 [Manager 的 result](./manager.md#result) 查询回执。
+
+## 相关
+
+- [整机配置](./configuration.md)
+- [监督与部署](./manager.md)

@@ -1,14 +1,18 @@
 ---
-title: 核心类型与枚举
+title: 类型与枚举
 status: draft
 description: fabot C++ SDK 的结构体与枚举字段参考：RobotState 双轴状态、EstopState、SlotHealth、StatusBag、LogRecord、MetricRecord、PingReport、SelfCheckReport、ObsStore，以及 RobotStatus 与 RobotFaults 的槽位布局。
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
-# 核心类型与枚举
+# 类型与枚举
 
 本页给出 `fabot::client` 命名空间下的结构体与枚举字段，供查表用。头文件：`fabot_client_cpp/types.hpp`。
+
+## JointState
+
+`names` 与 `positions` 按同一份样本配对。旧版本可能缺少名称，`velocities` 和 `efforts` 在没有相应反馈时可能为空。
 
 ## 状态轴
 

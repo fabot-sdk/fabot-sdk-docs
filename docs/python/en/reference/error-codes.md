@@ -1,8 +1,9 @@
 ---
 title: Diagnostic Codes
 status: draft
+description: Python SDK 32-bit diagnostic code reference — domain / module / reason bit layout, domain and module tables, localized text lookup via Catalogs, handling strategy and troubleshooting map.
 owner: fabot-core
-updated: 2026-11-16
+updated: 2026-12-30
 ---
 
 # Diagnostic Codes
@@ -155,3 +156,11 @@ The full retry and idempotency rules are in [Concurrency, Threading and Safety](
 :::note The reason table evolves with the platform
 The domain/module allocation above is stable; individual reasons are added over time. For codes not listed here, trust what `Catalogs` returns. If it returns no text, your SDK is older than the platform — see [Version Compatibility](../../robot-system/compatibility.md).
 :::
+
+`0x010E0005` identifies an unsupported operation. The code alone cannot identify the arm model. For [arm enable](./arm.md#get_enable) queries and changes, the remote condition `rokae_arm_enable_unsupported` identifies a Rokae driver restriction. Retrying will not help.
+
+## See Also
+
+- [Catalogs](./catalogs.md): localized text lookup for diagnostic codes, logs and metrics
+- [Error Handling](../usage/diagnostics/errors.md): exception hierarchy and retry guidance
+- [C++ Diagnostic Codes](../../cpp/reference/error-codes.md)

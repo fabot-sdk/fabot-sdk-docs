@@ -2,7 +2,7 @@
 title: 故障排除
 status: draft
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-30
 ---
 
 # 故障排除
@@ -99,7 +99,7 @@ for snap in op.events(poll_timeout_ms=200, timeout_ms=30000):
 1. 确认触发状态与来源：`robot.estop.status()` 返回 `EstopState`（`asserted` / `reason` / `source_id`）；`robot.status().is_estopped` 为 `True`。急停变化也可通过 `robot.events.estop_changed` 订阅。
 2. 解除闩锁：确认现场安全后调用 `robot.estop.release(reason="...")`。
 3. 确认已脱离急停：再查 `robot.status()`，确认 `mode` 不再是 `Estopped`。若 `release` 后仍为 `Estopped`，按 `EstopState.reason` / `source_id` 定位仍保持急停的来源。
-4. 检查遗留故障：`robot.faults()` 查看急停期间记录的故障（每条 `FaultState` 的 `code` / `severity`）；对业务用到的槽位查 `lifecycle()` / `health()`，确认生命周期回到 `Active`、健康度正常后再继续下发任务。
+4. 检查遗留故障：`robot.faults()` 查看急停期间记录的故障（每条 `FaultState` 的 `code` / `severity`）；对业务用到的槽位查 `lifecycle()` / `health()`，确认生命周期回到 `Active`、健康度正常后再继续下发任务。若急停解除后 `fabot start` 仍等待 `fabot_motion` / `fabot_ocs2`，请检查 `fabot obs logs --unit fabot_recovery_strategy` 是否有 `waist_power_timeout` 并排查腰部供电与 CAN 接口，切勿跳过探测或重启 Manager 清锁。
 
 ```python
 from fabot import Robot

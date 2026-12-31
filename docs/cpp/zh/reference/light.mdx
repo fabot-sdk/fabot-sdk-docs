@@ -3,7 +3,7 @@ title: 灯效 Light
 status: draft
 description: C++ 灯效能力参考：LightProxy 五条 Command 的便捷重载与 request 结构体重载、灯带四字段模型、LightStatus / LightMode 定义。没有资源锁，也没有带字段的状态袋。Python 的 get_state 别名在 C++ 代理上不存在。
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,7 +14,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="light"
   slots={['robot.light()']}
   domain="light"
-  version="1.1.0"
+  version="1.2.0"
   resource="无"
   importPath="#include <fabot/capabilities/light/light_proxy.hpp>"
   summary="fabot::light::LightProxy 控制灯带的模式、颜色、亮度与动画周期。每条 Command 都提供便捷参数重载与 request 结构体重载。"

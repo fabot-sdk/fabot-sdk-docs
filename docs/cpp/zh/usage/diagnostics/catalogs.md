@@ -2,7 +2,7 @@
 title: 文本目录
 status: draft
 owner: fabot-core
-updated: 2026-12-17
+updated: 2026-12-30
 ---
 
 # 文本目录
@@ -33,7 +33,7 @@ const auto report = fabot::format_diagnostic(error, "zh-CN");
 ## 三条替代路径
 
 1. **查公开码表**：诊断码结构与域 / 模块划分与 Python 相同，开发期对照 [诊断码参考](../../reference/error-codes.md) 与 [Python 文本目录](../../../python/reference/catalogs.md)。
-2. **在机器人主机上查**：`fabot doctor`、`fabot logs` 与本地控制台都会渲染文本，见 [机器人系统运维](../../../robot-system/operations.md)。
+2. **在机器人主机上查**：`fabot doctor`、`fabot obs logs` 与本地控制台都会渲染文本，见 [机器人系统运维](../../../robot-system/operations.md)。
 3. **应用侧自建表**：按用到的码维护一张 `switch`，以 `code` 为键而不要匹配 `message`。
 
 ```cpp

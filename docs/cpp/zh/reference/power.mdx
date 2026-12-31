@@ -3,7 +3,7 @@ title: 电源 Power
 status: draft
 description: C++ 电源能力参考：两路电源只有状态袋，经 robot.status() 的 power_1 / power_2 读取电量、电压、电流、温度与充电状态。没有 Command、Operation 与数据通道。C++ 代理没有 id()。
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,7 +14,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="power"
   slots={['robot.power_1()', 'robot.power_2()']}
   domain="power"
-  version="1.1.0"
+  version="1.2.0"
   resource="无"
   importPath="#include <fabot/capabilities/power/power_status.hpp>"
   summary="两路电源只发布只读状态。电量、电压、电流、温度与充电状态从 robot.status() 的 power_1 与 power_2 读取。没有命令，也没有数据通道。"
@@ -22,7 +22,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
     { label: '无 Command', kind: 'neutral' },
     { label: '无 Operation', kind: 'neutral' },
     { label: '无 Channel', kind: 'neutral' },
-    { label: '支持状态袋', kind: 'property' },
+    { label: '支持 get_slot_status()', kind: 'property' },
   ]}
 />
 

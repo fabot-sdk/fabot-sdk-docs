@@ -2,7 +2,7 @@
 title: Fabot SDK Documentation
 status: draft
 owner: fabot-core
-updated: 2026-12-25
+updated: 2026-12-31
 head:
   - - meta
     - httpEquiv: refresh
@@ -20,7 +20,7 @@ The fabot SDK is a client development kit for integrators. It runs inside your a
 
 Both talk to the robot control plane over Zenoh native plus FlatBuffers and **do not depend on ROS**, so they run on any host that meets the dependencies. The software on the robot host that provides the control plane (the **robot system**) normally ships with the robot; its install, configuration and on-site operations have their own pages.
 
-This site documents SDK **1.2.0-dev.19**. When it disagrees with your installation, `fabot.__version__` / `Robot::sdk_version()` wins — see [Version Compatibility](./robot-system/compatibility.md).
+This site documents SDK **1.2.0-alpha.5**. When it disagrees with your installation, `fabot.__version__` / `Robot::sdk_version()` wins — see [Version Compatibility](./robot-system/compatibility.md).
 
 ## Pick your language
 
@@ -64,7 +64,7 @@ with Robot.connect("127.0.0.1", 7557) as robot:   # on the same host: Robot.conn
 ```
 
 ```console
-1.2.0-dev.19 1.2.0-dev.19
+1.2.0-alpha.5 1.2.0-alpha.5
 ```
 
 The C++ equivalent (`connect` returns `Future<Result<Robot>>`):
@@ -90,7 +90,7 @@ What the SDK connects to is the **robot system** on the robot host: it provides 
 | [Install & Upgrade](./robot-system/install.md) | Release contents, install, standby-slot upgrade and rollback, uninstall |
 | [Configuration](./robot-system/config.md) | Config sources, ports and environment variables, first-boot setup |
 | [Version Compatibility](./robot-system/compatibility.md) | Checking both versions, reading a version number |
-| [Operations & Local Console](./robot-system/operations.md) | The `fabot` command and the `fabot console` UI |
+| [Operations & Local Console](./robot-system/operations.md) | The `fabot` command and the `fabot open` UI |
 
 ## Where the two SDKs differ
 

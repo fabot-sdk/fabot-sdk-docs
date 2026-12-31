@@ -1,20 +1,20 @@
 ---
-title: ROS 2 Service Ros2
+title: ROS 2 Service (Ros2)
 status: draft
 description: "ROS 2 service reference: graph queries, topics, service calls, parameters, and send_goal. send_goal holds goal with policy queue, a 30000 ms deadline, and cancellation. Entry point robot.services.ros2."
 owner: fabot-core
-updated: 2026-12-16
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
 
-# ROS 2 Service Ros2
+# ROS 2 Service (Ros2)
 
 <ApiHeader
   id="fabot_ros2"
   slots={['robot.services.ros2']}
   domain="service"
-  version="0.1.0"
+  version="1.2.0"
   resource="goal (queue)"
   importPath="from fabot.services.ros2 import Ros2Config"
   summary="Graph access for the managed fabot_ros2 process: nodes, topics, services, actions, and parameters, plus publish, subscribe, service calls, and a cancellable send_goal. Process control and the node-name config live on the same handle."
@@ -26,7 +26,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   ]}
 />
 
-## Core Concepts & Graph Model
+## Core Concepts & Working Model
 
 `robot.services.ros2` is a `Ros2ServiceHandle`. Graph queries and topic I/O are short commands. `send_goal` is a long-running operation. Process start and stop are platform control and do not hold `goal`.
 
@@ -60,8 +60,8 @@ with Robot.connect() as robot:
 
 ## API Quick Index
 
-| Entry | Kind | Default timeout | Resource | Description |
-|------|------|----------|--------|------|
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
 | [`list_nodes`](#list_nodes) | <ApiBadge kind="command" /> | `3000 ms` | — | List nodes |
 | [`node_info`](#node_info) | <ApiBadge kind="command" /> | `3000 ms` | — | Node endpoints |
 | [`list_topics`](#list_topics) | <ApiBadge kind="command" /> | `3000 ms` | — | List topics |
@@ -496,7 +496,7 @@ Callbacks run on the SDK I/O thread. Do not call blocking APIs such as `send_goa
 
 Domain `node`. `NodeConfig.node_name` defaults to `"fabot_ros2"`. `namespace` defaults to `""`. Node names must be unique in a domain. An empty namespace is the root; a non-empty value prefixes topics and services.
 
-## Status, Faults & Concurrency
+## Status, Faults & Resources
 
 There is no service-specific fault catalog. `faults()` returns `Faults`. Format records with [Catalogs](../catalogs.md).
 

@@ -1,0 +1,384 @@
+---
+title: Manager
+status: draft
+description: C++ supervisor control reference — all 13 robot.manager() (Robot::Manager) methods covering supervisor snapshot, online SDK sessions, Result-returning unit controls (status / start / stop / restart / reload / reprobe), and whole-deployment lifecycle (runtime / result).
+owner: fabot-core
+updated: 2026-12-31
+---
+
+import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
+
+# Manager
+
+<ApiHeader
+  id="manager"
+  slots={['robot.manager()']}
+  domain="core"
+  version="1.2.0"
+  importPath="#include <fabot/robot.hpp>"
+  summary="Inspect supervisor state and online sessions, control units or the entire deployment, and retrieve receipts by request ID."
+  traits={[
+    { label: '13 Methods', kind: 'command' },
+    { label: 'Unit Calls Return Result<T>', kind: 'overload' },
+    { label: 'Deployment Returns Receipt', kind: 'neutral' },
+    { label: 'No Channels', kind: 'neutral' },
+  ]}
+/>
+
+## Core Concepts & Working Model
+
+`robot.manager()` returns `Robot::Manager`, exposing both supervised-unit controls and whole-deployment lifecycle actions. Integrations typically read status (`snapshot()`, `sdk_sessions()`, `status(unit_id)`, `runtime()`) before triggering state changes.
+
+```mermaid
+flowchart LR
+    Diag["snapshot() / sdk_sessions()\\nCheck e-stop latch, node counts & active clients"] --> Scope{"Control scope & error model"}
+    Scope -->|"Single unit (returns Result)"| Unit["status / start / stop / restart\\nreload / reprobe(unit_id)"]
+    Scope -->|"Whole deployment (throws SdkError)"| Whole["runtime() / start() / stop() / restart()"]
+    Whole --> Receipt["result(request_id)\\nIdempotent receipt lookup"]
+```
+
+- **Two Error Models**:
+  - **Single-unit controls** (`status`, `start`, `stop`, `restart`, `reload`, `reprobe` taking `std::string_view unit_id`) return `fabot::client::Result<T>` so errors are inspected explicitly without throwing.
+  - **Supervisor diagnostics, sessions, and whole-deployment actions** (`snapshot`, `sdk_sessions`, `runtime`, `start()` / `stop()` / `restart()` without `unit_id`, `result`) return values directly and throw `fabot::client::SdkError` on failure.
+- **Whole-Deployment Options (`RuntimeOptions`)**: No-argument `start()` / `stop()` / `restart()` use default `RuntimeOptions{}`; pass [`RuntimeOptions`](#runtimeoptions) to set an idempotent `request_id` or custom timeout.
+- **Blocking & Callback Threads**: Blocking calls such as `sdk_sessions()` must not run on an event-callback thread.
+
+## Quick Start
+
+```cpp
+#include <fabot/robot.hpp>
+#include <iostream>
+
+auto mgr = robot.manager();
+
+// 1. Read supervisor summary and online SDK sessions
+const auto snap = mgr.snapshot();
+std::cout << "manager: " << snap.manager_instance_id
+          << ", nodes: " << snap.registered_nodes << '\n';
+
+const auto sessions = mgr.sdk_sessions();
+std::cout << "online sessions: " << sessions.sessions.size() << '\n';
+
+// 2. Inspect whole-deployment runtime state
+const auto rt = mgr.runtime();
+std::cout << "phase: " << rt.phase
+          << " (" << rt.ready << "/" << rt.required << ")\n";
+
+// 3. Query one supervised unit (returns Result<ManagerUnitState>)
+if (auto unit = mgr.status("fabot_host"); unit.ok()) {
+    std::cout << "fabot_host pid: " << unit.value().pid << '\n';
+}
+```
+
+## API Quick Index
+
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`workload`](#workload) / [`modules`](#modules) | <ApiBadge kind="property" /> | — | — | Workload and slot controls |
+| [`unit_status`](#unit_status) | <ApiBadge kind="command" /> | Client default | — | Inspect unit state |
+| [`restart_unit`](#restart_unit) | <ApiBadge kind="command" /> | Client default | — | Restart the entire unit |
+| [`reload_unit`](#reload_unit) | <ApiBadge kind="command" /> | Client default | — | Reload the unit |
+| [`snapshot`](#snapshot) | <ApiBadge kind="command" /> | Client default (`{}`) | — | Read supervisor summary `fabot::client::ManagerSnapshot` |
+| [`sdk_sessions`](#sdk_sessions) | <ApiBadge kind="command" /> | `resolve_timeout` (`{}`) | — | Read online SDK sessions `fabot::client::SdkSessions` |
+| [`status`](#status) | <ApiBadge kind="command" /> | Unit RPC default | — | Read observed state of one unit as `Result<ManagerUnitState>` |
+| [`start`](#start) | <ApiBadge kind="command" /> | Unit / Client default | — | Start one unit (`Result<void>`) or the whole deployment (`Scenarios::Receipt`) |
+| [`stop`](#stop) | <ApiBadge kind="command" /> | Unit / Client default | — | Stop one unit (`Result<void>`) or the whole deployment (`Scenarios::Receipt`) |
+| [`restart`](#restart) | <ApiBadge kind="command" /> | Unit / Client default | — | Restart one unit (`Result<void>`) or the whole deployment (`Scenarios::Receipt`) |
+| [`reload`](#reload) | <ApiBadge kind="command" /> | Unit RPC default | — | Reload one supervised unit (`Result<void>`) |
+| [`reprobe`](#reprobe) | <ApiBadge kind="command" /> | Unit RPC default | — | Re-probe one unit (`Result<bool>`, true if ready) |
+| [`runtime`](#runtime) | <ApiBadge kind="command" /> | Client default (`{}`) | — | Read whole-deployment runtime state `Scenarios::RuntimeState` |
+| [`result`](#result) | <ApiBadge kind="command" /> | Client default (`{}`) | — | Fetch the receipt for a prior whole-deployment `request_id` |
+
+## Methods
+
+### workload
+
+Use `robot.workload()` for the deployment and `robot.modules()` for individual slots.
+
+```cpp
+WorkloadStatus status(Timeout timeout = {}) const;
+OperationReceipt operation(std::string id, Timeout timeout = {}) const;
+OperationReceipt wait(const std::string& id, Timeout timeout = {}) const;
+OperationReceipt start(bool reset_overrides = false, std::string id = {}) const;
+OperationReceipt stop(std::string id = {}) const;
+OperationReceipt restart(std::string id = {}) const;
+OperationReceipt apply_pending(std::optional<std::uint64_t> revision = {}, std::string id = {}) const;
+OperationReceipt discard_pending(std::optional<std::uint64_t> revision = {}, std::string id = {}) const;
+```
+
+Use `workload` for the entire deployment. `status()` reports intent (`workload_mode`), actual phase (`workload_phase`) and pending changes (`pending_sync`). `start` fills missing modules. Set `reset_overrides` to clear workload overrides. Both `stop` and `restart` clear workload overrides while management stays online. Use `apply_pending` or `discard_pending` for all pending changes.
+
+```cpp
+const auto state = robot.workload().status();
+std::cout << state.workload_phase << std::endl;
+```
+
+### modules
+
+```cpp
+OperationReceipt start(std::string slot, bool with_deps = false, std::string id = {}) const;
+OperationReceipt stop(std::string slot, bool cascade = false, std::string id = {}) const;
+OperationReceipt clear_override(std::string slot, std::string id = {}) const;
+```
+
+`modules` changes runtime intent for the current instance only. Enable `with_deps` on start to include missing dependencies, or `cascade` on stop after reviewing dependents. Use `clear_override` to restore the slot baseline. This entry also avoids collisions with device commands. Track both workload and module requests using `workload().operation` or `workload().wait`. Inspect the final `state`. After timeout query the same ID before retrying.
+
+```cpp
+auto op = robot.modules().start(slot_id, true);
+auto result = robot.workload().wait(op.operation_id);
+std::cout << result.state << std::endl;
+```
+
+The following process operations affect an entire unit and may affect multiple slots. Legacy Manager lifecycle methods remain available.
+
+### Process control
+
+#### unit_status
+
+`robot.manager().unit_status("fabot_inex")` returns optional `inex` diagnostics. Discard readings if the monitor instance differs or the report is over five seconds old. Treat missing power or communication feedback as unknown. See [INEX monitoring](./services/inex.md).
+
+**Breaking C++ ABI change.** `Robot::UnitStatus::pid` changed from `std::uint64_t` to `std::int64_t` with a default of `-1` for a missing process. The struct adds `std::optional<fabot::component::ConfigJsonValue> inex`. Recompile clients after upgrading.
+
+Inspect unit state.
+
+```cpp
+[[nodiscard]] UnitStatus unit_status(std::string unit) const;
+```
+
+#### restart_unit
+
+Restart the entire unit.
+
+```cpp
+[[nodiscard]] OperationReceipt restart_unit(std::string unit, std::string id = {}) const;
+```
+
+#### reload_unit
+
+Reload the unit.
+
+```cpp
+[[nodiscard]] OperationReceipt reload_unit(std::string unit, std::string id = {}) const;
+```
+
+### Supervisor Diagnostics & Sessions
+
+#### snapshot
+
+<ApiMetaBar kind="command" timeout="Client default ({})" />
+
+```cpp
+[[nodiscard]] fabot::client::ManagerSnapshot snapshot(
+    std::chrono::milliseconds timeout = {});
+```
+
+Returns [`ManagerSnapshot`](#managersnapshot). Throws `fabot::client::SdkError` on failure.
+
+#### sdk_sessions
+
+<ApiMetaBar kind="command" timeout="resolve_timeout (1000 ms)" />
+
+```cpp
+[[nodiscard]] fabot::client::SdkSessions sdk_sessions(
+    std::chrono::milliseconds timeout = {});
+```
+
+Reads currently online SDK sessions as [`SdkSessions`](#sdksessions). A zero timeout uses `ClientOptions::resolve_timeout`. Blocking call; must not run on an event-callback thread. Throws `fabot::client::SdkError` on failure.
+
+### Lifecycle Control (Unit & Whole Deployment)
+
+#### status
+
+<ApiMetaBar kind="command" timeout="Unit RPC default" />
+
+```cpp
+[[nodiscard]] fabot::client::Result<fabot::client::ManagerUnitState> status(
+    std::string_view unit_id) const;
+```
+
+Queries observed state of one supervised unit, returning `Result<ManagerUnitState>` (see [`ManagerUnitState`](#managerunitstate)).
+
+#### start
+
+<ApiMetaBar kind="command" timeout="Unit / Client default" overloads="Unit / Whole Deployment" />
+
+```cpp
+// Control one supervised unit (returns Result)
+[[nodiscard]] fabot::client::Result<void> start(std::string_view unit_id) const;
+
+// Control whole deployment (throws on error)
+[[nodiscard]] Scenarios::Receipt start() const;
+[[nodiscard]] Scenarios::Receipt start(const RuntimeOptions& options) const;
+```
+
+Passing `unit_id` starts that unit and returns `Result<void>`. The no-argument or [`RuntimeOptions`](#runtimeoptions) overloads start the whole deployment and return `Scenarios::Receipt`.
+
+#### stop
+
+<ApiMetaBar kind="command" timeout="Unit / Client default" overloads="Unit / Whole Deployment" />
+
+```cpp
+// Control one supervised unit (returns Result)
+[[nodiscard]] fabot::client::Result<void> stop(std::string_view unit_id) const;
+
+// Control whole deployment (throws on error)
+[[nodiscard]] Scenarios::Receipt stop() const;
+[[nodiscard]] Scenarios::Receipt stop(const RuntimeOptions& options) const;
+```
+
+Passing `unit_id` stops that unit and returns `Result<void>`. The no-argument or [`RuntimeOptions`](#runtimeoptions) overloads stop the whole deployment and return `Scenarios::Receipt`.
+
+#### restart
+
+<ApiMetaBar kind="command" timeout="Unit / Client default" overloads="Unit / Whole Deployment" />
+
+```cpp
+// Control one supervised unit (returns Result)
+[[nodiscard]] fabot::client::Result<void> restart(std::string_view unit_id) const;
+
+// Control whole deployment (throws on error)
+[[nodiscard]] Scenarios::Receipt restart() const;
+[[nodiscard]] Scenarios::Receipt restart(const RuntimeOptions& options) const;
+```
+
+Passing `unit_id` restarts that unit and returns `Result<void>`. The no-argument or [`RuntimeOptions`](#runtimeoptions) overloads restart the whole deployment and return `Scenarios::Receipt`.
+
+#### reload
+
+<ApiMetaBar kind="command" timeout="Unit RPC default" />
+
+```cpp
+[[nodiscard]] fabot::client::Result<void> reload(std::string_view unit_id) const;
+```
+
+Reloads configuration for `unit_id`.
+
+#### reprobe
+
+<ApiMetaBar kind="command" timeout="Unit RPC default" />
+
+```cpp
+[[nodiscard]] fabot::client::Result<bool> reprobe(std::string_view unit_id) const;
+```
+
+Re-probes `unit_id`; on success the boolean indicates whether the unit is ready.
+
+### Deployment Runtime
+
+#### runtime
+
+<ApiMetaBar kind="command" timeout="Client default ({})" />
+
+```cpp
+[[nodiscard]] Scenarios::RuntimeState runtime(Scenarios::Timeout timeout = {}) const;
+```
+
+Returns whole-deployment runtime state [`Scenarios::RuntimeState`](./scenarios.md#runtimestate).
+
+#### result
+
+<ApiMetaBar kind="command" timeout="Client default ({})" />
+
+```cpp
+[[nodiscard]] Scenarios::Receipt result(
+    const std::string& request_id,
+    Scenarios::Timeout timeout = {}) const;
+```
+
+Idempotently retrieves the [`Scenarios::Receipt`](./scenarios.md#receipt) for a prior whole-deployment request.
+
+## Channels
+
+This entry exposes no data channels.
+
+## Events
+
+Supervisor and session changes are broadcast on the robot-wide event bus (see [Robot Entry · events](./robot.md#events)):
+
+| Event | Description |
+|-------|-------------|
+| `robot.events().sdk_connected()` / `sdk_disconnected()` | SDK client connect/disconnect notifications |
+| `robot.events().estop_changed()` | Manager e-stop latch updates |
+| `robot.events().robot_state_changed()` | Robot mode, health, and domain root-cause updates |
+| `robot.events().service_state_changed()` | Platform service process state updates |
+
+## Types & Enums
+
+### RuntimeOptions
+
+Declared in `fabot::Robot::Manager`:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `request_id` | `std::string` | Optional idempotent request id (generated if empty) |
+| `timeout` | `Scenarios::Timeout` | `std::chrono::milliseconds`; `{}` uses client default |
+
+### ManagerSnapshot
+
+Declared in `fabot::client`:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `manager_instance_id` | `std::string` | Manager instance id |
+| `estop_asserted` | `bool` | Whether the e-stop latch is asserted |
+| `estop_revision` | `std::uint64_t` | E-stop latch revision |
+| `active_estop_sources` | `std::uint32_t` | Count of active e-stop sources |
+| `registered_nodes` | `std::uint32_t` | Count of registered nodes |
+| `registered_instances` | `std::uint32_t` | Count of registered capability instances |
+| `pending_nodes` | `std::uint32_t` | Count of pending nodes |
+
+### ManagerUnitState
+
+Declared in `fabot::client`:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `observed` | [`ManagerUnitPhase`](#managerunitphase) | Observed unit phase |
+| `desired_running` | `bool` | Desired running state |
+| `pid` | `std::int32_t` | Process PID |
+
+### ManagerUnitPhase
+
+Declared in `fabot::client`: `Unknown`, `Starting`, `Ready`, `Stopping`, `Stopped`, `Failed`.
+
+### SdkSessions
+
+Declared in `fabot::client`:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `manager_instance_id` | `std::string` | Manager instance id |
+| `revision` | `std::uint64_t` | Session-table revision |
+| `sampled_at_us` | `std::uint64_t` | Sample timestamp in microseconds |
+| `capacity` | `std::uint32_t` | Session-table capacity |
+| `sessions` | `std::vector<SdkSession>` | Currently online sessions |
+| `self_session_id` | `std::optional<std::string>` | This client's `session_id` (matched by `client_instance_id`), empty if absent |
+
+### SdkSession
+
+Declared in `fabot::client` (derives from `SdkIdentity`):
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `session_id` / `client_instance_id` / `client_id` | `std::string` | Session id, client instance id, and client id |
+| `sdk_version` / `sdk_language` / `runtime` | `std::string` | SDK version, language, and runtime |
+| `client_type` | `std::string` | Client type |
+| `app_name` / `app_version` | `std::optional<std::string>` | Optional application name and version |
+| `transport` / `ip_source` / `endpoint` | `std::string` | Transport, IP source, and endpoint |
+| `client_ip` | `std::optional<std::string>` | Optional client IP |
+| `connected_at_us` / `last_seen_at_us` | `std::uint64_t` | Connection and last-seen timestamps (microseconds) |
+| `lease_remaining_ms` | `std::uint32_t` | Remaining lease duration in milliseconds |
+
+## Status, Faults & Resources
+
+- **Thread Safety**: Blocking calls must not be invoked from an event-callback thread.
+- **Error Models**: Check `result.ok()` / `result.error()` for single-unit controls; catch `fabot::client::SdkError` for whole-deployment controls, `snapshot()`, and `sdk_sessions()`.
+- **Versus Platform Service Handles**: For routine start/stop of the five managed platform services (`host`, `ros2`, `obs_collector`, `ocs2`, `xrt`), prefer `robot.services().<name>()` in [Platform Services Overview](./services/index.md); use `robot.manager()` for whole-deployment orchestration and arbitrary supervised units.
+
+## See Also
+
+- [Robot Entry](./robot.md): connection lifecycle, e-stop, events, and whole-robot queries
+- [Activate a scene](./scenarios.md#activate) with the start option to launch the deployment.
+- [Robot Configuration (Configuration)](./configuration.md): direct slot bindings and switches
+- [Platform Services Overview](./services/index.md): platform service handles and lifecycle
+- [Python Manager](../../python/reference/manager.md)

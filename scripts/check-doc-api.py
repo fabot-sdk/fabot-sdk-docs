@@ -10,7 +10,7 @@ With no --sdk the newest of these paths that exists is used:
   3. an already importable `fabot` package
 
 It extracts `robot.<name>(`, `robot.<slot>.<method>(`, `robot.<ns>.<name>.<method>(`
-(e.g. `robot.skills.camera_sync.get_sync_groups(`) and headings, then checks them
+(e.g. `robot.skills.frame_align.list_sources(`) and headings, then checks them
 against a `Robot.mock()`.
 Exit code 1 when something is missing. Intentionally permissive: it only proves a
 name exists, not that the arguments are right.
@@ -108,35 +108,35 @@ def main() -> int:
     robot_attrs = set(dir(robot))
     proxy_attrs = {slot: set(dir(proxy)) for slot, proxy in robot.slots.items()}
     # Non-capability namespaces documented with their own headings.
-    from fabot import Catalogs, FrameSystem  # noqa: PLC0415
+    from fabot import Catalogs, FrameSystem, RobotConfig, SlotBinding  # noqa: PLC0415
 
     extra_attrs = {
         "frames": set(dir(FrameSystem)) | {"set_tool", "apply_calibration", "scoped_frame"},
         "catalogs": set(dir(Catalogs)) | set(dir(Catalogs.load("en"))),
+        "configuration": (
+            set(dir(robot.configuration))
+            | set(dir(robot.configuration.motion))
+            | set(dir(robot.configuration.camera))
+            | set(dir(RobotConfig))
+            | set(dir(SlotBinding))
+        ),
+        "scenarios": set(dir(robot.scenarios)),
+        "manager": set(dir(robot.manager)),
     }
+    for key in ("configuration", "scenarios", "manager"):
+        proxy_attrs[key] = set(dir(getattr(robot, key)))
     for attrs in extra_attrs.values():
         proxy_attrs["<extra>"] = proxy_attrs.get("<extra>", set()) | attrs
 
     # Namespaced entries outside the slot system.
+    # SDK handles can be lazy, so vars() misses entries before first use.
     ns_attrs = {
-        f"skills.{name}": set(dir(proxy))
-        for name, proxy in vars(robot.skills).items()
+        f"{group}.{name}": set(dir(getattr(namespace, name)))
+        for group in ("skills", "services", "environments")
+        for namespace in (getattr(robot, group),)
+        for name in dir(namespace)
         if not name.startswith("_")
     }
-    ns_attrs.update(
-        {
-            f"services.{name}": set(dir(handle))
-            for name, handle in vars(robot.services).items()
-            if not name.startswith("_")
-        }
-    )
-    ns_attrs.update(
-        {
-            f"environments.{name}": set(dir(handle))
-            for name, handle in vars(robot.environments).items()
-            if not name.startswith("_")
-        }
-    )
 
     langs = ("zh", "en") if args.lang == "all" else (args.lang,)
     problems: list[str] = []

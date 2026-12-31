@@ -2,7 +2,7 @@
 title: Mock Testing
 status: draft
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
 # Mock Testing
@@ -23,7 +23,7 @@ robot.connection.is_connected()          # True: connected from the start, no co
 ```
 
 - `MockRobot` exposes the same 23 slot properties as `Robot`, so application code does not branch; each proxy is the matching mock proxy (for example `ChassisMockProxy`, a `ChassisProxy` subclass) with extra `on_<command>` hooks.
-- Skills have mock proxies too: `robot.skills.camera_sync` / `robot.skills.frame_align` / `robot.skills.voice_aiui` / `robot.skills.joystick_teleop` / `robot.skills.vr_teleop` / `robot.skills.dataset_record` report `is_available == True`.
+- Skills have mock proxies too: `robot.skills.frame_align` / `robot.skills.voice_aiui` / `robot.skills.joystick_teleop` / `robot.skills.vr_teleop` / `robot.skills.dataset_record` report `is_available == True`.
 - `robot.services`, `robot.metrics`, `robot.logs` and `robot.frames` work as with a real connection (service control merely succeeds and keeps the previous state).
 - `robot.scenarios` fails on a mock connection: the public methods raise `ValueError` (`scenarios require a non-mock connection`).
 

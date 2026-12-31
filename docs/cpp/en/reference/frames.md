@@ -3,7 +3,7 @@ title: Frames
 status: draft
 description: The C++ SDK FrameSystem — lookup, wait, list, and write, including set_tool and set_default_tool, and how the types differ from Python.
 owner: fabot-core
-updated: 2026-12-16
+updated: 2026-12-29
 ---
 
 # Frames
@@ -167,6 +167,28 @@ for (const auto& name : graph.frames()) {
 Across hosts every `lookup` is one LAN RPC, and `merged()` fetches the whole tree once. For batch work, take one transform and reuse it locally rather than querying per point.
 :::
 
+## Matrix and pose conversions
+
+`<fabot/frames.hpp>` provides local conversions matching Python's `fabot.frames.matrix_to_pose` and `pose_to_matrix` (no robot connection required); they are also exposed as static helpers on `fabot::FrameSystem` / `robot.frames()`:
+
+```cpp
+#include <fabot/frames.hpp>
+#include <iostream>
+
+const auto pose = fabot::frames::matrix_to_pose({
+    {1, 0, 0, 1.5}, {0, 1, 0, -2.0}, {0, 0, 1, 0.5}, {0, 0, 0, 1}});
+if (!pose) {
+    std::cerr << std::hex << pose.status.code << ' ' << pose.status.detail << '\n';
+} else {
+    const auto& [translation, rotation] = pose.value; // Vec3 + Quat (x, y, z, w)
+    const auto matrix = fabot::frames::pose_to_matrix(translation, rotation);
+    // matrix.value is fabot::frames::Matrix4 (row-major 4x4)
+}
+```
+
+- Matrices are passed row-major as nested `std::array`, `std::vector`, or C arrays. A 3×3 rotation matrix yields zero translation; a 4×4 homogeneous matrix reads translation from the last column and validates bottom row `[0, 0, 0, 1]` and an orthonormal rotation block (`det = +1`).
+- `pose_to_matrix` normalizes the quaternion and returns `fabot::tf::Result<fabot::frames::Matrix4>`; `matrix_to_pose` returns `fabot::tf::Result<fabot::frames::Pose>`. Always check the `Result` before reading `.value`.
+
 ## Failure codes
 
 TF query failures use codes in the `fabot::tf` namespace, separate from the diagnostic-code system:
@@ -195,7 +217,7 @@ if (!ready) {
 
 On this host, a missing name (`kFrameNotFound`) or a lookup timeout (`kFrameLookupTimeout`) is retried until the deadline. Other errors return immediately. Across hosts the whole budget is one query. List names with `list_frames()`, and take the latest tree with `tree()`.
 
-## See also
+## See Also
 
 - [Differences from Python](../usage/testing/migration.md): the complete frames comparison
 - [The Robot Facade](./robot.md): how to get `frames()`

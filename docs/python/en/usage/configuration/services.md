@@ -2,12 +2,14 @@
 title: Platform Services
 status: draft
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
 # Platform Services
 
-Platform services are reached through `robot.services`. `host`, `ros2`, `obs_collector`, `ocs2`, and `xrt` can be started, stopped, and configured. `tf` and `urdf` are robot-side services without process control. The standalone Orbbec camera service handle is no longer on the SDK.
+> Since 1.2.0-alpha.4 · All service handles expose `start()`, `stop()`, `restart()`, `status()` and `is_running()`. Dependency and interlock checks still apply.
+
+To start dependencies too, use `start(with_deps=True)`. After checking downstream impact, use `stop(cascade=True)` to stop dependents. Check the final result using the operation receipt.
 
 ## Entries and services
 
@@ -20,9 +22,18 @@ Platform services are reached through `robot.services`. `host`, `ros2`, `obs_col
 | `robot.services.obs_collector` | `fabot_obs_collector` | `ObsCollectorServiceHandle` | `ObsCollectorConfig` |
 | `robot.services.ocs2` | `fabot_ocs2` | `Ocs2ServiceHandle` | `Ocs2Config` |
 | `robot.services.xrt` | `fabot_xrt` | `XrtServiceHandle` | `XrtConfig` |
+| `robot.services.inex` | `fabot_inex` | `InexServiceHandle` | `InexConfig` |
+| `robot.services.media` | `fabot_media` | `MediaServiceHandle` | `MediaConfig` |
+| `robot.services.mediamtx` | `fabot_mediamtx` | `MediamtxServiceHandle` | `MediamtxConfig` |
+| `robot.services.rmw_zenohd` | `fabot_rmw_zenohd` | `RmwZenohdServiceHandle` | `RmwZenohdConfig` |
+| `robot.services.time_sync` | `fabot_time_sync` | `TimeSyncServiceHandle` | `TimeSyncConfig` |
+| `robot.services.vr_video` | `fabot_vr_video` | `VrVideoServiceHandle` | `VrVideoConfig` |
 | `robot.services.host.orbbec_launch_files` | — | Host service method | `list[HostOrbbecLaunchFile]` |
-| `robot.services.tf` | — | `TfServiceHandle` | — |
-| `robot.services.urdf` | — | `UrdfServiceHandle` | — |
+| `robot.services.tf` | `fabot_tf` | `TfServiceHandle` | `TfConfig` |
+| `robot.services.urdf` | `fabot_urdf` | `UrdfServiceHandle` | `UrdfConfig` |
+| `robot.services.kinematics` | `fabot_kinematics` | `KinematicsServiceHandle` | `KinematicsConfig` |
+
+[`robot.services.inex`](../../reference/services/inex.md) exposes monitoring status and local `runtime` settings. The scenario stores the startup policy. Submit settings separately while the workload is idle, motion and monitoring are stopped, and no configuration is pending.
 
 - `host` is the robot-host entry for diagnostics and staged motion settings. See "Host service" below.
 - `ros2` queries and calls nodes, topics, services, actions, and parameters. See "ROS 2 graph access" below.
@@ -33,7 +44,7 @@ Platform services are reached through `robot.services`. `host`, `ros2`, `obs_col
 - `tf` is the robot-side frame service. See "Frames" below. The client tree is `robot.frames`.
 - `urdf` reads the model manifest and resource ranges. See "Model resources" below. The whole model is `robot.urdf.load()`.
 
-`start` / `stop` / `status` and config read/write belong to `host`, `ros2`, `obs_collector`, `ocs2`, and `xrt`. `tf` and `urdf` do not have those methods.
+All services support configuration reads. Handles with no configuration domains have no writable settings.
 
 ## Platform operations
 
@@ -176,11 +187,13 @@ print(xrt.status(), xrt.get_config().capture.stop_timeout_ms)
 
 ## Frames
 
-`robot.services.tf` reads and writes robot-side frames: `get_tree`, `lookup_transform`, `set_frame`, `remove_frame`, `set_tool`, `apply_calibration`, and `dynamic_stream`. It has no process control. The client entry `robot.frames` is separate. See [Frames](../../reference/frames.md) and [tf](../../reference/services/tf.md).
+`robot.services.tf` reads and writes robot-side frames: `get_tree`, `lookup_transform`, `set_frame`, `remove_frame`, `set_tool`, `apply_calibration`, and `dynamic_stream`. The client entry `robot.frames` is separate. See [Frames](../../reference/frames.md) and [tf](../../reference/services/tf.md).
 
-## Model resources
+## Model and kinematics
 
-`robot.services.urdf` uses `get_manifest()` for the manifest and `read_resource()` for a byte range. The whole model is the client call `robot.urdf.load()`. See [urdf](../../reference/services/urdf.md).
+`robot.services.urdf` uses `get_manifest()` / `query_manifest()` for manifests, `read_resource()` for byte ranges, and `model_changed()` for change notifications. For caching, role prefetch, and joint mapping, use `robot.urdf.info()`, `robot.urdf.load()`, and `robot.events.model_changed` — see [urdf](../../reference/services/urdf.md).
+
+`robot.kinematics` (alias of `robot.services.kinematics`) provides read-only `compute_fk`, `compute_ik`, `get_motion_limits`, `check_collision`, and `validate_trajectory` against pinned model snapshots without taking control locks — see [kinematics](../../reference/services/kinematics.md).
 
 ## Runtime environment configuration
 

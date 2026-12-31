@@ -3,7 +3,7 @@ title: ROS 2 服务 Ros2
 status: draft
 description: ROS 2 服务参考。图查询、话题、服务调用、参数与 send_goal。send_goal 占用 goal，策略 queue，操作时限 30000 ms，可取消。入口 robot.services.ros2。
 owner: fabot-core
-updated: 2026-12-16
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,7 +14,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="fabot_ros2"
   slots={['robot.services.ros2']}
   domain="service"
-  version="0.1.0"
+  version="1.2.0"
   resource="goal (queue)"
   importPath="from fabot.services.ros2 import Ros2Config"
   summary="托管进程 fabot_ros2 的图访问面：列节点、话题、服务、动作与参数，发布、订阅、调用服务，以及可取消的 send_goal。进程控制与节点名配置在同一句柄上。"

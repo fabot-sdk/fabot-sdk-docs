@@ -2,7 +2,7 @@
 title: 环境要求
 status: draft
 owner: fabot-core
-updated: 2026-11-17
+updated: 2026-12-29
 ---
 
 # 环境要求
@@ -18,7 +18,7 @@ fabot SDK 是纯 Python 包，嵌入你的应用进程运行，**不依赖 ROS**
 | Python | ≥ 3.12（`fabot-sdk` 声明 `requires-python >= 3.12`） |
 | 包管理 | `pip`（建议配合 `venv` 使用） |
 
-SDK 的运行时依赖（`flatbuffers` / `eclipse-zenoh` / `PyYAML`）随 `pip install` 自动安装，其中 `eclipse-zenoh` 被精确锁定在与机器人端控制面相同的版本家族，见 [版本配套](../../robot-system/compatibility.md)。
+SDK 的运行时依赖（`flatbuffers` / `eclipse-zenoh` / `PyYAML`，Linux x86_64 还会安装 `iceoryx2`）随 `pip install` 自动安装，其中 `eclipse-zenoh` 被精确锁定在与机器人端控制面相同的版本家族，见 [版本配套](../../robot-system/compatibility.md)。
 
 :::note 其他 Linux 发行版
 其他发行版上 SDK 可能也能工作，但只有 Ubuntu 24.04 是验证过的基线。生产环境请按基线配置，或先自行完整验证。

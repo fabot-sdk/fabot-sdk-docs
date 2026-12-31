@@ -3,7 +3,7 @@ title: 语音 Voice
 status: draft
 description: C++ 语音硬件参考：VoiceProxy 的 Command 双重载、带便捷重载的三段 Operation、三条通道。listen 占用 speaker 与 microphone，播放与唤醒词配置占用 speaker，策略都是 reject。
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,7 +14,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="voice"
   slots={['robot.voice()']}
   domain="interaction"
-  version="1.1.0"
+  version="1.2.0"
   resource="speaker, microphone (reject)"
   importPath="#include <fabot/capabilities/voice/voice_proxy.hpp>"
   summary="fabot::voice::VoiceProxy 控制语音硬件。Command 都是便捷参数加 request 结构体两套重载。listen、play_audio、configure_wakeword 同样各有便捷重载和请求体重载。没有 Python 的 get_state。"
@@ -102,8 +102,8 @@ URI 由机器人主机读取。
 
 ### 唤醒词与采集
 
-| 入口 | 类型 | 超时 / 时限 | 资源锁 | 说明 |
-|------|------|-------------|--------|------|
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
 | [`set_wakeword_enabled`](#set_wakeword_enabled) | <ApiBadge kind="command" /> | `1000 ms` | — | 只切换开关 |
 | [`configure_wakeword`](#configure_wakeword) | <ApiBadge kind="operation" /> | `default_timeout_ms=30000` | `speaker` | 结果 [`WakewordApplied`](#wakewordapplied) |
 | [`listen`](#listen) | <ApiBadge kind="operation" /> | `default_timeout_ms=60000` | `speaker` + `microphone` | 结果 [`CaptureSummary`](#capturesummary) |
@@ -111,8 +111,8 @@ URI 由机器人主机读取。
 
 ### 播放、通道与事件
 
-| 入口 | 类型 | 超时 / 时限 | 资源锁 | 说明 |
-|------|------|-------------|--------|------|
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
 | [`play_audio`](#play_audio) | <ApiBadge kind="operation" /> | `default_timeout_ms=30000` | `speaker` | 便捷重载直接收 URI |
 | [`begin_playback`](#begin_playback) | <ApiBadge kind="command" /> | `3000 ms` | `speaker` | 默认 16000 Hz、1 声道 |
 | [`write_audio`](#write_audio) | <ApiBadge kind="command" /> | `3000 ms` | `speaker` | `data` 为 `vector<uint8_t>` |
@@ -120,7 +120,7 @@ URI 由机器人主机读取。
 | [`audio_wake_word_detected`](#事件) | <ApiBadge kind="event" /> | — | — | `WakeEvent` |
 | [`fault_changed`](#事件) / [`lifecycle_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 故障集合与生命周期 |
 
-## 方法与操作
+## 方法
 
 > 命名空间 `fabot::voice`。Command 超时是 `std::chrono::milliseconds`。Operation 的两种重载都不接收 timeout。
 

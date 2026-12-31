@@ -3,7 +3,7 @@ title: 安装 C++ SDK
 status: draft
 description: 安装 fabot C++ SDK 发行包：解压 fabot-sdk-cpp 归档、运行 fabot_sdk_install.sh、在 CMake 工程里 find_package(fabot_sdk) 并链接 fabot_sdk::fabot_sdk，以及卸载与版本核对。
 owner: fabot-core
-updated: 2026-12-25
+updated: 2026-12-31
 ---
 
 # 安装 C++ SDK
@@ -33,7 +33,7 @@ C++ SDK 不随机器人系统发行包分发，机器人主机上的 `fabot sdk`
 解压归档后，目录里有 `include/`、`lib/`、`fabot_sdk_install.sh` 与 `fabot_sdk_uninstall.sh`。执行安装脚本：
 
 ```console
-$ unzip fabot-sdk-cpp_1.2.0-dev.19_amd64.zip -d fabot-sdk-cpp
+$ unzip fabot-sdk-cpp_1.2.0-alpha.5_amd64.zip -d fabot-sdk-cpp
 $ cd fabot-sdk-cpp
 $ sudo ./fabot_sdk_install.sh
 ```
@@ -111,7 +111,7 @@ int main()
 
 能编译、能打印版本就说明头文件、库与 CMake 包都装好了。`Robot::mock()` 不打开任何传输，因此这一步不需要机器人。
 
-`Robot::sdk_version()` 读的是随包生成的 `<fabot/version.hpp>` 里的 `FABOT_SDK_VERSION`，与 Python 的 `fabot.__version__`、`robot.sdk_version` 同源，都等于产品版本（如 `1.2.0-dev.19`）。
+`Robot::sdk_version()` 读的是随包生成的 `<fabot/version.hpp>` 里的 `FABOT_SDK_VERSION`，与 Python 的 `fabot.__version__`、`robot.sdk_version` 同源，都等于产品版本（如 `1.2.0-alpha.5`）。
 
 ## 库版本与 SONAME
 
@@ -119,7 +119,7 @@ int main()
 
 | 产品版本 | 文件名 | SONAME |
 |----------|--------|--------|
-| `1.2.0-dev.19` | `libfabot_sdk.so.1.2.0` | `libfabot_sdk.so.1` |
+| `1.2.0-alpha.5` | `libfabot_sdk.so.1.2.0` | `libfabot_sdk.so.1` |
 | `1.2.3` | `libfabot_sdk.so.1.2.3` | `libfabot_sdk.so.1` |
 
 也就是说，同一个 MAJOR 内的升级不会改变链接期依赖的 SONAME，运行时换库不需要重新编译。完整的版本字符串只放在 `<fabot/version.hpp>` 里，`ls lib/` 看不出预发布序号。

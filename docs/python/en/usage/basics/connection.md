@@ -2,7 +2,7 @@
 title: Connection & Robot Entry
 status: draft
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
 # Connection & Robot Entry
@@ -139,7 +139,7 @@ Every slot proxy also exposes `slot_id`, `handle`, `events`, `health()`, `lifecy
 - `frames`: coordinate-frame queries and transforms, see [Frames & Transforms](../data/frames.md).
 - `configuration`: slot bindings and config access, see [Configuration](../configuration/configuration.md).
 - `services`: platform services, see [Platform Services](../configuration/services.md).
-- `skills`: skill entries (`camera_sync` / `frame_align` / `voice_aiui` / `joystick_teleop` / `vr_teleop` / `dataset_record`), see [Skills & Extensions](../configuration/skills.md).
+- `skills`: skill entries (`frame_align` / `voice_aiui` / `joystick_teleop` / `vr_teleop` / `dataset_record`), see [Skills & Extensions](../configuration/skills.md).
 - `slots`: mapping from slot id to proxy.
 
 ## Offline development

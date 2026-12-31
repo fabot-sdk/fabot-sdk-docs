@@ -1,241 +1,103 @@
 ---
-title: Joystick Teleop JoystickTeleop
+title: Joystick Teleop (JoystickTeleop)
 status: draft
-description: "C++ joystick teleop skill reference: robot.skills().joystick_teleop(). start, enable, and resume take a request struct and hold session_transition. Preview sends no motion commands. Real-robot follow is off by default."
+description: Joystick teleop provides synchronous start and stop commands. The robot system handles button input.
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-30
 ---
 
-import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
+import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
 
-# Joystick Teleop JoystickTeleop
+# Joystick Teleop (JoystickTeleop)
 
 <ApiHeader
   id="fabot_joystick_teleop"
   slots={['robot.skills().joystick_teleop()']}
   domain="motion"
   version="1.2.0"
-  resource="session_transition"
   importPath="#include <fabot/skills.hpp>"
-  summary="fabot::skills_impl::JoystickTeleop derives from FabotJoystickTeleopProxy. Preview reads input. Real-robot follow is off by default. Operations take a request struct only."
-  traits={[
-    { label: '4 Commands · 2 overloads', kind: 'command' },
-    { label: '3 Operations', kind: 'operation' },
-    { label: 'No Channel', kind: 'neutral' },
-    { label: 'status()', kind: 'property' },
-  ]}
+  summary="Joystick teleop provides synchronous start and stop commands. The robot system handles button input."
+  traits={[{ label: '2 Commands', kind: 'command' }, { label: 'status()', kind: 'property' }]}
 />
 
-## Concepts
+## Core Concepts & Working Model
 
-`robot.skills().joystick_teleop()` returns `fabot::skills_impl::JoystickTeleop&`. `kSkillId` is `fabot_joystick_teleop`. Commands have a convenience overload and a request overload. `start` / `enable` / `resume` take a request struct only.
+Remove the old capability query, heartbeat, pause and resume logic when upgrading. The skill manages the driver and button mapping in ROS 2 and can respond to gamepad input once started.
+
+> Joystick and VR share a target manager. Use one input source at a time and never send concurrent SDK motion commands. Release the sticks, return to HOLD per site procedure (LB+B on the gamepad or X in VR) and verify physical standstill before switching. Unplugging, closing the page or stopping the skill cannot guarantee a stop. Use the site emergency stop in an emergency.
 
 ```mermaid
 flowchart LR
-    Caps["get_capabilities"] --> Start["start"]
-    Start --> Preview["Preview session"]
-    Preview --> Enable["enable"]
-    Enable --> Follow["Follow"]
-    Follow --> Stop["stop"]
+    start --> driver --> status
+    status --> stop
 ```
 
-- **Preview does not send motion commands.** Real-robot follow is off by default; `enable` needs on-site authorization.
-- **`backend` and `mode` must be set on `OpenSession`.** Take the values from `get_capabilities()`.
-- **There is no channel.** Watch `status()` and the operation snapshot.
-
-## Quick start
-
-This snippet only reads capabilities and status. It does not open a session.
+## Quick Start
 
 ```cpp
 auto& joy = robot.skills().joystick_teleop();
-if (!joy.is_available()) {
-    return;
-}
-const auto caps = joy.get_capabilities();
-std::cout << caps.backend << ' ' << caps.mode << ' ' << caps.can_control << '\n';
-if (const auto status = joy.status()) {
-    std::cout << status->phase << '\n';
+if (joy.is_available()) {
+    if (const auto state = joy.status()) {
+        std::cout << state->phase << ' ' << state->connected << ' ' << state->driver << std::endl;
+        if (state->mode_known) {
+            std::cout << state->control_mode << ' ' << state->speed_level << std::endl;
+        }
+    }
 }
 ```
 
-## API index
+## API Quick Index
 
-| Entry | Kind | Default timeout | Lock | Description |
-|------|------|----------|--------|------|
-| [`get_capabilities`](#get_capabilities) | <ApiBadge kind="command" /> | `1000 ms` | — | Backend, mode, and whether control is allowed |
-| [`keep_alive`](#keep_alive) | <ApiBadge kind="command" /> | `100 ms` | — | Session heartbeat |
-| [`pause`](#pause) | <ApiBadge kind="command" /> | `500 ms` | — | Pause the current takeover |
-| [`stop`](#stop) | <ApiBadge kind="command" /> | `500 ms` | — | Stop the current takeover |
-| [`start`](#start) | <ApiBadge kind="operation" /> | — | `session_transition` | Open a preview session |
-| [`enable`](#enable) | <ApiBadge kind="operation" /> | — | `session_transition` | Request takeover |
-| [`resume`](#resume) | <ApiBadge kind="operation" /> | — | `session_transition` | Resume from pause |
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`start`](#start) | <ApiBadge kind="command" /> | `5000 ms` | — | Start the joystick skill |
+| [`stop`](#stop) | <ApiBadge kind="command" /> | `5000 ms` | — | Stop the joystick skill |
 
 ## Methods
 
-Types live in `fabot::joystick_teleop`.
+### start
 
-### get_capabilities
-
-<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+<ApiMetaBar kind="command" timeout="5000 ms" />
 
 ```cpp
-[[nodiscard]] ::fabot::joystick_teleop::Capabilities get_capabilities(
-    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
-
-[[nodiscard]] ::fabot::joystick_teleop::Capabilities get_capabilities(
-    const ::fabot::types::Empty& request,
-    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+[[nodiscard]] ::fabot::types::Outcome start(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
 ```
 
-**Returns** [`Capabilities`](#capabilities)
-
-### keep_alive
-
-<ApiMetaBar kind="command" timeout="100 ms" overloads="2 overloads" />
-
-```cpp
-[[nodiscard]] ::fabot::joystick_teleop::Receipt keep_alive(
-    const std::string& session_id, std::uint64_t sequence, std::uint64_t sent_ns,
-    std::chrono::milliseconds timeout = std::chrono::milliseconds{100}) const;
-
-[[nodiscard]] ::fabot::joystick_teleop::Receipt keep_alive(
-    const ::fabot::joystick_teleop::Heartbeat& request,
-    std::chrono::milliseconds timeout = std::chrono::milliseconds{100}) const;
-```
-
-**Returns** [`Receipt`](#receipt)
-
-### pause
-
-<ApiMetaBar kind="command" timeout="500 ms" overloads="2 overloads" />
-
-```cpp
-[[nodiscard]] ::fabot::joystick_teleop::StopProgress pause(
-    const std::string& session_id, const std::string& attempt_id, std::uint64_t generation,
-    std::chrono::milliseconds timeout = std::chrono::milliseconds{500}) const;
-```
-
-The request overload takes `const ::fabot::joystick_teleop::Revocation&`. **Returns** [`StopProgress`](#stopprogress)
+No backend or mode is required. Inspect the returned `Outcome` directly without calling `wait()`.
 
 ### stop
 
-<ApiMetaBar kind="command" timeout="500 ms" overloads="2 overloads" />
+<ApiMetaBar kind="command" timeout="5000 ms" />
 
 ```cpp
-[[nodiscard]] ::fabot::joystick_teleop::StopProgress stop(
-    const std::string& session_id, const std::string& attempt_id, std::uint64_t generation,
-    std::chrono::milliseconds timeout = std::chrono::milliseconds{500}) const;
+[[nodiscard]] ::fabot::types::Outcome stop(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
 ```
 
-The request overload takes `const ::fabot::joystick_teleop::Revocation&`. **Returns** [`StopProgress`](#stopprogress)
-
-### start
-
-<ApiMetaBar kind="operation" resource="session_transition" cancellable />
-
-Request overload only.
-
-```cpp
-[[nodiscard]] StartOperation start(
-    const ::fabot::joystick_teleop::OpenSession& request) const;
-```
-
-`OpenSession` fields: `backend`, `mode`. A successful result is `SessionInfo`.
-
-### enable
-
-<ApiMetaBar kind="operation" resource="session_transition" cancellable />
-
-Real-robot follow is off by default. This step needs on-site authorization.
-
-```cpp
-[[nodiscard]] EnableOperation enable(
-    const ::fabot::joystick_teleop::ControlAttempt& request) const;
-```
-
-`ControlAttempt` fields: `session_id`, `attempt_id`, `profile_revision`, `parts_mask`. A successful result is `Ready`.
-
-### resume
-
-<ApiMetaBar kind="operation" resource="session_transition" cancellable />
-
-```cpp
-[[nodiscard]] ResumeOperation resume(
-    const ::fabot::joystick_teleop::ControlAttempt& request) const;
-```
+Verify standstill before stopping the skill. The result describes only the skill command.
 
 ## Channels
 
-This skill has **no channels**.
+No data channels. Poll `status()`.
 
 ## Events
 
-`events()` returns `FabotJoystickTeleopEvents`. Business events are `arm_teleop_failed` and `arm_teleop_stopped`, with payload `SessionChanged`. Platform events are `fault_changed` and `lifecycle_changed`.
+Only platform events remain. Session events have been removed.
 
-:::warning Callback thread
-Event callbacks run on the SDK I/O thread. Keep them short and do not call blocking APIs.
-:::
-
-## Types and enums
-
-Fields use snake_case.
-
-### Capabilities
-
-`protocol_version`, `backend`, `mode`, `can_control`, `reason`, `input_timeout_ms`, `heartbeat_timeout_ms`, `profile_revision`.
-
-### SessionInfo
-
-`session_id`, `protocol_version`, `profile_revision`, `robot_time_ns`.
-
-### Ready
-
-`attempt_id`, `generation`.
-
-### Receipt
-
-`accepted_seq`, `received_ns`, `robot_time_ns`, `phase`.
-
-### StopProgress
-
-`attempt_id`, `generation`, `phase`, `confirmed`, `reason`.
-
-### SessionChanged
-
-`phase`, `reason`, `generation`, `confirmed`.
-
-### Status
-
-`status()` returns `std::nullopt` when the payload is empty. Fields: `phase` (default `"idle"`), `session_ref`, `attempt_id`, `generation`, `connected`, `input_valid`, `neutral`, `engaged`, `accepted_seq`, `sent_seq`, `frame_age_ms`, `dropped_frames`, `reason`, `stop_confirmed`, `observed_ns`.
+## Types & Enums
 
 ### JoystickTeleopConfig
 
-`get_config()` / `set_config()` / `edit_config()` use `fabot::skills::joystick_teleop::JoystickTeleopConfig`. The config domain is `joystick`.
+Leave `joy_device` empty in Switch Pro mode. When no `jsN` is present, the system can detect a single evdev-only gamepad.
 
-| Field | Default | Description |
-|------|------|------|
-| `joystick.joy_device` | `""` | Joystick device; empty requires exactly one device |
-| `joystick.ready_timeout_s` | `30` | Seconds to wait for the first complete input |
-| `joystick.deadzone` | `0.1` | Stick dead zone |
-| `joystick.r3_button` | `11` | R3 button index |
-| `joystick.switch_button` | `1` | Switch arms while centered |
+Set `joystick.joy_device` to a `/dev/input/jsN` device or a by-id link. The default empty string selects the lowest connected device index.
 
-## Status, faults, and resources
+## Status, Faults & Resources
 
-| Resource | Policy | Held by | Does not lock |
-|------|------|----------|----------|
-| `session_transition` | as declared on the robot | `start`, `enable`, `resume` | Other Commands |
+The status may be absent. Check `phase`, `connected` and `driver`. Wait for `mode_known` before reading `active`, `control_mode`, `speed_level`, `speed_scale` and `mirror_movement`. Reconnecting the same device type preserves speed level, mirroring and arm selection. Check them again before resuming.
 
-<ApiDetails summary="Common proxy members">
-
-- **Health and lifecycle**: `health()`, `lifecycle()`, `faults()`, `self_check(...)`, `ping(...)`, `status()`
-- **Identity**: `kSkillId` (`fabot_joystick_teleop`), `handle()`, `slot_id()`, `has_adapter()`, `events()`
-- **Config**: `get_config() -> JoystickTeleopConfig`, `set_config(const JoystickTeleopConfig&)`, `edit_config(...)`
-
-</ApiDetails>
-
-## See also
+## See Also
 
 - [Skills Overview](./index.md)
 - [Teleop](../teleop.md)

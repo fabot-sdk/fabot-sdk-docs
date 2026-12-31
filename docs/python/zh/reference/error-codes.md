@@ -1,8 +1,9 @@
 ---
 title: 诊断码参考
 status: draft
+description: Python SDK 32 位诊断码参考：domain / module / reason 编码结构、领域与模块分布表、用 Catalogs 查询本地化文案、错误与故障处置策略及常见排查映射。
 owner: fabot-core
-updated: 2026-11-16
+updated: 2026-12-30
 ---
 
 # 诊断码参考
@@ -155,3 +156,11 @@ for record in robot.faults().chassis.records:
 :::note 码表会随平台演进
 上面的域 / 模块分配是稳定的，具体 reason 会随版本增加。遇到本文未列出的码，以 `Catalogs` 的实际返回为准；如果查不到文案，说明 SDK 比平台旧，见 [版本配套](../../robot-system/compatibility.md)。
 :::
+
+`0x010E0005` 表示操作不受支持。仅凭该码无法判断机型。若 [机械臂](./arm.md#get_enable) 的使能查询或切换返回远端条件 `rokae_arm_enable_unsupported`，表示络石驱动不支持该操作，重试不会生效。
+
+## 相关
+
+- [文本目录 Catalogs](./catalogs.md)：按语言查诊断码、日志与指标文案
+- [错误处理](../usage/diagnostics/errors.md)：异常层次与重试建议
+- [C++ 诊断码参考](../../cpp/reference/error-codes.md)

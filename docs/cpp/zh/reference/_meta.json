@@ -1,26 +1,48 @@
 [
   "index",
+  {
+    "type": "section-header",
+    "label": "核心与通用"
+  },
   "robot",
-  "catalogs",
-  "error-codes",
-  "frames",
+  "configuration",
+  "scenarios",
+  "manager",
   "types",
-  "io",
-  "screen",
-  "chassis",
+  "frames",
+  "error-codes",
+  "catalogs",
+  {
+    "type": "section-header",
+    "label": "运动与执行"
+  },
   "motion",
+  "chassis",
+  "lift",
   "arm",
   "arms",
   "body",
+  "head",
   "gripper",
   "hand",
-  "head",
+  {
+    "type": "section-header",
+    "label": "感知"
+  },
+  "camera",
+  {
+    "type": "section-header",
+    "label": "人机交互与硬件"
+  },
+  "voice",
+  "screen",
   "light",
   "power",
-  "teleop",
-  "voice",
-  "lift",
-  "camera",
+  "io",
+  {
+    "type": "section-header",
+    "label": "技能与平台"
+  },
   {
     "type": "dir",
     "name": "skills",
@@ -32,5 +54,10 @@
     "name": "services",
     "label": "平台服务",
     "collapsed": true
-  }
+  },
+  {
+    "type": "section-header",
+    "label": "迁移入口"
+  },
+  "teleop"
 ]

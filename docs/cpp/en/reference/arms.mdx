@@ -3,7 +3,7 @@ title: Arms
 status: draft
 description: C++ dual-arm reference. ArmsProxy Commands have convenience and request overloads. Seven motion Operations take request objects only. Paired types are DualPose and DualJoints. Resource arms uses queue, and the manifest sets no default deadline.
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,13 +14,13 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="arms"
   slots={['robot.arms()']}
   domain="motion"
-  version="1.1.0"
+  version="1.2.0"
   resource="arms (queue)"
   importPath="#include <fabot/capabilities/arms/arms_proxy.hpp>"
   summary="fabot::arms::ArmsProxy covers both arms in one call. Commands have convenience and request overloads. Seven motion Operations take a request object and share resource arms (queue). The manifest sets no default_timeout_ms."
   traits={[
-    { label: '29 Commands · Dual Overloads', kind: 'command' },
-    { label: '7 Operations · Request Objects', kind: 'operation' },
+    { label: '32 Commands · Dual Overloads', kind: 'command' },
+    { label: '9 Operations · Request Objects', kind: 'operation' },
     { label: '2 Channels', kind: 'channel' },
   ]}
 />
@@ -32,17 +32,17 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
 ```mermaid
 flowchart LR
     Read["State, mode, and limits\nCommand (dual overload) · no lock"] --> Ctrl["Dual-arm controller"]
-    Servo["Pose servo\nservo_pose\nCommand · no lock"] --> Ctrl
+    Servo["Pose servo\nservo_pose\nCommand · arms"] --> Ctrl
     Motion["Synchronised trajectories\nmove_*\nOperation (request)"] --> Queue["Resource arms (queue)"]
     Queue --> Ctrl
     Ctrl --> Streams["Typed channels\njoint / pose"]
 ```
 
 - **Paired data and null pointers**: `left` / `right` on `DualJointState`, `DualJoints`, `DualPose`, and both arc targets are `std::unique_ptr`. Check them before use. The two sides of `get_joint()` share one timestamp.
-- **Coupling and admittance**: `ArmsMode::COUPLED` keeps the relative end pose captured when coupling is enabled. `INDEPENDENT` tracks each side on its own. `ImpedanceMode::DISABLED` returns to stiff position control. `LOW` / `HIGH` select joint-impedance drag. On the current controller both read back as `HIGH` and do not change stiffness.
+- **Coupling and admittance**: `ArmsMode::COUPLED` keeps the relative end pose captured when coupling is enabled. `INDEPENDENT` tracks each side on its own. `ImpedanceMode::DISABLED` returns to stiff position control. `LOW` and `HIGH` readback and gains depend on the driver. Check `get_impedance_state()` first.
 - **Frames and units**: `base_frame()` returns `arm_base`; an empty `frame_id` uses that base. An empty `end_frame` uses the active TCP, or the flange when no tool is mounted. Position is `m`, joint angles are `rad`, linear speed is `m/s`, angular speed is `rad/s`. Command timeouts are `std::chrono::milliseconds`. `duration` and `wait_timeout` are seconds (`double`). `pose_orientation_tolerance` is `1 - |dot(q, q_target)|`, not radians.
 - **Call shape**: each Command has a convenience overload (`ArmsMode`, `double`, `DualPose`, …) and a request overload (`Mode`, `Float64`, `Impedance`, …). Operations take only `const Request&`. Handles expose `id()`, `get()`, `cancel()`, and `on_event(...)`. Channels push `std::variant<Frame, OperationError>` through `on_frame`.
-- **Resource**: the seven `move_*` calls take `arms` with policy `queue`. `default_timeout_ms` is empty, so the call has no deadline. Queries, mode, brake, limits, and `servo_pose` do not take the lock.
+- Servo commands acquire `arms` for each frame. The response acknowledges dispatch. Queries do not take this resource.
 
 ## Quick Start
 
@@ -96,44 +96,49 @@ int main() {
 
 ### State, Mode & Brake
 
-| Entry | Kind | Default timeout | Description |
-|-------|------|-----------------|-------------|
-| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | Both joint samples as `DualJointState` |
-| [`get_pose`](#get_pose) | <ApiBadge kind="command" /> | `1000 ms` | Both end poses as `DualPose` |
-| [`get_mode`](#get_mode) / [`set_mode`](#set_mode) | <ApiBadge kind="command" /> | `1000 / 2000 ms` | Convenience returns `ArmsMode`; request overload returns `Mode` |
-| [`get_impedance`](#get_impedance) / [`set_impedance`](#set_impedance) | <ApiBadge kind="command" /> | `2000 / 5000 ms` | Convenience returns `ImpedanceMode`; request overload returns `Impedance` |
-| [`get_brake`](#get_brake) / [`set_brake`](#set_brake) | <ApiBadge kind="command" /> | `10000 ms` | Both brakes as `DualBrakeState` |
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | — | Both joint samples as `DualJointState` |
+| [`get_pose`](#get_pose) | <ApiBadge kind="command" /> | `1000 ms` | — | Both end poses as `DualPose` |
+| [`get_mode`](#get_mode) / [`set_mode`](#set_mode) | <ApiBadge kind="command" /> | `1000 / 2000 ms` | — | Convenience returns `ArmsMode`; request overload returns `Mode` |
+| [`get_impedance`](#get_impedance) / [`set_impedance`](#set_impedance) | <ApiBadge kind="command" /> | `2000 / 5000 ms` | — | Convenience returns `ImpedanceMode`; request overload returns `Impedance` |
+| [`get_brake`](#get_brake) / [`set_brake`](#set_brake) | <ApiBadge kind="command" /> | `10000 ms` | — | Both brakes as `DualBrakeState` |
 
 ### Limits & Arrival Thresholds
 
-| Entry | Kind | Default timeout | Description |
-|-------|------|-----------------|-------------|
-| [Velocity and acceleration limits (12 commands)](#motion-limits--default-duration) | <ApiBadge kind="command" /> | `2000 ms` | Convenience returns `double`; request overload returns `Float64` |
-| [Jerk and default duration (4 commands)](#motion-limits--default-duration) | <ApiBadge kind="command" /> | `1000 ms` | Joint jerk and the `TimingMode::DEFAULT` duration |
-| [`get_arrival_thresholds`](#get_arrival_thresholds) / [`set_arrival_thresholds`](#set_arrival_thresholds) | <ApiBadge kind="command" /> | `1000 ms` | Read or replace [`ArrivalThresholds`](#arrivalthresholds) (memory only) |
-| [`get_cartesian_impedance`](#get_cartesian_impedance) / [`set_cartesian_impedance`](#set_cartesian_impedance) | <ApiBadge kind="command" /> | `2000 / 7000 ms` | Convenience returns `std::vector<double>`; request overload returns `CartesianImpedance` |
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [Velocity and acceleration limits (12 commands)](#motion-limits--default-duration) | <ApiBadge kind="command" /> | `2000 ms` | — | Convenience returns `double`; request overload returns `Float64` |
+| [Jerk and default duration (4 commands)](#motion-limits--default-duration) | <ApiBadge kind="command" /> | `1000 ms` | — | Joint jerk and the `TimingMode::DEFAULT` duration |
+| [`get_arrival_thresholds`](#get_arrival_thresholds) / [`set_arrival_thresholds`](#set_arrival_thresholds) | <ApiBadge kind="command" /> | `1000 ms` | — | Read or replace [`ArrivalThresholds`](#arrivalthresholds) (memory only) |
+| [`get_cartesian_impedance`](#get_cartesian_impedance) / [`set_cartesian_impedance`](#set_cartesian_impedance) | <ApiBadge kind="command" /> | `2000 / 7000 ms` | — / `arms` | Convenience returns `std::vector<double>`; request overload returns `CartesianImpedance` |
 
 ### Real-time Servo
 
-| Entry | Kind | Default timeout | Description |
-|-------|------|-----------------|-------------|
-| [`servo_pose`](#servo_pose) | <ApiBadge kind="command" /> | `1000 ms` | Convenience takes two `Pose3d` values; request overload takes `DualPose` |
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`servo_pose`](#servo_pose) | <ApiBadge kind="command" /> | `1000 ms` | `arms` | Convenience takes two `Pose3d` values; request overload takes `DualPose` |
 
 ### Motion, Channels & Events
 
-| Entry | Kind | Request / payload | Resource | Description |
-|-------|------|-------------------|----------|-------------|
-| [`move_joint`](#move_joint) | <ApiBadge kind="operation" /> | [`JointMove`](#jointmove) | `arms` | Paired joint target |
-| [`move_joint_path`](#move_joint_path) | <ApiBadge kind="operation" /> | [`JointPath`](#jointpath) | `arms` | At least 2 waypoints |
-| [`move_pose`](#move_pose) | <ApiBadge kind="operation" /> | [`PoseMove`](#posemove) | `arms` | Absolute end poses |
-| [`move_pose_relative`](#move_pose_relative) | <ApiBadge kind="operation" /> | [`PoseRelative`](#poserelative) | `arms` | Relative increments |
-| [`move_pose_path`](#move_pose_path) | <ApiBadge kind="operation" /> | [`PosePath`](#posepath) | `arms` | End-pose waypoints |
-| [`move_pose_arc_by_points`](#move_pose_arc_by_points) | <ApiBadge kind="operation" /> | [`PoseArcByPointsMove`](#posearcbypointsmove) | `arms` | Three-point arc |
-| [`move_pose_arc_by_center`](#move_pose_arc_by_center) | <ApiBadge kind="operation" /> | [`PoseArcByCenterMove`](#posearcbycentermove) | `arms` | Center arc |
-| [`joint`](#joint) / [`pose`](#pose) | <ApiBadge kind="channel" /> | `DualJointState` / `DualPose` | — | Two channels |
-| [`fault_changed`](#events) / [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | `FaultChangedEvent` / `LifecycleChangedEvent` | — | Platform events |
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`move_joint`](#move_joint) | <ApiBadge kind="operation" /> | — | `arms` | [`JointMove`](#jointmove) — Paired joint target |
+| [`move_joint_path`](#move_joint_path) | <ApiBadge kind="operation" /> | — | `arms` | [`JointPath`](#jointpath) — At least 2 waypoints |
+| [`move_pose`](#move_pose) | <ApiBadge kind="operation" /> | — | `arms` | [`PoseMove`](#posemove) — Absolute end poses |
+| [`move_pose_relative`](#move_pose_relative) | <ApiBadge kind="operation" /> | — | `arms` | [`PoseRelative`](#poserelative) — Relative increments |
+| [`move_pose_path`](#move_pose_path) | <ApiBadge kind="operation" /> | — | `arms` | [`PosePath`](#posepath) — End-pose waypoints |
+| [`move_linear`](#move_linear) | <ApiBadge kind="operation" /> | — | `arms` | MOVEJ · linear IK |
+| [`move_circle_ik`](#move_circle_ik) | <ApiBadge kind="operation" /> | — | `arms` | MOVEJ · circular IK |
+| [`move_pose_arc_by_points`](#move_pose_arc_by_points) | <ApiBadge kind="operation" /> | — | `arms` | [`PoseArcByPointsMove`](#posearcbypointsmove) — Three-point arc |
+| [`move_pose_arc_by_center`](#move_pose_arc_by_center) | <ApiBadge kind="operation" /> | — | `arms` | [`PoseArcByCenterMove`](#posearcbycentermove) — Center arc |
+| [`joint`](#joint) / [`pose`](#pose) | <ApiBadge kind="channel" /> | — | — | `DualJointState` / `DualPose` — Two channels |
+| [`fault_changed`](#events) / [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | — | `FaultChangedEvent` / `LifecycleChangedEvent` — Platform events |
+| [`servo_joint`](#servo_joint) | <ApiBadge kind="command" /> | `3000 ms` | `arms` | Send one joint target |
+| [`get_target_pose`](#get_target_pose) | <ApiBadge kind="command" /> | `1000 ms` | — | Read the latest pose target published by the controller |
+| [`get_impedance_state`](#get_impedance_state) | <ApiBadge kind="command" /> | `3000 ms` | — | Read driver, raw mode, shared control flag and available stiffness and damping |
 
-## Methods & Operations
+## Methods
 
 > Namespace `fabot::arms`, class `ArmsProxy`. Types are declared in `<fabot/generated/arms_generated.h>`. Nested `unique_ptr` values may be null.
 
@@ -368,7 +373,7 @@ A write requires `HOLD`. The first three axes are in `(0, 3000]`; the last three
 ### Real-time Servo
 
 :::warning Servo safety
-`servo_pose` sends one target and does not enter the `arms` queue. Stop tracking by changing the target or switching back to a trajectory. See [Concurrency and Safety](../usage/basics/concurrency-and-safety.md).
+`servo_pose` sends one target and requires the `arms` resource. Stop tracking by changing the target or switching back to a trajectory. See [Concurrency and Safety](../usage/basics/concurrency-and-safety.md).
 :::
 
 #### servo_pose
@@ -395,7 +400,7 @@ An empty `end_frame` sends the original request. `servo_pose(request, {})` still
 
 ### Motion Operations
 
-The seven Operations **take a request only**, return a handle immediately, and take `arms` (`queue`). `default_timeout_ms` is empty. Every handle has the same methods:
+The nine Operations **take a request only**, return a handle immediately, and take `arms` (`queue`). `default_timeout_ms` is empty. Every handle has the same methods:
 
 ```cpp
 const std::string& id() const noexcept;
@@ -404,7 +409,7 @@ const std::string& id() const noexcept;
 std::unique_ptr<OperationSubscription> on_event(std::function<void(<Op>Event)> cb) const;
 ```
 
-:::note Shared motion timing fields (all 7 requests)
+:::note Shared timing outside IK and compliance paths
 `mode` defaults to `TimingMode::DEFAULT`. `duration`, `wait_timeout`, `velocity`, `acceleration`, and `jerk` default to `0.0` (seconds, or the matching speed unit). `DURATION` requires `duration > 0`. `VELOCITY` requires `velocity > 0`. Joint speed is `rad/s`. For pose motion, `velocity` is linear speed in `m/s`. Struct tables below do not repeat these six fields.
 :::
 
@@ -463,7 +468,33 @@ Provide at least two waypoints. The current joints connect to the first waypoint
 
 **Parameter**: [`PosePath`](#posepath) · **Returns**: `MovePosePathOperation`
 
+#### move_linear
+
+Both IK operations use their own timing and limits. Feedback is `IkMotionProgress` and the result is `IkMotionOutcome`.
+
+<ApiMetaBar kind="operation" resource="arms" cancellable />
+
+```cpp
+[[nodiscard]] MoveLinearOperation move_linear(
+    const ::fabot::arms::DualLinearMove& request) const;
+```
+
+Requires MOVEJ (4) on the split controller. The controller confirms the mode via HOLD and stays in MOVEJ on success. With `time_mode=true` the default duration is 3 s. Use durations above 0.01 s. Disable time mode for constraint-based timing. Linear and angular velocity, acceleration and jerk limits must be finite and nonnegative. Zero selects controller defaults. IK defaults to AUTO and also supports BFGS and DLS.
+
+#### move_circle_ik
+
+<ApiMetaBar kind="operation" resource="arms" cancellable />
+
+```cpp
+[[nodiscard]] MoveCircleIkOperation move_circle_ik(
+    const ::fabot::arms::DualCircleIkMove& request) const;
+```
+
+Uses the same MOVEJ and timing rules as `move_linear`. Supply fresh start feedback and exactly one of `by_points` or `by_center`. Both arms must use the same geometry. Orientation SLERP is on by default. For both methods, `execution_timeout` defaults to 30 s from acceptance and is independent of client wait time. `IkMotionOutcome` reports success and estimated and actual durations.
+
 #### move_pose_arc_by_points
+
+Pose feedback must be at most 0.5 s old on both arms, including a stationary arm. The request fails if twice the area of the flange triangle is below 1 mm² or its shortest altitude is at most one millionth of its longest side.
 
 <ApiMetaBar kind="operation" resource="arms · queue" cancellable />
 
@@ -478,6 +509,8 @@ The start is the current pose, then `via`, then `end`.
 
 #### move_pose_arc_by_center
 
+Pose feedback must be at most 0.5 s old on both arms, including a stationary arm. Each moving arm must start off the rotation axis. Omitting `end_orientation` preserves the initial orientation at dispatch.
+
 <ApiMetaBar kind="operation" resource="arms · queue" cancellable />
 
 The center is located by `center.frame_id`.
@@ -488,6 +521,37 @@ The center is located by `center.frame_id`.
 ```
 
 **Parameter**: [`PoseArcByCenterMove`](#posearcbycentermove) · **Returns**: `MovePoseArcByCenterOperation`
+
+### Controller targets and motion
+
+#### servo_joint
+
+1.2.0-alpha.5 · Send one joint target. The first frame checks mode and servo settings. Subsequent frames reuse the mode. When updates stop, the system requests HOLD and restores interpolation settings. Verify arrival separately from the command acknowledgment.
+
+```cpp
+[[nodiscard]] ::fabot::arms::DualJoints servo_joint(
+    const ::fabot::types::JointPositions& left, const ::fabot::types::JointPositions& right, std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+Pair `names` with `positions` from the same `get_joint()` sample for each chain. Older systems may omit names. Velocity or effort arrays can be empty.
+
+#### get_target_pose
+
+Development builds after 1.2.0-alpha.5 · Read the latest pose target published by the controller. Use `get_pose()` for measurements. The target carries no request ID and cannot establish who sent it or confirm arrival.
+
+```cpp
+[[nodiscard]] ::fabot::arms::DualPose get_target_pose(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### get_impedance_state
+
+Development builds after 1.2.0-alpha.5 · Read driver, raw mode, shared control flag and available stiffness and damping. Check capability flags before selecting a mode. Marvin `JOINT` preserves gains. `LOW` and `HIGH` change the first three stiffness entries. Keep Marvin’s seven Cartesian gains separate from Rokae’s six stiffness values.
+
+```cpp
+[[nodiscard]] ::fabot::arms::ImpedanceState get_impedance_state(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
 
 ## Channels
 
@@ -558,7 +622,13 @@ Callbacks run on the SDK I/O thread. Keep them short and do not call blocking pr
 |-------|--------|-------------|
 | `DISABLED` | `0` | Admittance off; stiff position control |
 | `LOW` | `1` | Joint-impedance drag |
-| `HIGH` | `2` | Joint-impedance drag. On the current controller this and `LOW` both read back as `HIGH` and do not change stiffness |
+| `HIGH` | `2` | High joint impedance setting, driver dependent |
+| `CARTESIAN` | `3` | Rokae Cartesian impedance |
+| `CUSTOM` | `4` | Custom gains, read only |
+| `POWER_OFF` | `5` | Power off, read only |
+| `MARVIN_CARTESIAN` | `6` | Marvin Cartesian impedance |
+| `PD` | `7` | Marvin PD control |
+| `JOINT` | `8` | Joint impedance with preserved gains |
 
 ### Mode
 
@@ -668,7 +738,7 @@ Fields match [`PoseMove`](#posemove). `target` is an increment from the current 
 | `end_frame` / `position_tolerance` / `orientation_tolerance` | `std::string` / `double` | `""` / `0.0` | Same as [`PoseMove`](#posemove), including per-side tolerances |
 | `mode` / `duration` / `wait_timeout` / `velocity` / `acceleration` / `jerk` | see above | `DEFAULT` / `0.0` | Shared timing fields |
 
-## Status, Faults & Concurrency
+## Status, Faults & Resources
 
 This module has no status bag. Read kinematics with `get_joint()` / `get_pose()` or the channels. Read health with `health()` / `get_lifecycle()` / `get_faults()`.
 
@@ -676,7 +746,7 @@ This module has no status bag. Read kinematics with `get_joint()` / `get_pose()`
 
 | Resource | Policy | Holders | Unlocked |
 |----------|--------|---------|----------|
-| `arms` | `queue` | All 7 `move_*` Operations | Queries, mode, admittance, brake, limits, arrival thresholds, `servo_pose` |
+| `arms` | `queue` | `move_*` / `servo_pose` / `set_cartesian_impedance` / `servo_joint` | Other commands and channels |
 
 `default_timeout_ms` is empty. Motions on the lock run in submission order. Handles accept `cancel()`.
 

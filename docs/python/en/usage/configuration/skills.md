@@ -2,7 +2,7 @@
 title: Skills & Extensions
 status: draft
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
 # Skills & Extensions
@@ -11,11 +11,10 @@ Besides the 15 capability modules, the SDK exposes **skills**: units that combin
 
 | Skill | Entry | Purpose |
 |-------|-------|---------|
-| Multi-camera sync | `robot.skills.camera_sync` | Pair frames from several camera slots into a `SyncedFrameSet` |
-| Frame alignment | `robot.skills.frame_align` | Align camera, joint, and pose members to one instant using a configured view |
-| Dataset record | `robot.skills.dataset_record` | Record a dataset from frame-align views; sensors only |
-| Joystick teleop | `robot.skills.joystick_teleop` | Joystick preview and takeover |
-| VR teleop | `robot.skills.vr_teleop` | VR preview and takeover |
+| Frame alignment | `robot.skills.frame_align` | Automatically align local streams |
+| Dataset record | `robot.skills.dataset_record` | Select recording streams with `sources_json` |
+| Joystick teleop | `robot.skills.joystick_teleop` | Joystick start, stop and status |
+| VR teleop | `robot.skills.vr_teleop` | VR preview and following |
 | Voice semantics | `robot.skills.voice_aiui` | Transcripts, intents and synthesized speech on top of the `voice` hardware capability |
 
 ## Checking availability
@@ -26,66 +25,11 @@ Whether a skill is deployed and enabled comes from the robot configuration. Chec
 from fabot import Robot
 
 with Robot.connect("127.0.0.1", 7557) as robot:
-    if robot.skills.camera_sync.is_available:
-        groups = robot.skills.camera_sync.get_sync_groups()
-        print([group.id for group in groups.groups])
+    if robot.skills.frame_align.is_available:
+        print(robot.skills.frame_align.list_sources())
 ```
 
 `is_available` is `True` when the skill slot is enabled with an adapter bound; if no configuration is readable it falls back to checking whether the handle is valid.
-
-## Multi-camera sync (camera_sync)
-
-Pairs the same logical stream from several camera slots by timestamp, producing "one instant across all cameras".
-
-```python
-robot.skills.camera_sync.get_sync_groups(*, timeout_ms: int = 1000) -> SyncGroupList
-robot.skills.camera_sync.capture_synced(*, group_id: str = "", wait_for_fresh: bool = True, timeout_ms: int = 5000, transport_hint: FrameTransportHint = FrameTransportHint.AUTO, client_boot_id: str = "", rpc_timeout_ms: int | None = None) -> SyncedFrameSet
-robot.skills.camera_sync.sync_groups(qos_profile: str = "latest") -> SyncGroupsChannel
-robot.skills.camera_sync.synced_frames(qos_profile: str = "latest") -> SyncedFramesChannel
-```
-
-| Name | Type | Default | Description |
-|------|------|---------|-------------|
-| `group_id` | `str` | `""` | Sync group id; empty uses the configured default group |
-| `wait_for_fresh` | `bool` | `True` | Whether to wait for a fresh set |
-| `timeout_ms` | `int` | `5000` | How long to wait for the set, in milliseconds. Also the call timeout when `rpc_timeout_ms` is omitted |
-| `transport_hint` | `FrameTransportHint` | `AUTO` | Frame transport preference |
-| `client_boot_id` | `str` | `""` | Client boot id; empty fills it automatically |
-| `rpc_timeout_ms` | `int \| None` | `None` | Overrides only the RPC timeout |
-
-**`SyncGroupList` fields**: `groups` (`list[SyncGroup]`) / `clock_domain` / `clock_epoch_id` / `ptp_locked` / `active_group_count` / `region_overrun_total`.
-
-**`SyncGroup` fields**: `id` / `inputs` (`slot` / `stream` / `fps` / `encoding` / `max_width` / `max_height`) / `tolerance_ms` / `max_wait_ms` / `queue_depth` / `missing_policy` (`MissingPolicy`) / `emitted_sets` / `dropped_sets`.
-
-**`SyncedFrameSet` fields**: `group_id` / `sequence` / `target_stamp_ns` / `clock_domain` / `clock_epoch_id` / `ptp_locked` / `tolerance_ns` / `max_uncertainty_ns` / `expires_at_ns`, plus the member list.
-
-**`SyncedMember` fields**: `slot` / `stream` / `match_status` (`MemberMatchStatus`) / `delta_ns` / `timestamp_uncertainty_ns` / `frame` (`ImageFrame`).
-
-| `MissingPolicy` | Meaning |
-|-----------------|---------|
-| `DROP_SET` | Drop the whole set when a member is missing |
-| `EMIT_PARTIAL` | Emit the set with the missing member empty |
-| `REUSE_LATEST` | Fill the gap with the most recent older frame |
-
-| `MemberMatchStatus` | Meaning |
-|---------------------|---------|
-| `MATCHED` | A fresh frame landed inside the window |
-| `REUSED` | An older frame was reused |
-| `MISSING` | No frame |
-
-```python
-from fabot.capabilities.camera import FrameTransportHint
-
-sync = robot.skills.camera_sync
-frame_set = sync.capture_synced(group_id="wrist_pair", transport_hint=FrameTransportHint.AUTO)
-print(frame_set.sequence, frame_set.ptp_locked, frame_set.max_uncertainty_ns)
-for member in frame_set.members:
-    print(member.slot, member.stream, member.match_status, member.delta_ns)
-```
-
-`synced_frames()` is the continuous stream (`SyncedFramesChannel`); `sync_groups()` announces group-list changes (`SyncGroupsChannel`, which exposes only the `info` property and lease operations).
-
-The skill config domains (groups, tolerances, missing policy, frame-region retention) are read and written with `get_config()` / `set_config()` / `edit_config()`, following the same rules as capability config, see [Configuration](./configuration.md).
 
 ## Voice semantics (voice_aiui)
 
@@ -138,25 +82,25 @@ if aiui.is_available:
 
 ## Frame alignment (frame_align)
 
-Collect camera, joint, and pose members into one instant using a view from the skill config. The entry is `robot.skills.frame_align`. Use `capture` for one set and `bundles` for a stream. On the same host, continuous shared-memory reads go through the client session from `robot.align`, which is not the skill proxy.
+Use [FrameAlign](../../reference/skills/frame_align.md) to obtain an `AlignedBundle` with `capture` or subscribe with `bundles`. Disable `wait_for_fresh` for cache-only reads.
 
-Config domains are `arena_budget` and `views`, read and written with `get_config()` / `set_config()` / `edit_config()`. Method signatures, result shapes, and the session API are in [Frame Alignment FrameAlign](../../reference/skills/frame_align.md).
+Set the shared rate with `alignment.fps` (default 30).
 
 ## Dataset record (dataset_record)
 
-Record a dataset from frame-align views. The entry is `robot.skills.dataset_record`. Open a session with `open_session`, and start or stop an episode with `start_episode` / `stop_episode`. Recording reads sensors only and sends no motion commands. See [Dataset Record DatasetRecord](../../reference/skills/dataset_record.md).
+[Dataset recording](../../reference/skills/dataset_record.md) starts with `start_episode` and a dataset ID. Stop using the returned episode ID. No session is required.
 
 ## Joystick teleop (joystick_teleop)
 
-The joystick teleop entry is `robot.skills.joystick_teleop`. Read `get_capabilities` and `status` first. `start` opens a preview session; real-robot follow is off by default. See [Joystick Teleop JoystickTeleop](../../reference/skills/joystick_teleop.md).
+Read [joystick status](../../reference/skills/joystick_teleop.md) with `status()`. Both `start()` and `stop()` are synchronous. Select a device with `joystick.joy_device`.
 
 ## VR teleop (vr_teleop)
 
-The VR teleop entry is `robot.skills.vr_teleop`. `open_session` requires `protocol_major`. The default grant is preview. Onboard PICO preview needs `robot.services.xrt`. See [VR Teleop VrTeleop](../../reference/skills/vr_teleop.md).
+[VR teleop](../../reference/skills/vr_teleop.md) requires XRT. Open a preview with `protocol_major=3`. The default `execution_path` is `PREVIEW`.
 
 ## Adding a custom skill
 
-A skill is an independent unit on the robot, configured through config domains exactly like a capability adapter. Recognizing a skill on the application side needs deployment and configuration on the robot. The SDK only exposes the generated skill entries (`camera_sync`, `frame_align`, `dataset_record`, `joystick_teleop`, `vr_teleop`, and `voice_aiui` today). See [Configuration](./configuration.md) for the config-domain mechanics.
+A skill is an independent unit on the robot, configured through config domains exactly like a capability adapter. Recognizing a skill on the application side needs deployment and configuration on the robot. The SDK only exposes the generated skill entries (`frame_align`, `dataset_record`, `joystick_teleop`, `vr_teleop`, and `voice_aiui` today). See [Configuration](./configuration.md) for the config-domain mechanics.
 
 ## Related
 

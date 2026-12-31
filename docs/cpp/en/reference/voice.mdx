@@ -3,7 +3,7 @@ title: Voice
 status: draft
 description: "C++ voice hardware reference: dual Command overloads on VoiceProxy, convenience and request overloads for listen, play_audio, and configure_wakeword, and three channels. listen takes speaker and microphone; playback and wake-word configuration take speaker. The policy is reject."
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,7 +14,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="voice"
   slots={['robot.voice()']}
   domain="interaction"
-  version="1.1.0"
+  version="1.2.0"
   resource="speaker, microphone (reject)"
   importPath="#include <fabot/capabilities/voice/voice_proxy.hpp>"
   summary="fabot::voice::VoiceProxy drives the voice hardware. Every Command has a convenience overload and a request-struct overload. listen, play_audio, and configure_wakeword do too. There is no get_state."
@@ -93,7 +93,7 @@ The URI is read on the robot.
 
 ### Volume, Mute, and Status
 
-| Entry | Kind | Default timeout | Resource | Description |
+| Entry | Kind | Default Timeout | Resource | Description |
 |-------|------|-----------------|----------|-------------|
 | [`set_volume`](#set_volume) | <ApiBadge kind="command" /> | `3000 ms` | — | Linear gain in [0.0, 1.0] |
 | [`set_mute`](#set_mute) | <ApiBadge kind="command" /> | `1000 ms` | — | Mute, or restore the pre-mute volume |
@@ -102,8 +102,8 @@ The URI is read on the robot.
 
 ### Wake Word and Capture
 
-| Entry | Kind | Timeout / deadline | Resource | Description |
-|-------|------|--------------------|----------|-------------|
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
 | [`set_wakeword_enabled`](#set_wakeword_enabled) | <ApiBadge kind="command" /> | `1000 ms` | — | Toggle only |
 | [`configure_wakeword`](#configure_wakeword) | <ApiBadge kind="operation" /> | `default_timeout_ms=30000` | `speaker` | Result is [`WakewordApplied`](#wakewordapplied) |
 | [`listen`](#listen) | <ApiBadge kind="operation" /> | `default_timeout_ms=60000` | `speaker` + `microphone` | Result is [`CaptureSummary`](#capturesummary) |
@@ -111,8 +111,8 @@ The URI is read on the robot.
 
 ### Playback, Channels, and Events
 
-| Entry | Kind | Timeout / deadline | Resource | Description |
-|-------|------|--------------------|----------|-------------|
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
 | [`play_audio`](#play_audio) | <ApiBadge kind="operation" /> | `default_timeout_ms=30000` | `speaker` | Convenience overload takes the URI |
 | [`begin_playback`](#begin_playback) | <ApiBadge kind="command" /> | `3000 ms` | `speaker` | Default 16000 Hz, 1 channel |
 | [`write_audio`](#write_audio) | <ApiBadge kind="command" /> | `3000 ms` | `speaker` | `data` is `vector<uint8_t>` |
@@ -120,7 +120,7 @@ The URI is read on the robot.
 | [`audio_wake_word_detected`](#events) | <ApiBadge kind="event" /> | — | — | `WakeEvent` |
 | [`fault_changed`](#events) / [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | — | Fault set and lifecycle |
 
-## Methods & Operations
+## Methods
 
 > Namespace `fabot::voice`. Command timeouts are `std::chrono::milliseconds`. Neither Operation overload takes a timeout.
 
@@ -519,7 +519,7 @@ Declared in `<fabot/generated/voice_generated.h>`. Aliases such as `using VoiceS
 
 </ApiDetails>
 
-## Status, Faults & Concurrency
+## Status, Faults & Resources
 
 ### Status Bag
 

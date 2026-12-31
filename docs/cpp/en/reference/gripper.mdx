@@ -3,7 +3,7 @@ title: Gripper
 status: draft
 description: "C++ gripper reference: dual-overload Commands on GripperProxy, request-only move_opening and move_joint, two channels, and a per-side gripper queue. The motion Operations have no server deadline."
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,13 +14,13 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="gripper"
   slots={['robot.left_gripper()', 'robot.right_gripper()']}
   domain="motion"
-  version="1.1.0"
+  version="1.2.0"
   resource="gripper (queue)"
   importPath="#include <fabot/capabilities/gripper/gripper_proxy.hpp>"
   summary="fabot::gripper::GripperProxy drives one gripper. Every Command has a convenience overload and a request-struct overload. move_opening and move_joint take only a request struct. Left and right share the API and keep separate locks."
   traits={[
-    { label: '14 Commands · dual overload', kind: 'command' },
-    { label: '2 Operations', kind: 'operation' },
+    { label: '15 Commands · dual overload', kind: 'command' },
+    { label: '3 Operations', kind: 'operation' },
     { label: '2 Channels', kind: 'channel' },
     { label: 'no status bag', kind: 'neutral' },
   ]}
@@ -28,13 +28,13 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
 
 ## Core Concepts & Working Model
 
-`robot.left_gripper()` and `robot.right_gripper()` each hold a `gripper` lock. Reads, limits, and servo calls stay outside it. The two moves on one side run in submission order. `side()` returns `"left"` or `"right"` for the gripper you called. There is no `get_joints`; call `get_joint`.
+`robot.left_gripper()` and `robot.right_gripper()` each hold a `gripper` lock. Servo calls use that resource. Reads and limits do not. Moves on one side run in submission order. `side()` returns `"left"` or `"right"` for the gripper you called. There is no `get_joints`; call `get_joint`.
 
 ```mermaid
 flowchart LR
     Read["Opening, joint, and limits\nCommand · no lock"] --> Act["Gripper actuator"]
-    Servo["servo_opening / servo_joint\nCommand · no lock"] --> Act
-    Motion["move_opening / move_joint\nOperation"] --> Queue["Resource gripper (queue)"]
+    Servo["servo_opening / servo_joint / servo_position\nCommand · gripper"] --> Act
+    Motion["move_opening / move_joint / move_position\nOperation"] --> Queue["Resource gripper (queue)"]
     Queue --> Act
     Act --> Streams["opening / joint channels"]
 ```
@@ -43,7 +43,7 @@ flowchart LR
 - **Joint**: on the current actuator, opening and `JointState.positions[0]` are the same sample, in normalized opening, not radians. `JointMove.target` must contain exactly one value.
 - **No mode switch**: a move does not require a particular controller mode, as long as gripper joint feedback is present.
 - **Velocity** is normalized opening per second and must be in **(0, 1]** under `VELOCITY`. `duration` is the trajectory length, not the wait budget.
-- **Two clocks**: Command `timeout` is `std::chrono::milliseconds`. Velocity and force default to **8000 ms**. The other scalar commands default to **1000 ms**. Both Operations take only a request, have **no** `default_timeout_ms`, and have no Python `wait()`. Use `get()`, `on_event`, and `cancel()`.
+- **Two clocks**: Command `timeout` is `std::chrono::milliseconds`. Velocity and force default to **8000 ms**. The other scalar commands default to **1000 ms**. All three Operations take only a request, have **no** `default_timeout_ms`, and have no Python `wait()`. Use `get()`, `on_event`, and `cancel()`.
 - **No status bag**. Read opening with `get_opening()` or the `opening` channel.
 
 Public fields are snake_case. Python objects also accept the camelCase aliases.
@@ -91,25 +91,27 @@ int main() {
 
 ### Opening, Joint, and Limits
 
-| Entry | Kind | Default timeout | Description |
-|-------|------|-----------------|-------------|
-| [`get_opening`](#get_opening) | <ApiBadge kind="command" /> | `1000 ms` | Convenience returns `double`; the request overload returns `Float64` |
-| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | Both overloads return `JointState` |
-| [Velocity and force](#limit-accessors) | <ApiBadge kind="command" /> | `8000 ms` | `velocity_limit` and `force_limit` |
-| [Acceleration, jerk, and default duration](#limit-accessors) | <ApiBadge kind="command" /> | `1000 ms` | The other three pairs |
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`get_opening`](#get_opening) | <ApiBadge kind="command" /> | `1000 ms` | — | Convenience returns `double`; the request overload returns `Float64` |
+| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | — | Both overloads return `JointState` |
+| [Velocity and force](#limit-accessors) | <ApiBadge kind="command" /> | `8000 ms` | — | `velocity_limit` and `force_limit` |
+| [Acceleration, jerk, and default duration](#limit-accessors) | <ApiBadge kind="command" /> | `1000 ms` | — | The other three pairs |
 
 ### Servo, Moves, Channels, and Events
 
-| Entry | Kind | Timeout / deadline | Resource | Description |
-|-------|------|--------------------|----------|-------------|
-| [`servo_opening`](#servo_opening) | <ApiBadge kind="command" /> | `1000 ms` | — | Convenience returns `double` |
-| [`servo_joint`](#servo_joint) | <ApiBadge kind="command" /> | `1000 ms` | — | Convenience takes `vector<double>`; the request overload takes `Doubles` and returns `JointPositions` |
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`servo_opening`](#servo_opening) | <ApiBadge kind="command" /> | `1000 ms` | `gripper` | Convenience returns `double` |
+| [`servo_joint`](#servo_joint) | <ApiBadge kind="command" /> | `1000 ms` | `gripper` | Convenience takes `vector<double>`; the request overload takes `Doubles` and returns `JointPositions` |
 | [`move_opening`](#move_opening) | <ApiBadge kind="operation" /> | no `default_timeout_ms` | `gripper` | [`OpeningMove`](#openingmove) only |
 | [`move_joint`](#move_joint) | <ApiBadge kind="operation" /> | no `default_timeout_ms` | `gripper` | [`JointMove`](#jointmove) only |
 | [`opening`](#opening) / [`joint`](#joint) | <ApiBadge kind="channel" /> | — | — | `on_frame` |
 | [`fault_changed`](#events) / [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | — | No module-specific event |
+| [`servo_position`](#servo_position) | <ApiBadge kind="command" /> | `1000 ms` | `gripper` | Send a physical gripper position within model travel |
+| [`move_position`](#move_position) | <ApiBadge kind="operation" /> | — | gripper | Move the gripper to a physical position and monitor arrival |
 
-## Methods & Operations
+## Methods
 
 > Namespace `fabot::gripper`. Every timeout is `std::chrono::milliseconds`.
 
@@ -209,13 +211,15 @@ The convenience overload takes and returns `std::vector<double>`. The request ov
 
 ### Opening Motion Operations
 
-Both Operations **take only a request struct**. There is no `timeout` argument and no server deadline. They take this side's `gripper` lock (`queue`) and are cancellable. Handles expose `id()` / `get()` / `cancel()` / `on_event()`. Snapshot `feedback` is `Progress` and `result` is `Outcome`; both are `std::optional`.
+All three Operations **take only a request struct**. There is no `timeout` argument and no server deadline. They take this side's `gripper` lock (`queue`) and are cancellable. Handles expose `id()` / `get()` / `cancel()` / `on_event()`. Snapshot `feedback` is `Progress` and `result` is `Outcome`; both are `std::optional`.
 
 :::note Shared timing fields on the request
 `mode` defaults to `TimingMode::DEFAULT`. `duration`, `velocity`, `acceleration`, `jerk`, `wait_timeout`, and `tolerance` default to `0.0`. `duration` is the trajectory length under `DURATION` and must be greater than 0. Under `VELOCITY`, `velocity` must be in (0, 1]. Zero tolerance and zero wait budget use the slot default.
 :::
 
 #### move_opening
+
+Cancellation, emergency stop or deactivation invalidates the previous target. Completion and stall detection each require two distinct fresh feedback samples from this gripper.
 
 <ApiMetaBar kind="operation" resource="gripper · queue" cancellable />
 
@@ -238,6 +242,26 @@ Both Operations **take only a request struct**. There is no `timeout` argument a
 ```
 
 **Parameter**: [`JointMove`](#jointmove) · **Returns**: `MoveJointOperation`
+
+### Controller targets and motion
+
+#### servo_position
+
+Development builds after 1.2.0-alpha.5 · Send a physical gripper position within model travel. Use this for positions read from `get_joint()`. `servo_joint` still takes normalized values.
+
+```cpp
+[[nodiscard]] double servo_position(
+    double value, std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### move_position
+
+Development builds after 1.2.0-alpha.5 · Move the gripper to a physical position and monitor arrival. Tolerance uses the same unit. `move_joint` still takes normalized values.
+
+```cpp
+[[nodiscard]] MovePositionOperation move_position(
+    const ::fabot::gripper::PositionMove& request) const;
+```
 
 ## Channels
 
@@ -315,7 +339,7 @@ Defined in `<fabot/generated/gripper_generated.h>`. `using OpeningMove = Opening
 | `target` | `std::unique_ptr<fabot::types::Doubles>` | `nullptr` | Must be non-null, with `values` of length 1 |
 | `tolerance` / `wait_timeout` / `mode` / `velocity` / `acceleration` / `jerk` / `duration` | same as [`OpeningMove`](#openingmove) | same | Same timing fields |
 
-## Status, Faults & Concurrency
+## Status, Faults & Resources
 
 ### Status Bag
 
@@ -325,7 +349,7 @@ There is no business field in a status bag. `get_slot_status()` is still on the 
 
 | Resource | Policy | Holders | Lock-free |
 |----------|--------|---------|-----------|
-| `gripper` | `queue` | `move_opening`, `move_joint` | Every Command |
+| `gripper` | `queue` | `move_*` / `servo_opening` / `servo_joint` / `servo_position` | Other commands and channels |
 
 The two sides do not block each other. Moves on one side queue. `cancel()` aborts a running Operation.
 

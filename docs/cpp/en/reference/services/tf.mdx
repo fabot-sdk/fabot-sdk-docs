@@ -1,33 +1,43 @@
 ---
-title: Frame Service Tf
+title: Frame Service (Tf)
 status: draft
 description: C++ robot-side frame service. Read the tree, look up a transform, set frames and tools, apply calibration, and subscribe to the dynamic stream. Entry robot.services().tf(). The client frame system is robot.frames().
 owner: fabot-core
-updated: 2026-12-16
+updated: 2026-12-31
 ---
 
 import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
 
-# Frame Service Tf
+# Frame Service (Tf)
 
 <ApiHeader
   id="fabot_tf"
   slots={['robot.services().tf()']}
   domain="service"
-  version="0.1.0"
+  version="1.2.0"
   importPath="#include <fabot/services.hpp>"
-  summary="TfServiceHandle derives from FabotTfProxy. It has no process control. Frame types live in fabot::tf and use snake_case fields."
+  summary="TfServiceHandle derives from FabotTfProxy. It supports process control. Frame types live in fabot::tf and use snake_case fields."
   traits={[
     { label: 'Frame tree', kind: 'command' },
     { label: 'Dynamic stream', kind: 'channel' },
   ]}
 />
 
-## Concepts
+## Core Concepts & Working Model
+
+> Since 1.2.0-alpha.4 · All service handles expose `start()`, `stop()`, `restart()`, `status()` and `is_running()`. Dependency and interlock checks still apply. To start dependencies too, use `start(true)`. After checking downstream impact, use `stop(true)` to stop dependents. Check the final result using the operation receipt.
 
 `robot.services().tf()` is the frame service on the robot. The client frame system is `robot.frames()` (`FrameSystem`); see [Frames](../frames.md). Methods on this page go to the robot-side service.
 
-The handle has no `start()` / `stop()` / `status()`, and no service config. Frame names, timestamps, and `timeout_ms` on `lookup_transform` are required. So is `persist` on `set_frame` and the related methods.
+```mermaid
+flowchart LR
+    Client["Client robot.services.tf"] --> Tree["Tree Queries\nget_tree / lookup_transform"]
+    Client --> Edit["Frame & Tool Writes\nset_frame / remove_frame / set_tool / apply_calibration"]
+    Tree --> Stream["Dynamic Stream\ndynamic_stream"]
+    Edit --> Stream
+```
+
+The configuration domain is `tf`.
 
 ## Quick Start
 
@@ -45,17 +55,17 @@ int main() {
 }
 ```
 
-## API Index
+## API Quick Index
 
-| Entry | Kind | Default timeout | Description |
-|------|------|----------|------|
-| [`get_tree`](#get_tree) | <ApiBadge kind="command" /> | `3000 ms` | Frame tree |
-| [`lookup_transform`](#lookup_transform) | <ApiBadge kind="command" /> | see parameters | Look up a transform |
-| [`set_frame`](#set_frame) | <ApiBadge kind="command" /> | `3000 ms` | Set one edge |
-| [`remove_frame`](#remove_frame) | <ApiBadge kind="command" /> | `3000 ms` | Remove by child frame |
-| [`set_tool`](#set_tool) | <ApiBadge kind="command" /> | `3000 ms` | Set a tool |
-| [`apply_calibration`](#apply_calibration) | <ApiBadge kind="command" /> | `5000 ms` | Write calibration edges |
-| [`dynamic_stream`](#dynamic_stream) | <ApiBadge kind="channel" /> | — | Dynamic frame stream |
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`get_tree`](#get_tree) | <ApiBadge kind="command" /> | `3000 ms` | — | Frame tree |
+| [`lookup_transform`](#lookup_transform) | <ApiBadge kind="command" /> | see parameters | — | Look up a transform |
+| [`set_frame`](#set_frame) | <ApiBadge kind="command" /> | `3000 ms` | — | Set one edge |
+| [`remove_frame`](#remove_frame) | <ApiBadge kind="command" /> | `3000 ms` | — | Remove by child frame |
+| [`set_tool`](#set_tool) | <ApiBadge kind="command" /> | `3000 ms` | — | Set a tool |
+| [`apply_calibration`](#apply_calibration) | <ApiBadge kind="command" /> | `5000 ms` | — | Write calibration edges |
+| [`dynamic_stream`](#dynamic_stream) | <ApiBadge kind="channel" /> | — | — | Dynamic frame stream |
 
 ## Methods
 
@@ -147,6 +157,8 @@ Every convenience argument except `rpc_timeout` is required. `Transform3d` membe
     std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
 ```
 
+## Channels
+
 ### dynamic_stream
 
 <ApiMetaBar kind="channel" />
@@ -158,7 +170,11 @@ Every convenience argument except `rpc_timeout` is required. `Transform3d` membe
 
 `info()` returns the current `FrameTreeSnapshot`. `next()` takes the next batch and waits 5 seconds by default. `on_frame` registers a callback of `variant<DynamicStreamChannelFrame, OperationError>`. `renew()` extends the channel and `close()` closes it. A frame has `channel_id`, `sequence`, `timestamp_us`, and `payload` (`DynamicFrameBatch`: `tree_generation`, `clock_domain`, `stamp_ns`, `transforms`).
 
-## Types
+## Events
+
+`events()` provides `fault_changed` and `lifecycle_changed`.
+
+## Types & Enums
 
 ### FrameTreeSnapshot
 
@@ -172,9 +188,11 @@ Every convenience argument except `rpc_timeout` is required. `Transform3d` membe
 
 `FrameAuthority`: `UNKNOWN`, `SYSTEM_URDF`, `FACTORY_CALIBRATION`, `USER_CALIBRATED`, `RUNTIME_DYNAMIC`.
 
-## Events
+## Status, Faults & Resources
 
-`events()` provides `fault_changed` and `lifecycle_changed`.
+- Read process state with `status()` and check `is_running()` for a running process.
+- **Concurrency & resources**: Frame queries and writes hold no capability resource lock; each write advances `treeGeneration`.
+- **Common failures**: Missing frames, query timeouts, or omitted required parameters.
 
 ## See Also
 

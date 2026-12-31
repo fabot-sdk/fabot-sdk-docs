@@ -2,7 +2,7 @@
 title: Installation Overview
 status: draft
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-30
 ---
 
 # Installation Overview
@@ -76,5 +76,5 @@ The release carries the matching SDK wheel, so on the robot host `fabot sdk inst
 - [First program (Python)](../../python/getting-started/quickstart.md): run a minimal example from scratch
 - [Your First C++ Program](../../cpp/getting-started/quickstart.md): create a CMake project and connect to a robot
 - [Connection and the Robot entry point](../../python/usage/basics/connection.md): connection methods, timeouts, and connection state subscription
-- [Robot System Operations & Local Console](../../robot-system/operations.md): the `fabot` command and the `fabot console` UI
+- [Robot System Operations & Local Console](../../robot-system/operations.md): the `fabot` command and the `fabot open` UI
 - If the robot is unreachable or `wait_ready` times out, see [Troubleshooting](../../python/troubleshooting.md)

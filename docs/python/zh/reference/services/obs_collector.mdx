@@ -3,7 +3,7 @@ title: 观测采集 ObsCollector
 status: draft
 description: 观测采集服务参考。日志、指标、事件与冻帧的配额、轮转和保留。入口 robot.services.obs_collector。进程只在启动时读配置，保存后要 stop() 再 start()。
 owner: fabot-core
-updated: 2026-12-17
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,7 +14,7 @@ import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
   id="fabot_obs_collector"
   slots={['robot.services.obs_collector']}
   domain="—"
-  version="0.1.0"
+  version="1.2.0"
   importPath="from fabot.services.obs_collector import ObsCollectorConfig"
   summary="托管进程，把日志、指标、事件和冻帧快照落到磁盘。query_logs 读历史日志，query_metrics 与 query_metrics_page 读历史指标，get_store 读存储快照。没有数据通道或资源锁。"
   traits={[

@@ -1,0 +1,124 @@
+---
+title: ROS 2 Zenoh Router
+status: draft
+description: robot.services.rmw_zenohd — Manage the ROS 2 Zenoh router. Check dependent nodes before restarting it.
+owner: fabot-core
+updated: 2026-12-31
+---
+
+import { ApiBadge, ApiHeader } from '@theme';
+
+# ROS 2 Zenoh Router
+
+<ApiHeader
+  id="fabot_rmw_zenohd"
+  slots={['robot.services.rmw_zenohd']}
+  domain="service"
+  version="1.2.0"
+  importPath="from fabot.services import RmwZenohdConfig"
+  summary="Manage the ROS 2 Zenoh router. Check dependent nodes before restarting it."
+  traits={[{ label: 'RmwZenohdServiceHandle', kind: 'property' }]}
+/>
+
+## Core Concepts & Working Model
+
+> Since 1.2.0-alpha.4
+
+`robot.services.rmw_zenohd` — Manage the ROS 2 Zenoh router. Check dependent nodes before restarting it.
+
+```mermaid
+flowchart LR
+    S["robot.services.rmw_zenohd"] --> A["status / is_running"]
+    S --> B["start / stop / restart"]
+    S --> C["RmwZenohdConfig"]
+```
+
+## Quick Start
+
+```python
+svc = robot.services.rmw_zenohd
+print(svc.status())
+```
+
+## API Quick Index
+
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`start`](#start) / [`stop`](#stop) / [`restart`](#restart) | <ApiBadge kind="command" /> | — | — | Process control |
+| [`status`](#status) / [`is_running`](#is_running) | <ApiBadge kind="command" /> | — | — | Process status |
+| [`get_config`](#get_config) / [`set_config`](#set_config) / [`edit_config`](#edit_config) | <ApiBadge kind="command" /> | — | — | RmwZenohdConfig |
+
+## Methods
+
+To start dependencies too, use `start(with_deps=True)`. After checking downstream impact, use `stop(cascade=True)` to stop dependents. Check the final result using the operation receipt.
+
+### start
+
+```python
+start(**options) -> dict | None
+```
+
+### stop
+
+```python
+stop(**options) -> dict | None
+```
+
+### restart
+
+```python
+restart() -> None
+```
+
+### status
+
+```python
+status() -> ServiceState
+```
+
+### is_running
+
+```python
+is_running() -> bool
+```
+
+### get_config
+
+```python
+get_config() -> RmwZenohdConfig
+```
+
+### set_config
+
+```python
+set_config(config: RmwZenohdConfig, *, only_domains=None) -> RmwZenohdConfig
+```
+
+### edit_config
+
+```python
+edit_config()
+```
+
+## Channels
+
+No SDK data channels.
+
+## Events
+
+No service-specific events.
+
+## Types & Enums
+
+### RmwZenohdConfig
+
+There are no writable configuration domains.
+
+## Status, Faults & Resources
+
+All service handles expose `start()`, `stop()`, `restart()`, `status()` and `is_running()`. Dependency and interlock checks still apply.
+
+## See Also
+
+- [Platform services](./index.md)
+- [Manager](../manager.md)

@@ -1,89 +1,47 @@
 ---
-title: Skills, Services and Typed Configuration
+title: Platform Services Overview
 status: draft
-description: The C++ SDK's non-slot entries — robot.skills() proxies, robot.strategies(), robot.services() handles with start/stop, robot.environments(), and TypedConfiguration, RobotConfig and SlotBinding for typed config read-modify-write.
+description: C++ platform services reference overview — robot.services() handles and process lifecycle, robot.strategies() policies, and robot.environments() runtime settings.
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
-# Skills, Services and Typed Configuration
+# Platform Services Overview
 
-Beyond slot capabilities, `Robot` exposes four non-slot entry groups plus a typed configuration surface. All are synchronous and throw `std::runtime_error` on failure.
+Beyond slot capabilities and skills (see [Skills Overview](../skills/index.md)), `Robot` exposes three platform entry groups. All calls are synchronous and throw `fabot::client::SdkError` (a `std::runtime_error` subclass) on failure. Whole-robot typed configuration `robot.configuration()` (`RobotConfig` / `SlotBinding`) lives in [Robot Configuration (Configuration)](../configuration.md).
 
 | Entry | Count | Access | Header |
 |-------|-------|--------|--------|
-| Skills | 2 | `robot.skills().<name>()` | `<fabot/skills.hpp>` |
+| Platform services | 8 | `robot.services().<name>()` | `<fabot/services.hpp>` |
 | Strategies | 1 | `robot.strategies().<name>()` | `<fabot/strategies.hpp>` |
-| Services | 8 | `robot.services().<name>()` | `<fabot/services.hpp>` |
 | Environments | 1 | `robot.environments().<name>()` | `<fabot/environments.hpp>` |
-| Robot config | — | `robot.configuration()` | `<fabot/robot_config.hpp>` |
-
-## Skills
-
-A skill is a high-level semantic unit composed from several capabilities. In C++ each skill is a class deriving from the matching capability proxy, so it carries both the capability methods and its own config access.
-
-| Skill | Accessor | Config type |
-|-------|----------|-------------|
-| `camera_sync` | `robot.skills().camera_sync()` | `fabot::skills::camera_sync::CameraSyncConfig` |
-| `voice_aiui` | `robot.skills().voice_aiui()` | `fabot::skills::voice_aiui::VoiceAiuiConfig` |
-
-```cpp
-auto& sync = robot.skills().camera_sync();
-const auto config = sync.get_config();     // read the current config
-sync.set_config(config);                   // write the whole document back
-```
-
-`CameraSync` derives from `fabot::fabot_camera_sync::FabotCameraSyncProxy`, and `VoiceAiui` from `fabot::fabot_voice_aiui::FabotVoiceAiuiProxy`, so capability methods are available directly on the returned reference.
-
-:::note C++ returns wire types
-The Python product layer hydrates a skill's `client_projection` into friendly shapes; C++ returns the wire types directly (for example `SyncedFrameSetWire`). Take field names from the generated header.
-:::
-
-## Strategies
-
-| Strategy | Accessor | Config type |
-|----------|----------|-------------|
-| `recovery_strategy` | `robot.strategies().recovery_strategy()` | `fabot::strategies::recovery_strategy::RecoveryStrategyConfig` |
-
-```cpp
-auto& recovery = robot.strategies().recovery_strategy();
-const auto cfg = recovery.get_config();
-```
-
-`RecoveryStrategy` derives from `fabot::fabot_recovery_strategy::FabotRecoveryStrategyProxy`. The only config domain is `recovery`. The main entry is `get_config()` / `set_config()` / `edit_config()`. `set_config` returns `void`.
-
-| Member | Type | Default | Description |
-|--------|------|---------|-------------|
-| `recovery.waist_power.mode` | `RecoveryWaistPowerMode` | `Auto` | `Auto` / `Can` / `Skip` |
-| `recovery.waist_power.interface` | `string` | `""` | CAN interface. Empty means auto-detect |
-| `recovery.waist_power.probe_kind` | `RecoveryWaistPowerProbeKind` | `ReadSdo` | `ReadSdo` / `Passive` |
-| `recovery.waist_power.node_ids` | `vector<double>` | `1.0, 2.0` | CANopen node ids checked for waist power |
-| `recovery.waist_power.timeout_ms` | `int64_t` | `10000` | How long to wait for power ready, milliseconds |
-| `recovery.waist_power.settle_ms` | `int64_t` | `200` | Settle time after power is ready, milliseconds |
-| `recovery.ocs2.service_id` | `string` | `fabot_ocs2` | Motion service id to restore |
-| `recovery.ocs2.restore_on_release` | `bool` | `true` | After e-stop release and waist power ready, restart a crashed motion service |
-| `recovery.ocs2.ready_timeout_ms` | `int64_t` | `15000` | How long to wait for that service to become ready |
-| `recovery.hardware_estop.enabled` | `bool` | `true` | Sync chassis hardware e-stop into the platform latch |
-| `recovery.hardware_estop.chassis_slot` | `string` | `chassis` | Chassis slot that publishes the hardware e-stop |
-| `recovery.hardware_estop.source_id` | `string` | `fabot_recovery_strategy.hardware_estop` | Source recorded on the latch. Clear withdraws only this source |
-| `recovery.hold_slots` | `vector<string>` | `body`, `left_arm`, `right_arm`, `arms`, `head`, `motion` | Slots kept inhibited until recovery is ready |
 
 ## Platform services
 
-Services are long-running processes on the robot. `host`, `obs_collector`, `ocs2`, `ros2`, and `xrt` can be started and stopped. `tf` and `urdf` only have business methods. The standalone Orbbec camera service handle is gone; launch files are in [Orbbec Camera Launch Files](./orbbec_sdk_ros2.md).
+> Since 1.2.0-alpha.4 · All service handles expose `start()`, `stop()`, `restart()`, `status()` and `is_running()`. Dependency and interlock checks still apply.
 
-| Service | Accessor | Config type | What it does |
-|---------|----------|-------------|--------------|
-| `host` | `robot.services().host()` | `HostdConfig` | Host diagnostics and staged motion settings. No config domains |
-| `obs_collector` | `robot.services().obs_collector()` | `ObsCollectorConfig` | On-disk observability, plus `query_logs` / `get_store` |
-| `ocs2` | `robot.services().ocs2()` | `Ocs2Config` | Launches motion from `launch`. Default hardware is `MockComponents` |
-| `xrt` | `robot.services().xrt()` | `XrtConfig` | On-demand headset receiver for onboard capture used by the VR skill |
-| Orbbec launch files | `robot.services().host().orbbec_launch_files()` | — | No separate camera service handle. See [Orbbec Camera Launch Files](./orbbec_sdk_ros2.md) |
-| `ros2` | `robot.services().ros2()` | `Ros2Config` | ROS 2 graph access |
-| `tf` | `robot.services().tf()` | — | Robot-side frames. No start/stop |
-| `urdf` | `robot.services().urdf()` | — | Model manifest and ranged reads. No start/stop |
+To start dependencies too, use `start(true)`. After checking downstream impact, use `stop(true)` to stop dependents. Check the final result using the operation receipt.
 
-The six process handles share:
+| Service | Accessor | Config type | What it does | Chapter |
+|---------|----------|-------------|--------------|---------|
+| `host` | `robot.services().host()` | `HostdConfig` | Host diagnostics and staged motion settings. No config domains | [host.md](./host.md) |
+| `ros2` | `robot.services().ros2()` | `Ros2Config` | ROS 2 graph access | [ros2.md](./ros2.md) |
+| `obs_collector` | `robot.services().obs_collector()` | `ObsCollectorConfig` | On-disk observability, plus `query_logs` / `get_store` | [obs_collector.md](./obs_collector.md) |
+| `ocs2` | `robot.services().ocs2()` | `Ocs2Config` | Launches motion from `launch`. Default hardware is `MockComponents` | [ocs2.md](./ocs2.md) |
+| `xrt` | `robot.services().xrt()` | `XrtConfig` | On-demand headset receiver for onboard capture used by the VR skill | [xrt.md](./xrt.md) |
+| `inex` | `robot.services().inex()` | `InexConfig` | Monitor status and local settings | [inex.md](./inex.md) |
+| `media` | `robot.services().media()` | `MediaConfig` | Register sources and acquire or release video stream leases. | [media.md](./media.md) |
+| `mediamtx` | `robot.services().mediamtx()` | `MediamtxConfig` | Manage the media relay. Use the media handle for sources and stream leases. | [mediamtx.md](./mediamtx.md) |
+| `rmw_zenohd` | `robot.services().rmw_zenohd()` | `RmwZenohdConfig` | Manage the ROS 2 Zenoh router. Check dependent nodes before restarting it. | [rmw_zenohd.md](./rmw_zenohd.md) |
+| `time_sync` | `robot.services().time_sync()` | `TimeSyncConfig` | Inspect the clock domain, PTP lock, offset and uncertainty. | [time_sync.md](./time_sync.md) |
+| `vr_video` | `robot.services().vr_video()` | `VrVideoConfig` | Configure left and right camera topics, bind address and port for VR video. | [vr_video.md](./vr_video.md) |
+| `tf` | `robot.services().tf()` | `TfConfig` | Robot-side frames | [tf.md](./tf.md) |
+| `urdf` | `robot.services().urdf()` | `UrdfConfig` | Model manifests, ranged reads, and change stream | [urdf.md](./urdf.md) |
+| `kinematics` | `robot.services().kinematics()` | `KinematicsConfig` | Read-only FK/IK, motion limits, collision checks, and trajectory preview | [kinematics.md](./kinematics.md) |
+
+[`robot.services().inex()`](./inex.md) exposes monitoring status and local `runtime` settings. The scenario stores the startup policy. Submit settings separately while the workload is idle, motion and monitoring are stopped, and no configuration is pending.
+
+Shared service methods
 
 | Method | Meaning |
 |--------|---------|
@@ -112,6 +70,35 @@ A successful `start()` means the desired state changed and the process was launc
 
 `host`, `obs_collector`, `ros2`, and `xrt` derive from their proxies. `host`, `obs_collector`, and `ros2` also have business methods. `xrt` has no business commands; capture status is queried on the VR skill. `ocs2` does not derive from a proxy.
 
+## Strategies
+
+| Strategy | Accessor | Config type |
+|----------|----------|-------------|
+| `recovery_strategy` | `robot.strategies().recovery_strategy()` | `fabot::strategies::recovery_strategy::RecoveryStrategyConfig` |
+
+```cpp
+auto& recovery = robot.strategies().recovery_strategy();
+const auto cfg = recovery.get_config();
+```
+
+`RecoveryStrategy` derives from `fabot::fabot_recovery_strategy::FabotRecoveryStrategyProxy`. The only config domain is `recovery`. The main entry is `get_config()` / `set_config()` / `edit_config()`. `set_config` returns `void`.
+
+| Member | Type | Default | Description |
+|--------|------|---------|-------------|
+| `recovery.waist_power.mode` | `RecoveryWaistPowerMode` | `Auto` | `Auto` / `Can` / `Skip` |
+| `recovery.waist_power.interface` | `string` | `""` | CAN interface. Empty means auto-detect |
+| `recovery.waist_power.probe_kind` | `RecoveryWaistPowerProbeKind` | `ReadSdo` | `ReadSdo` / `Passive` |
+| `recovery.waist_power.node_ids` | `vector<double>` | `1.0, 2.0` | CANopen node ids checked for waist power |
+| `recovery.waist_power.timeout_ms` | `int64_t` | `10000` | How long to wait for power ready, milliseconds |
+| `recovery.waist_power.settle_ms` | `int64_t` | `200` | Settle time after power is ready, milliseconds |
+| `recovery.ocs2.service_id` | `string` | `fabot_ocs2` | Motion service id to restore |
+| `recovery.ocs2.restore_on_release` | `bool` | `true` | Restore motion after e-stop release and power readiness. A hardware stop permits one managed service restart if joint feedback stays stale |
+| `recovery.ocs2.ready_timeout_ms` | `int64_t` | `15000` | How long to wait for that service to become ready |
+| `recovery.hardware_estop.enabled` | `bool` | `true` | Sync chassis hardware e-stop into the platform latch |
+| `recovery.hardware_estop.chassis_slot` | `string` | `chassis` | Chassis slot that publishes the hardware e-stop |
+| `recovery.hardware_estop.source_id` | `string` | `fabot_recovery_strategy.hardware_estop` | Source recorded on the latch. Clear withdraws only this source |
+| `recovery.hold_slots` | `vector<string>` | `body`, `left_arm`, `right_arm`, `arms`, `head`, `motion` | Slots kept inhibited until recovery is ready |
+
 ## Environments
 
 Config read/write only; no process control.
@@ -129,63 +116,12 @@ env.set_config(cfg);              // affects the next ROS 2 process launch
 
 `Ros2EnvironmentConfig` declares one config domain, `communication`; `Ros2Config` (the service side) declares `node` (`NodeConfig`). Take field shapes from the generated header.
 
-## Typed configuration
+## See Also
 
-Whole-robot config goes through `robot.configuration().get()` / `apply()`, which read and submit a `RobotConfig`.
-
-```cpp
-auto config = robot.configuration().get();
-auto applied = robot.configuration().apply(config);
-```
-
-### Configuration entry
-
-| Method | Meaning |
-|--------|---------|
-| `get()` | Read the current state as `RobotConfig` |
-| `apply(patch)` | Merge touched bindings onto the current state, then CAS-apply |
-
-`apply` waits up to 10 seconds by default (`config_apply_timeout`), since it may have to wait out a slot move.
-
-### RobotConfig
-
-`RobotConfig` exposes one `SlotBinding` accessor for each of the 23 slots, plus:
-
-| Method | Meaning |
-|--------|---------|
-| `revision` | Revision carried over from the fetched state; 0 when unknown |
-| `to_yaml()` | Render the merged `robot_config` document, untouched rows preserved |
-| `parse_yaml(text)` | Parse bindings from text; unknown fields survive via `to_yaml` |
-| `domain_updates()` | Config-domain updates for every touched binding |
-| `set_skill_enabled(id, enabled)` | Change `enabled` on an existing row; unknown ids throw |
-| `set_service_enabled(id, enabled)` | Same |
-| `set_strategy_enabled(id, enabled)` | Same |
-
-### SlotBinding
-
-| Method | Meaning |
-|--------|---------|
-| `bind(adapter_id, config_json, required, enabled, node_id)` | Bind the slot to an adapter, optionally with typed config JSON |
-| `unbind()` | Remove the binding |
-| `touched()` | Whether this binding was modified |
-| `adapter_id()` / `config_json()` | Read the current binding |
-
-```cpp
-auto config = robot.configuration().get();
-config.left_arm().bind("fabot_arm", "{}", true, true, std::nullopt);
-robot.configuration().apply(config);
-```
-
-Only rows touched by `bind` / `unbind` are rewritten; the server preserves the rest verbatim.
-
-:::note Write rules for the three enable tables
-`set_skill_enabled` / `set_service_enabled` / `set_strategy_enabled` only touch the `enabled` field of an **existing** row: `false` is always written, while `true` is written only when the row already had `enabled`. Unknown ids are rejected rather than added.
-:::
-
-## See also
-
-- [The Robot Facade](../robot.md): where these entries sit on `Robot`
+- [Robot Entry](../robot.md): where these entries sit on `Robot`
+- [Robot Configuration (Configuration)](../configuration.md): `robot.configuration()`, `RobotConfig`, and `SlotBinding`
+- [Skills Overview](../skills/index.md): the six higher-level skill proxies and their configs
 - [Core Types](../../usage/basics/commands-operations.md): `Result` and synchronous call semantics
 - [Differences from Python](../../usage/testing/migration.md): skill projection and config entry differences
-- [Configuration Management](../../../python/examples/configuration.md): the conceptual config model
-- [Platform Services](../../../python/usage/configuration/services.md): service lifecycle semantics
+- [Configuration Management](../../examples/configuration.md): the conceptual config model
+- [Platform Services](../../usage/configuration/services.md): service lifecycle semantics

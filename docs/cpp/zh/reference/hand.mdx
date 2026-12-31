@@ -3,7 +3,7 @@ title: 灵巧手 Hand
 status: draft
 description: C++ 灵巧手参考：HandProxy 的 17 个 Command（便捷 / request 双重载）、3 个只收 request 的运动 Operation、3 路通道。左右手 API 相同、队列独立；开合度 0 为关闭配置、1 为打开配置。速度 / 力写入默认 8000 ms，到位等待缺省 10 秒。
 owner: fabot-core
-updated: 2026-12-16
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,7 +14,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="hand"
   slots={['robot.left_hand()', 'robot.right_hand()']}
   domain="motion"
-  version="1.1.0"
+  version="1.2.0"
   resource="hand (queue)"
   importPath="#include <fabot/capabilities/hand/hand_proxy.hpp>"
   summary="fabot::hand::HandProxy：17 个 Command 均提供便捷重载与 request 重载；3 个运动 Operation 只接收 request 对象；3 路 Channel 用 on_frame 推送帧。左右手各自一份代理。"
@@ -93,33 +93,33 @@ int main() {
 
 ### 状态与传感
 
-| 入口 | 类型 | 默认超时 | 说明 |
-|------|------|----------|------|
-| [`get_opening`](#get_opening) | <ApiBadge kind="command" /> | `1000 ms` | 各关节开合度，`std::vector<double>` |
-| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | 关节状态 `JointState` |
-| [`get_tactile`](#get_tactile) | <ApiBadge kind="command" /> | `1000 ms` | 五指触觉 `HandTactile` |
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`get_opening`](#get_opening) | <ApiBadge kind="command" /> | `1000 ms` | — | 各关节开合度，`std::vector<double>` |
+| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | — | 关节状态 `JointState` |
+| [`get_tactile`](#get_tactile) | <ApiBadge kind="command" /> | `1000 ms` | — | 五指触觉 `HandTactile` |
 
 ### 限值、阈值与伺服
 
-| 入口 | 类型 | 默认超时 | 说明 |
-|------|------|----------|------|
-| [逐关节速度与力上限](#逐关节速度与力上限) | <ApiBadge kind="command" /> | 读 `1000 ms` / 写 `8000 ms` | 速度与力，按关节 |
-| [标量限值与默认时长](#标量限值与默认时长) | <ApiBadge kind="command" /> | `1000 ms` | 加速度、jerk 与缺省时长 |
-| [`get_arrival_thresholds`](#get_arrival_thresholds) / [`set_arrival_thresholds`](#set_arrival_thresholds) | <ApiBadge kind="command" /> | `1000 ms` | 到位阈值；`wait_timeout` 缺省 `10 s` |
-| [`servo_opening`](#servo_opening) | <ApiBadge kind="command" /> | `1000 ms` | 开合度伺服 |
-| [`servo_joint`](#servo_joint) | <ApiBadge kind="command" /> | `1000 ms` | 关节伺服 |
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [逐关节速度与力上限](#逐关节速度与力上限) | <ApiBadge kind="command" /> | 读 `1000 ms` / 写 `8000 ms` | — | 速度与力，按关节 |
+| [标量限值与默认时长](#标量限值与默认时长) | <ApiBadge kind="command" /> | `1000 ms` | — | 加速度、jerk 与缺省时长 |
+| [`get_arrival_thresholds`](#get_arrival_thresholds) / [`set_arrival_thresholds`](#set_arrival_thresholds) | <ApiBadge kind="command" /> | `1000 ms` | — | 到位阈值；`wait_timeout` 缺省 `10 s` |
+| [`servo_opening`](#servo_opening) | <ApiBadge kind="command" /> | `1000 ms` | — | 开合度伺服 |
+| [`servo_joint`](#servo_joint) | <ApiBadge kind="command" /> | `1000 ms` | — | 关节伺服 |
 
 ### 长时运动、通道与事件
 
 这三个 Operation 的 `deadline_ms` 为空，没有默认截止时间。
 
-| 入口 | 类型 | 请求体 / 负载 | 资源锁 | 说明 |
-|------|------|---------------|--------|------|
-| [`move_opening`](#move_opening) | <ApiBadge kind="operation" /> | [`OpeningMove`](#openingmove) | `hand` | 开合度运动 |
-| [`move_joint`](#move_joint) | <ApiBadge kind="operation" /> | [`JointMove`](#jointmove) | `hand` | 关节弧度运动 |
-| [`move_joint_path`](#move_joint_path) | <ApiBadge kind="operation" /> | [`JointPath`](#jointpath) | `hand` | 关节路点（至少 2 个） |
-| [`opening`](#opening) / [`joint`](#joint) / [`tactile`](#tactile) | <ApiBadge kind="channel" /> | `Doubles` / `JointState` / `HandTactile` | — | 三路状态流 |
-| [`fault_changed`](#事件) / [`lifecycle_changed`](#事件) | <ApiBadge kind="event" /> | `FaultChangedEvent` / `LifecycleChangedEvent` | — | 故障与生命周期 |
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`move_opening`](#move_opening) | <ApiBadge kind="operation" /> | — | `hand` | [`OpeningMove`](#openingmove) — 开合度运动 |
+| [`move_joint`](#move_joint) | <ApiBadge kind="operation" /> | — | `hand` | [`JointMove`](#jointmove) — 关节弧度运动 |
+| [`move_joint_path`](#move_joint_path) | <ApiBadge kind="operation" /> | — | `hand` | [`JointPath`](#jointpath) — 关节路点（至少 2 个） |
+| [`opening`](#opening) / [`joint`](#joint) / [`tactile`](#tactile) | <ApiBadge kind="channel" /> | — | — | `Doubles` / `JointState` / `HandTactile` — 三路状态流 |
+| [`fault_changed`](#事件) / [`lifecycle_changed`](#事件) | <ApiBadge kind="event" /> | — | — | `FaultChangedEvent` / `LifecycleChangedEvent` — 故障与生命周期 |
 
 ## 代理属性
 
@@ -130,7 +130,7 @@ int main() {
 | 左手 | `robot.left_hand()` | 独立 `HandProxy`，`side()` 返回 `"left"` |
 | 右手 | `robot.right_hand()` | 同一套 API，独立 `hand` 队列，`side()` 返回 `"right"` |
 
-## 方法与操作
+## 方法
 
 > 命名空间 `fabot::hand`，代理类 `HandProxy`。Command 下列出便捷重载与 request 重载。Operation 只接收 request 对象。
 

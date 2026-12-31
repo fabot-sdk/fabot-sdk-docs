@@ -3,7 +3,7 @@ title: Camera
 status: draft
 description: "Camera capability reference: one API shared by five slots. Session control, streams and capture, calibration and imaging, shared-memory or inline transport, 15 channels, and the status-bag fields."
 owner: fabot-core
-updated: 2026-12-17
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,7 +14,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="camera"
   slots={['robot.head_camera', 'robot.chest_camera', 'robot.waist_camera', 'robot.left_wrist_camera', 'robot.right_wrist_camera']}
   domain="perception"
-  version="1.1.0"
+  version="1.2.0"
   resource="camera_device (queue)"
   importPath="from fabot.capabilities.camera import StreamKind, DeviceState, FrameTransportHint"
   summary="Color, depth, registered depth, infrared, confidence, point cloud, and IMU, plus calibration, imaging control, and one-shot multi-stream capture. Five slots share the API and stay independent."
@@ -27,7 +27,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   ]}
 />
 
-## Core Concepts & Data Model
+## Core Concepts & Working Model
 
 The five slots (`head_camera`, `chest_camera`, `waist_camera`, `left_wrist_camera`, `right_wrist_camera`) each own a session and a `camera_device` queue, so they can stream at the same time. On one slot, `open`, `close`, and `set_imaging` run in submission order.
 
@@ -79,8 +79,8 @@ with Robot.connect() as robot:
 
 ### Session Control
 
-| Entry | Kind | Default timeout | Resource | Summary |
-|------|------|----------|--------|------|
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
 | [`get_info`](#get_info) | <ApiBadge kind="command" /> | `1000 ms` | — | Identity, supported streams, and profiles |
 | [`get_state`](#get_state) | <ApiBadge kind="command" /> | `1000 ms` | — | Current session snapshot |
 | [`open`](#open) | <ApiBadge kind="command" /> | `5000 ms` | `camera_device` | Open or reopen with profiles |
@@ -88,31 +88,31 @@ with Robot.connect() as robot:
 
 ### Imaging and Calibration
 
-| Entry | Kind | Default timeout | Resource | Summary |
-|------|------|----------|--------|------|
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
 | [`get_calibration`](#get_calibration) | <ApiBadge kind="command" /> | `1000 ms` | — | Intrinsics, extrinsics, and depth range; alias `get_intrinsics` |
 | [`get_imaging`](#get_imaging) | <ApiBadge kind="command" /> | `1000 ms` | — | Read exposure, white balance, and emitter settings |
 | [`set_imaging`](#set_imaging) | <ApiBadge kind="command" /> | `2000 ms` | `camera_device` | Write imaging settings and return the applied state |
 
 ### Frame Capture
 
-| Entry | Kind | Default timeout | Resource | Summary |
-|------|------|----------|--------|------|
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
 | [`capture`](#capture) | <ApiBadge kind="command" /> | `8000 ms` | — | One multi-stream `FrameSet`; `timeout_ms` is also the call timeout unless `rpc_timeout_ms` is set |
 | [`capture_compressed`](#capture_compressed) | <ApiBadge kind="command" /> | `8000 ms` | — | One JPEG from an open session; returns `CompressedImage` |
 | [`perf_frame_shm`](#perf_frame_shm) | <ApiBadge kind="neutral" /> | `1000 ms` | — | `frame_shm` probe: read a shared-memory frame of the given size and return `PingReport` |
 
 ### Channels and Events
 
-| Entry | Kind | Summary |
-|------|------|------|
-| [`frameset`](#frameset) | <ApiBadge kind="channel" /> | Multi-stream snapshot; payload is `FrameSet` |
-| [`color`](#color) / [`depth`](#depth) / [`registered_depth`](#registered_depth) | <ApiBadge kind="channel" /> | Color, raw depth, aligned depth; payload is `ImageFrame` |
-| [`color_compressed`](#color_compressed) / [`depth_compressed`](#depth_compressed) / [`registered_depth_compressed`](#registered_depth_compressed) | <ApiBadge kind="channel" /> | JPEG of color, depth, and aligned depth; payload is `CompressedImage` |
-| [`infrared`](#infrared) / [`infrared_left`](#infrared_left) / [`infrared_right`](#infrared_right) / [`confidence`](#confidence) | <ApiBadge kind="channel" /> | Infrared and confidence; payload is `ImageFrame` |
-| [`points`](#points) / [`imu`](#imu) | <ApiBadge kind="channel" /> | Point cloud `PointCloud`, IMU `ImuSample` |
-| [`rtsp`](#rtsp) / [`webrtc`](#webrtc) | <ApiBadge kind="channel" /> | Preview endpoints; read `info` for `MediaEndpoint` |
-| [`camera_session_changed`](#events) / [`camera_calibration_changed`](#events) / [`camera_device_connection_changed`](#events) | <ApiBadge kind="event" /> | Session, calibration, and connect or disconnect |
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`frameset`](#frameset) | <ApiBadge kind="channel" /> | — | — | Multi-stream snapshot; payload is `FrameSet` |
+| [`color`](#color) / [`depth`](#depth) / [`registered_depth`](#registered_depth) | <ApiBadge kind="channel" /> | — | — | Color, raw depth, aligned depth; payload is `ImageFrame` |
+| [`color_compressed`](#color_compressed) / [`depth_compressed`](#depth_compressed) / [`registered_depth_compressed`](#registered_depth_compressed) | <ApiBadge kind="channel" /> | — | — | JPEG of color, depth, and aligned depth; payload is `CompressedImage` |
+| [`infrared`](#infrared) / [`infrared_left`](#infrared_left) / [`infrared_right`](#infrared_right) / [`confidence`](#confidence) | <ApiBadge kind="channel" /> | — | — | Infrared and confidence; payload is `ImageFrame` |
+| [`points`](#points) / [`imu`](#imu) | <ApiBadge kind="channel" /> | — | — | Point cloud `PointCloud`, IMU `ImuSample` |
+| [`rtsp`](#rtsp) / [`webrtc`](#webrtc) | <ApiBadge kind="channel" /> | — | — | Preview endpoints; read `info` for `MediaEndpoint` |
+| [`camera_session_changed`](#events) / [`camera_calibration_changed`](#events) / [`camera_device_connection_changed`](#events) | <ApiBadge kind="event" /> | — | — | Session, calibration, and connect or disconnect |
 
 ## Proxy Properties
 
@@ -1068,7 +1068,7 @@ Fields are in [Shared types and enums](./types.md).
 
 </ApiDetails>
 
-## Status, Faults & Concurrency
+## Status, Faults & Resources
 
 ### Status Bag
 

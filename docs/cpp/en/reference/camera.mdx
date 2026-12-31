@@ -3,7 +3,7 @@ title: Camera
 status: draft
 description: "C++ camera capability reference: dual overloads for session, capture, calibration, and imaging on CameraProxy, 15 channels, plus the status bag, faults, and the camera_device queue."
 owner: fabot-core
-updated: 2026-12-17
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,7 +14,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="camera"
   slots={['robot.head_camera()', 'robot.chest_camera()', 'robot.waist_camera()', 'robot.left_wrist_camera()', 'robot.right_wrist_camera()']}
   domain="perception"
-  version="1.1.0"
+  version="1.2.0"
   resource="camera_device (queue)"
   importPath="#include <fabot/capabilities/camera/camera_proxy.hpp>"
   summary="fabot::camera::CameraProxy covers color, depth, registered depth, infrared, confidence, point cloud, and IMU, plus calibration, imaging, and one-shot multi-stream capture. Five slots share the API and stay independent. Every command has a convenience overload and a request-struct overload."
@@ -26,7 +26,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   ]}
 />
 
-## Core Concepts & Data Model
+## Core Concepts & Working Model
 
 `robot.head_camera()`, `chest_camera()`, `waist_camera()`, `left_wrist_camera()`, and `right_wrist_camera()` each own a session and a `camera_device` queue, so they can stream together. On one slot, `open`, `close`, and `set_imaging` run in submission order.
 
@@ -96,8 +96,8 @@ int main() {
 
 ### Session Control
 
-| Entry | Kind | Default timeout | Resource | Summary |
-|------|------|----------|--------|------|
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
 | [`get_info`](#get_info) | <ApiBadge kind="command" /> | `1000 ms` | — | Identity, supported streams, and profiles |
 | [`get_state`](#get_state) | <ApiBadge kind="command" /> | `1000 ms` | — | Current session snapshot |
 | [`open`](#open) | <ApiBadge kind="command" /> | `5000 ms` | `camera_device` | Open or reopen with profiles |
@@ -105,31 +105,31 @@ int main() {
 
 ### Imaging and Calibration
 
-| Entry | Kind | Default timeout | Resource | Summary |
-|------|------|----------|--------|------|
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
 | [`get_calibration`](#get_calibration) | <ApiBadge kind="command" /> | `1000 ms` | — | Intrinsics, extrinsics, and depth range |
 | [`get_imaging`](#get_imaging) | <ApiBadge kind="command" /> | `1000 ms` | — | Read exposure, white balance, and the emitter |
 | [`set_imaging`](#set_imaging) | <ApiBadge kind="command" /> | `2000 ms` | `camera_device` | Write imaging settings and return the applied state |
 
 ### Frame Capture
 
-| Entry | Kind | Default timeout | Resource | Summary |
-|------|------|----------|--------|------|
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
 | [`capture`](#capture) | <ApiBadge kind="command" /> | `8000 ms` | — | One `FrameSet`. `timeout_ms` defaults to 8000; an omitted `rpc_timeout` uses that as the call timeout |
 | [`capture_compressed`](#capture_compressed) | <ApiBadge kind="command" /> | `8000 ms` | — | One JPEG from an open session; returns `CompressedImage` |
 | [`perf_frame_shm`](#perf_frame_shm) | <ApiBadge kind="neutral" /> | `1000 ms` | — | `frame_shm` probe; returns `PingReport` |
 
 ### Channels and Events
 
-| Entry | Kind | Summary |
-|------|------|------|
-| [`frameset`](#frameset) | <ApiBadge kind="channel" /> | Multi-stream snapshot; payload is `FrameSet` |
-| [`color`](#color) / [`depth`](#depth) / [`registered_depth`](#registered_depth) | <ApiBadge kind="channel" /> | Color, raw depth, aligned depth |
-| [`color_compressed`](#color_compressed) / [`depth_compressed`](#depth_compressed) / [`registered_depth_compressed`](#registered_depth_compressed) | <ApiBadge kind="channel" /> | JPEG of color, depth, and aligned depth; payload is `CompressedImage` |
-| [`infrared`](#infrared) / [`infrared_left`](#infrared_left) / [`infrared_right`](#infrared_right) / [`confidence`](#confidence) | <ApiBadge kind="channel" /> | Infrared and confidence |
-| [`points`](#points) / [`imu`](#imu) | <ApiBadge kind="channel" /> | Point cloud and IMU |
-| [`rtsp`](#rtsp) / [`webrtc`](#webrtc) | <ApiBadge kind="channel" /> | Preview endpoints; `info()` returns `MediaEndpoint` |
-| [`camera_session_changed`](#events) / [`camera_calibration_changed`](#events) / [`camera_device_connection_changed`](#events) | <ApiBadge kind="event" /> | Session, calibration, and connect or disconnect |
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`frameset`](#frameset) | <ApiBadge kind="channel" /> | — | — | Multi-stream snapshot; payload is `FrameSet` |
+| [`color`](#color) / [`depth`](#depth) / [`registered_depth`](#registered_depth) | <ApiBadge kind="channel" /> | — | — | Color, raw depth, aligned depth |
+| [`color_compressed`](#color_compressed) / [`depth_compressed`](#depth_compressed) / [`registered_depth_compressed`](#registered_depth_compressed) | <ApiBadge kind="channel" /> | — | — | JPEG of color, depth, and aligned depth; payload is `CompressedImage` |
+| [`infrared`](#infrared) / [`infrared_left`](#infrared_left) / [`infrared_right`](#infrared_right) / [`confidence`](#confidence) | <ApiBadge kind="channel" /> | — | — | Infrared and confidence |
+| [`points`](#points) / [`imu`](#imu) | <ApiBadge kind="channel" /> | — | — | Point cloud and IMU |
+| [`rtsp`](#rtsp) / [`webrtc`](#webrtc) | <ApiBadge kind="channel" /> | — | — | Preview endpoints; `info()` returns `MediaEndpoint` |
+| [`camera_session_changed`](#events) / [`camera_calibration_changed`](#events) / [`camera_device_connection_changed`](#events) | <ApiBadge kind="event" /> | — | — | Session, calibration, and connect or disconnect |
 
 ## Methods
 
@@ -1073,7 +1073,7 @@ See [Shared types](./types.md).
 
 </ApiDetails>
 
-## Status, Faults & Concurrency
+## Status, Faults & Resources
 
 ### Reading Status
 

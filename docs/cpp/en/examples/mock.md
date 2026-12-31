@@ -2,7 +2,7 @@
 title: Mock Example
 status: draft
 owner: fabot-core
-updated: 2026-12-25
+updated: 2026-12-31
 ---
 
 # Mock Example
@@ -80,7 +80,7 @@ auto robot2 = fabot::Robot::from_backend(backend);
 ## Set the system version
 
 ```cpp
-backend->set_version("1.2.0-dev.19");
+backend->set_version("1.2.0-alpha.5");
 ```
 
 `set_version` stores the product version. `robot.info().system_version` then returns that string. The default is `"0.0.0"`.

@@ -1,1 +1,31 @@
-["index", "host", "ros2", "obs_collector", "ocs2", "xrt", "orbbec_sdk_ros2", "tf", "urdf", "ros2_environment"]
+[
+  "index",
+  {
+    "type": "section-header",
+    "label": "平台服务"
+  },
+  "host",
+  "ros2",
+  "obs_collector",
+  "ocs2",
+  "xrt",
+  "media",
+  "mediamtx",
+  "rmw_zenohd",
+  "time_sync",
+  "vr_video",
+  "inex",
+  "tf",
+  "urdf",
+  "kinematics",
+  {
+    "type": "section-header",
+    "label": "运行环境配置"
+  },
+  "ros2_environment",
+  {
+    "type": "section-header",
+    "label": "迁移入口"
+  },
+  "orbbec_sdk_ros2"
+]

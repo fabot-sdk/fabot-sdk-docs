@@ -3,7 +3,7 @@ title: 第一个 C++ 程序
 status: draft
 description: 用 C++ SDK 从零跑通一个程序：建 CMake 工程、用 Robot::mock() 离线冒烟、Robot::connect 连接机器人、wait_ready 等槽位、读整机状态并调用一个能力。
 owner: fabot-core
-updated: 2026-12-25
+updated: 2026-12-31
 ---
 
 # 第一个 C++ 程序
@@ -66,7 +66,7 @@ $ ./build/hello_fabot
 预期形如：
 
 ```console
-sdk version: 1.2.0-dev.19
+sdk version: 1.2.0-alpha.5
 voice adapter: true
 ```
 
@@ -123,8 +123,8 @@ const char* mode_name(fabot::client::RobotMode mode)
 预期输出（值随现场状态变化）：
 
 ```console
-system: 1.2.0-dev.19
-sdk: 1.2.0-dev.19
+system: 1.2.0-alpha.5
+sdk: 1.2.0-alpha.5
 mode: 1 health: 1
 ```
 

@@ -1,14 +1,14 @@
 ---
 title: 诊断码参考
 status: draft
-description: C++ SDK 的诊断码：FabotError.code 的编码结构、ErrorCategory 分类、如何查文案，以及 Python 文本目录在 C++ 侧的替代做法。
+description: C++ SDK 的诊断码：FabotError.code 的编码结构、ErrorCategory 分类、在 C++ 中获取诊断码，以及用 fabot::Catalogs 与 format_diagnostic 查文案的做法。
 owner: fabot-core
-updated: 2026-12-17
+updated: 2026-12-30
 ---
 
 # 诊断码参考
 
-C++ SDK 的错误码与 Python 共用同一套 32 位诊断码。C++ 不提供 `Catalogs` 那样的本地化文本目录，但码本身、编码结构以及查文案的方式都一样。
+C++ SDK 与 Python 共用同一套 32 位诊断码；C++ 同样提供 `fabot::Catalogs` 与 `fabot::format_diagnostic` 用于本地化渲染，编码结构与处置策略两端完全一致。
 
 ## 编码结构
 
@@ -71,6 +71,8 @@ if (!resolved) {
 | `ProtocolIncompatible` | 两端版本不一致，先对齐版本 |
 | `Canceled` | 调用方主动取消，不算故障 |
 | `Internal` | 记录完整码与上下文，报给支持 |
+
+`0x010E0005` 表示操作不受支持。仅凭该码无法判断机型。若 [机械臂](./arm.md#get_enable) 的使能查询或切换返回远端条件 `rokae_arm_enable_unsupported`，表示络石驱动不支持该操作，重试不会生效。
 
 ## 相关
 

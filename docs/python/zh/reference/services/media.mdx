@@ -1,0 +1,171 @@
+---
+title: 媒体流服务
+status: draft
+description: robot.services.media — 注册视频源，申请和释放视频流租约。
+owner: fabot-core
+updated: 2026-12-31
+---
+
+import { ApiBadge, ApiHeader } from '@theme';
+
+# 媒体流服务
+
+<ApiHeader
+  id="fabot_media"
+  slots={['robot.services.media']}
+  domain="service"
+  version="1.2.0"
+  importPath="from fabot.services import MediaConfig"
+  summary="注册视频源，申请和释放视频流租约。"
+  traits={[{ label: 'MediaServiceHandle', kind: 'property' }]}
+/>
+
+## 核心概念与工作模型
+
+> 自 1.2.0-alpha.4 起
+
+`robot.services.media` — 注册视频源，申请和释放视频流租约。
+
+```mermaid
+flowchart LR
+    S["robot.services.media"] --> A["status / is_running"]
+    S --> B["start / stop / restart"]
+    S --> C["MediaConfig"]
+```
+
+## 快速上手
+
+```python
+svc = robot.services.media
+print(svc.status())
+```
+
+## API 速查索引
+
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`ensure_source`](#ensure_source) | <ApiBadge kind="command" /> | 3000 ms | — | 注册视频源和可用规格 |
+| [`unregister_source`](#unregister_source) | <ApiBadge kind="command" /> | 3000 ms | — | 注销视频源 |
+| [`acquire_stream`](#acquire_stream) | <ApiBadge kind="command" /> | 5000 ms | — | 按协议、编码和规格申请视频流 |
+| [`release_stream`](#release_stream) | <ApiBadge kind="command" /> | 3000 ms | — | 按租约 ID 释放视频流 |
+| [`get_stream_state`](#get_stream_state) | <ApiBadge kind="command" /> | 3000 ms | — | 按视频源查询流状态 |
+| [`start`](#start) / [`stop`](#stop) / [`restart`](#restart) | <ApiBadge kind="command" /> | — | — | 启停与重启 |
+| [`status`](#status) / [`is_running`](#is_running) | <ApiBadge kind="command" /> | — | — | 进程状态 |
+| [`get_config`](#get_config) / [`set_config`](#set_config) / [`edit_config`](#edit_config) | <ApiBadge kind="command" /> | — | — | MediaConfig |
+
+## 方法
+
+需要连同依赖启动时用 `start(with_deps=True)`。确认下游影响后可用 `stop(cascade=True)` 级联停止。返回操作回执后检查最终结果。
+
+### ensure_source
+
+注册视频源和可用规格
+
+```python
+ensure_source(*, source_id: str, friendly_name: str, profiles: list[StreamProfile], timeout_ms: int = 3000) -> EnsureSource
+```
+
+### unregister_source
+
+注销视频源
+
+```python
+unregister_source(*, source_id: str, timeout_ms: int = 3000) -> Outcome
+```
+
+### acquire_stream
+
+按协议、编码和规格申请视频流
+
+```python
+acquire_stream(*, source_id: str, stream: StreamKind, protocol: MediaProtocol, codec: VideoCodec, profile: StreamProfile, timeout_ms: int = 5000) -> AcquireStream
+```
+
+### release_stream
+
+按租约 ID 释放视频流
+
+```python
+release_stream(*, lease_id: str, timeout_ms: int = 3000) -> Outcome
+```
+
+### get_stream_state
+
+按视频源查询流状态
+
+```python
+get_stream_state(*, source_id: str, timeout_ms: int = 3000) -> StreamStatus
+```
+
+保存申请结果中的租约 ID，使用结束后调用 `release_stream`。释放租约与注销整个源是两项独立操作。
+
+### start
+
+```python
+start(**options) -> dict | None
+```
+
+### stop
+
+```python
+stop(**options) -> dict | None
+```
+
+### restart
+
+```python
+restart() -> None
+```
+
+### status
+
+```python
+status() -> ServiceState
+```
+
+### is_running
+
+```python
+is_running() -> bool
+```
+
+### get_config
+
+```python
+get_config() -> MediaConfig
+```
+
+### set_config
+
+```python
+set_config(config: MediaConfig, *, only_domains=None) -> MediaConfig
+```
+
+### edit_config
+
+```python
+edit_config()
+```
+
+## 数据通道
+
+无 SDK 数据通道。
+
+## 事件
+
+无专用业务事件。
+
+## 数据类型与枚举
+
+### MediaConfig
+
+`media` → `publish_host, rtsp_port, webrtc_port, encoder, bitrate_bps, gop_frames`
+
+## 状态、故障与资源并发
+
+所有服务句柄均提供 `start()`、`stop()`、`restart()`、`status()` 和 `is_running()`。启停仍受依赖和联锁检查约束。
+
+## 相关
+
+- [平台服务](./index.md)
+- [Manager](../manager.md)

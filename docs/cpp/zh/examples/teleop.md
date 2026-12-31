@@ -2,43 +2,26 @@
 title: 遥操作示例
 status: draft
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-29
 ---
 
 # 遥操作示例
 
-原先的 `teleop` 能力槽位已经删除。手柄用 `robot.skills().joystick_teleop()`，VR 用 `robot.skills().vr_teleop()`。
+> 手柄与 VR 共用目标管理器。一次只允许一个输入源，禁止并行发送 SDK 运动指令。切换前先松开摇杆，按现场规程退回 HOLD（手柄 LB+B，VR X），核对实体停稳。拔线、关闭页面或停止技能都不能保证停稳。异常时使用现场急停。
 
-预览不发运动指令。真机跟随默认关闭。下面的示例以读能力、读状态和打开预览为主；接管步骤需要现场授权。
-
-## 读取手柄能力与状态
+## 读取手柄状态
 
 ```cpp
 auto& joy = robot.skills().joystick_teleop();
-if (!joy.is_available()) {
-    return;
-}
-const auto caps = joy.get_capabilities();
-std::cout << caps.backend << ' ' << caps.mode << ' ' << caps.can_control << '\n';
-if (const auto status = joy.status()) {
-    std::cout << status->phase << '\n';
+if (joy.is_available()) {
+    if (const auto state = joy.status()) {
+        std::cout << state->phase << ' ' << state->connected << ' ' << state->driver << std::endl;
+        if (state->mode_known) {
+            std::cout << state->control_mode << ' ' << state->speed_level << std::endl;
+        }
+    }
 }
 ```
-
-## 打开手柄预览会话
-
-`start` 只接受 `OpenSession` 请求，必须填写 `backend` 与 `mode`。
-
-```cpp
-::fabot::joystick_teleop::OpenSession request;
-const auto caps = robot.skills().joystick_teleop().get_capabilities();
-request.backend = caps.backend;
-request.mode = caps.mode;
-auto op = robot.skills().joystick_teleop().start(request);
-const auto info = op.wait(std::chrono::seconds{15});
-```
-
-`enable` 会申请接管。真机跟随默认关闭，只有现场授权后才调用。
 
 ## 读取 VR 能力与采集状态
 
@@ -63,11 +46,11 @@ request.protocol_major = robot.skills().vr_teleop().get_capabilities().protocol_
 auto op = robot.skills().vr_teleop().open_session(request);
 const auto opened = op.wait(std::chrono::seconds{15});
 if (opened) {
-    robot.skills().vr_teleop().close_session(opened->session_id);
+    (void)robot.skills().vr_teleop().close_session(opened->session_id);
 }
 ```
 
-`acquire_control` 与 `request_follow` 需要现场授权。机载 PICO 预览需要平台服务 `xrt`。
+机载 PICO 预览需要 XRT。仅预览时保留默认的 `execution_path`。
 
 ## 相关
 

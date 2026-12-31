@@ -2,12 +2,12 @@
 title: 技能与扩展
 status: draft
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
 # 技能与扩展
 
-`robot.skills()` 暴露六个技能，每个都是继承对应能力 proxy 的类，外加类型化配置。
+`robot.skills()` 暴露五个技能，每个都是继承对应能力 proxy 的类，外加类型化配置。
 
 > 本页与 [Python 文档同名页](../../../python/usage/configuration/skills.md) 逐路径对应，内容是 C++ SDK 的写法。
 
@@ -15,32 +15,30 @@ updated: 2026-12-24
 
 | 技能 | 访问器 | 能力 |
 |------|--------|------|
-| `camera_sync` | `robot.skills().camera_sync()` | 多相机按时间戳配对 |
-| `frame_align` | `robot.skills().frame_align()` | 按视图把多路传感器对齐到同一时刻 |
-| `dataset_record` | `robot.skills().dataset_record()` | 按帧对齐视图录制数据集，只读传感器 |
-| `joystick_teleop` | `robot.skills().joystick_teleop()` | 手柄预览与接管 |
-| `vr_teleop` | `robot.skills().vr_teleop()` | VR 预览与接管 |
+| `frame_align` | `robot.skills().frame_align()` | 自动对齐本机数据流 |
+| `dataset_record` | `robot.skills().dataset_record()` | 按 `sources_json` 选择录制流 |
+| `joystick_teleop` | `robot.skills().joystick_teleop()` | 手柄启停与状态 |
+| `vr_teleop` | `robot.skills().vr_teleop()` | VR 预览与跟随 |
 | `voice_aiui` | `robot.skills().voice_aiui()` | 转写、意图与语义播报 |
 
 ## 形态
 
 ```cpp
-auto& sync = robot.skills().camera_sync();
+auto& sync = robot.skills().frame_align();
 
-const auto groups = sync.get_sync_groups();
+const auto groups = sync.list_sources();
 const auto config = sync.get_config();
 sync.set_config(config);
 ```
 
-技能既然继承能力 proxy，能力侧方法可以直接调——例如 `camera_sync` 的 `capture_synced`、`frame_align` 的 `capture`、`voice_aiui` 的 `speak`。
 
-帧对齐的入口是 `robot.skills().frame_align()`。一次抓取用 `capture`，返回 `AlignedBundleWire`；同一台机器上要连续读共享内存，用 `robot.align()` 得到的 `AlignSession`，它不是技能代理。配置类型是 `fabot::skills::frame_align::FrameAlignConfig`。签名与会话方法见 [帧对齐 FrameAlign](../../reference/skills/frame_align.md)。
+用 [FrameAlign](../../reference/skills/frame_align.md) 的 `capture` 获取 `AlignedBundle`，用 `bundles` 持续订阅。仅查缓存时关闭 `wait_for_fresh`。
 
-数据集录制入口是 `robot.skills().dataset_record()`。开会话用 `open_session`。录制只读传感器，不发运动指令。见 [数据集录制 DatasetRecord](../../reference/skills/dataset_record.md)。
+[数据集录制](../../reference/skills/dataset_record.md) 直接调用 `start_episode` 指定数据集，用返回的段 ID 停录，无需先打开会话。
 
-手柄遥操入口是 `robot.skills().joystick_teleop()`。先读 `get_capabilities` 与 `status`。`start` 打开预览会话；真机跟随默认关闭。见 [手柄遥操 JoystickTeleop](../../reference/skills/joystick_teleop.md)。
+[手柄技能](../../reference/skills/joystick_teleop.md) 用 `status()` 读取状态，`start()` 和 `stop()` 均为同步命令。配置 `joystick.joy_device` 可指定设备。
 
-VR 遥操入口是 `robot.skills().vr_teleop()`。`open_session` 必须在请求里填写 `protocol_major`。默认只开预览。机载 PICO 预览需要平台服务 `xrt`。见 [VR 遥操 VrTeleop](../../reference/skills/vr_teleop.md)。
+[VR 技能](../../reference/skills/vr_teleop.md) 需要 XRT。用 `protocol_major=3` 打开预览，`execution_path` 默认为 `PREVIEW`。
 
 ## 启用与配置
 
@@ -48,7 +46,7 @@ VR 遥操入口是 `robot.skills().vr_teleop()`。`open_session` 必须在请求
 
 ```cpp
 auto config = robot.typed_configuration().get();
-config.set_skill_enabled("camera_sync", false);
+config.set_skill_enabled("frame_align", false);
 robot.typed_configuration().apply(config);
 ```
 
@@ -56,12 +54,11 @@ robot.typed_configuration().apply(config);
 
 ## 与 Python 的差异
 
-Python 会把 skill 的结果水合成友好结构；C++ 直接返回线协议类型（如 `SyncedFrameSetWire`、`AlignedBundleWire`），字段以生成头为准。
+用 [FrameAlign](../../reference/skills/frame_align.md) 的 `capture` 获取 `AlignedBundle`，用 `bundles` 持续订阅。仅查缓存时关闭 `wait_for_fresh`。
 
 ## 相关
 
 - [技能概览](../../reference/skills/index.md)
-- [多相机同步 CameraSync](../../reference/skills/camera_sync.md)
 - [帧对齐 FrameAlign](../../reference/skills/frame_align.md)
 - [数据集录制 DatasetRecord](../../reference/skills/dataset_record.md)
 - [手柄遥操 JoystickTeleop](../../reference/skills/joystick_teleop.md)

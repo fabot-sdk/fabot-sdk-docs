@@ -3,7 +3,7 @@ title: Light
 status: draft
 description: "Light-strip reference: mode, color, brightness, and animation period. The latest write wins. Slot robot.light. All five Commands return LightStatusApplied. OFF and RAINBOW ignore color; UNKNOWN is not a legal command value. This module has no resource lock and no status bag."
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,7 +14,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="light"
   slots={['robot.light']}
   domain="light"
-  version="1.1.0"
+  version="1.2.0"
   resource="none"
   importPath="from fabot.capabilities.light import LightMode, LightStatus, LightStatusApplied"
   summary="Controls strip appearance. Mode, color, brightness, and animation period are independent, and the latest write replaces only the fields it owns. There is no long-running operation and no data channel."
@@ -85,8 +85,8 @@ with Robot.connect() as robot:
 
 ## API Quick Index
 
-| Entry | Kind | Default timeout | Resource | Summary |
-|-------|------|-----------------|----------|---------|
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
 | [`set_mode`](#set_mode) | <ApiBadge kind="command" /> | `1000 ms` | — | Switch mode and set color plus period; brightness stays |
 | [`set_color`](#set_color) | <ApiBadge kind="command" /> | `1000 ms` | — | Change color only |
 | [`set_brightness`](#set_brightness) | <ApiBadge kind="command" /> | `1000 ms` | — | Change brightness only (`0`–`255`) |
@@ -273,7 +273,7 @@ The `set_color` request body is the shared type `Rgb8`. See [Types and Enums](./
 
 </ApiDetails>
 
-## Status, Faults & Concurrency
+## Status, Faults & Resources
 
 ### Resource Locking
 

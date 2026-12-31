@@ -1,8 +1,9 @@
 ---
 title: Robot 入口
 status: draft
+description: fabot.Robot 完整接口：连接与按槽位混用 Mock、wait_ready、23 个槽位访问、急停 / 状态 / 故障 / 自检、日志 / 指标 / 事件、坐标系 / 配置 / 服务 / 技能 / 策略 / URDF / 帧对齐 / 场景库与管理入口。
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
 # Robot 入口
@@ -246,7 +247,7 @@ print(robot.estop.status().asserted)
 | `nameplate` | `Nameplate \| None` | 铭牌；没有则为 `None` |
 | `bom` | `BillOfMaterials \| None` | 物料清单 |
 | `wiring` | `Wiring \| None` | 接线 |
-| `urdf` | `UrdfInfo \| None` | `path: str \| None` 与 `hash: str` |
+| `urdf` | `UrdfInfo \| None` | `path`（可空）、`hash`（XML SHA-256）、`snapshot`（含资产组合摘要）、`model_id`、`source`、`execution_mode`、`consistency`、`config_digest`、`complete` |
 | `xacro` | `XacroInfo \| None` | `path: str` |
 | `mesh` | `MeshInfo \| None` | `dirs: list[str]` |
 
@@ -333,11 +334,14 @@ robot.events.emit(event_or_name, payload=None, *, level=..., attrs=None, slot: s
 | `robot_state_changed` | `RobotStateChangedEvent` | `robot_state`：`RobotState` |
 | `registry_changed` | `RegistryChangedEvent` | `registry`：`RegistryEvent`（`registry_revision` / `capability_id`） |
 | `config_changed` | `ConfigChangedEvent` | `config`：`ConfigState` |
+| `operation_changed` | `OperationChangedEvent` | `operation` (dict) |
+| `workload_changed` | `WorkloadChangedEvent` | `workload` (dict) |
 | `service_state_changed` | `ServiceStateChangedEvent` | `service_state`：`ServiceState`（`is_running` / `is_ready` 便捷属性） |
 | `faults_changed` | `FaultsChangedEvent` | `faults`：`RobotFaults`（按槽位组织的类型化故障袋） |
 | `reset_pressed` | `ResetPressedEvent` | `reset_pressed`：`ResetPressed`（`chip: str` / `line: int`）。整机复位按钮长按，事件名 `fabot.reset.pressed` |
 | `sdk_connected` | `SdkConnectedEvent` | `sdk_connected`：`SdkConnected`。事件名 `fabot.sdk.connected` |
 | `sdk_disconnected` | `SdkDisconnectedEvent` | `sdk_disconnected`：`SdkDisconnected`。事件名 `fabot.sdk.disconnected` |
+| `model_changed` | 模型变更通道 | `robot.events.model_changed.subscribe(cb, on_error=...)` 订阅 `ModelChanged`（快照、来源、一致性与原因），见 [urdf](#urdf) |
 
 每个事件都带 `EventHeader`（`name` / `slot_id` / `capability_id` / `sequence` / `timestamp_us` / `trace_id` / `node_id`）。订阅均返回 `SubscriptionToken`，用 `token.close()` 退订；`robot.close()` 统一关闭全部订阅。回调在 SDK I/O 线程执行，须保持轻量、禁止调用阻塞 API。
 
@@ -468,40 +472,20 @@ print(robot.frames.to_mermaid())
 
 | 入口 | 说明 |
 |------|------|
-| `robot.configuration` | 整机配置读写（`get()` / `apply()`），CAS 提交，见 [配置管理](../examples/configuration.md)；运控设置与相机 launch 文件见下文 |
+| `robot.configuration` | 整机配置读写（`get()` / `apply()`）、`RobotConfig` / `SlotBinding` 及 `motion` / `camera` 转发入口，见 [整机配置 Configuration](./configuration.md) |
 | `robot.connection` | 连接状态查询与订阅（`is_connected()` / `connected` / `subscribe()`） |
-| `robot.services` | 平台服务句柄（含 `obs_collector` / `urdf` / `xrt`），见 [平台服务管理](../usage/configuration/services.md)；接口见 [平台服务概览](./services/index.md) |
+| `robot.services` | 平台服务句柄（含 `obs_collector` / `urdf` / `kinematics` / `xrt`），见 [平台服务管理](../usage/configuration/services.md)；接口见 [平台服务概览](./services/index.md) · [`robot.services.inex`](./services/inex.md)、[`media`](./services/media.md)、[`mediamtx`](./services/mediamtx.md)、[`rmw_zenohd`](./services/rmw_zenohd.md)、[`time_sync`](./services/time_sync.md)、[`vr_video`](./services/vr_video.md) |
 | `robot.environments` | 运行环境配置（目前只有 `ros2`），只读写配置，见 [平台服务管理](../usage/configuration/services.md)；接口见 [运行环境配置](./services/ros2_environment.md) |
 | `robot.strategies` | 策略入口，当前为 `recovery_strategy`，见 [平台服务概览](./services/index.md) |
-| `robot.skills` | 技能句柄（`camera_sync` / `frame_align` / `voice_aiui` / `joystick_teleop` / `vr_teleop` / `dataset_record`），见 [技能与扩展](../usage/configuration/skills.md)；接口见 [技能概览](./skills/index.md) |
+| `robot.skills` | 技能句柄（`frame_align` / `voice_aiui` / `joystick_teleop` / `vr_teleop` / `dataset_record`），见 [技能与扩展](../usage/configuration/skills.md)；接口见 [技能概览](./skills/index.md) |
 | `robot.urdf` | 按需加载当前机器人模型，见下文 |
-| `robot.align` | 帧对齐会话，见下文 |
-| `robot.scenarios` | 场景库与部署预览，见下文 |
-| `robot.manager` | 监督单元状态与控制，见下文 |
+| `robot.kinematics` | 只读运动学与轨迹预演快捷入口，见 [运动学服务 Kinematics](./services/kinematics.md) |
+| `robot.scenarios` | 版本化场景库与两阶段确认部署，见 [场景管理 Scenarios](./scenarios.md) |
+| `robot.manager` | 监督摘要、在线会话、单单元与整机部署控制，见 [监督与部署 Manager](./manager.md) |
 
-### 运控设置与相机 launch 文件
+### configuration
 
-`robot.configuration.motion` 与 `robot.configuration.camera` 是整机配置入口上的运控设置和相机 launch 文件查询。这两个对象直接持有主机服务上的对应方法，调用哪一边都是同一次主机调用：
-
-| 配置入口 | 主机服务上的同一方法 |
-|----------|----------------------|
-| `configuration.motion.plan` | `services.host.motion_plan` |
-| `configuration.motion.settings` | `services.host.motion_settings` |
-| `configuration.motion.stage` | `services.host.motion_stage` |
-| `configuration.motion.apply` | `services.host.motion_apply` |
-| `configuration.camera.orbbec_launch_files` | `services.host.orbbec_launch_files` |
-
-运控侧停着时也可以经这里准备并提交运控设置。相机入口用来在绑定相机槽位之前列出 Orbbec launch 文件。
-
-```python
-robot.configuration.motion.plan(*, timeout_ms: int = 5000) -> HostMotionPlan
-robot.configuration.motion.settings(*, timeout_ms: int = 5000) -> HostMotionSettings
-robot.configuration.motion.stage(*, manager_instance_id: str, revision: int, fields: list[HostMotionField], stage_id: str = "", profile_json: str = "", timeout_ms: int = 10000) -> HostMotionSettings
-robot.configuration.motion.apply(*, manager_instance_id: str, revision: int, stage_id: str, timeout_ms: int = 20000) -> HostMotionApplied
-robot.configuration.camera.orbbec_launch_files(*, timeout_ms: int = 5000) -> list[HostOrbbecLaunchFile]
-```
-
-`plan` 只读当前计划。`settings` 读暂存，`stage` 写入暂存，`apply` 按暂存 id 提交。参数、默认超时和 `HostMotion*` 字段与主机服务相同，见 [主机服务](./services/host.md)。`HostOrbbecLaunchFile` 有 `path` 与 `cameraName`，两者都可能是 `None`。
+`robot.configuration` 提供基于 `revision` 乐观锁（CAS）的 `get()` / `apply(patch)` 整机配置读写（`RobotConfig` / `SlotBinding` 与技能/服务/策略开关），以及直接转发至主机服务的 `configuration.motion`（`plan` / `settings` / `stage` / `apply`）与 `configuration.camera`（`orbbec_launch_files`）。完整接口与类型见 [整机配置 Configuration](./configuration.md)。
 
 ## ping / freeze
 
@@ -534,108 +518,36 @@ from fabot.core.types import PingReport
 
 ## urdf
 
-`robot.urdf` 返回 `UrdfClient`，按需加载当前机器人的模型。`load()` 取回 XML 与资源索引，网格等资源在读取或导出时才传输。
+`robot.urdf` 返回 `UrdfClient`，支持读取模型清单、固定不可变快照、按角色预取与缓存网格，以及把槽位实时关节反馈映射到 URDF 关节名。
 
 ```python
-model = robot.urdf.load()                 # -> UrdfModel
-text = model.xml                           # 属性，URDF XML 文本
+info = robot.urdf.info(source="auto")         # 只读清单（不下载 XML / 网格）
+model = robot.urdf.load(
+    source="auto",                            # "auto" | "runtime" | "installed"
+    prefetch_roles={"visual"},                # 可选预取角色：visual / collision / both / material / texture
+    cache_dir="cache",                        # 可选磁盘缓存目录；默认内存缓存 256 MiB
+)
+model.prefetch(roles={"collision"}, max_concurrency=4)
+angles = model.joint_positions("left_arm", feedback.positions)  # 展开最多 8 级 mimic
 blob = model.read_asset("assets/link.stl")
 written = model.export_to("/tmp/robot-urdf")  # -> Path，指向写出的 robot.urdf
 ```
 
-`export_to(path)` 把可搬移的模型写进一个新建或空白目录，目标已存在且非空目录时抛 `FileExistsError`。模型上还有 `hash`（XML 摘要）和 `asset_paths`（资源 URI 到路径）。清单与按偏移读取资源也可以走 `robot.services.urdf` 的 `get_manifest()` / `read_resource()`，见 [URDF 服务](./services/urdf.md)。
+`load()` 还接受 `timeout`（秒）、`max_bytes`（字节上限）与 `cancel: threading.Event`；若预取期间发生模型切换，会自动重取清单（最多两次）。已返回模型始终绑定固定快照，收到 `snapshot_expired` 后请重新 `load()`。`UrdfModel` 继承 `Manifest`，公开 `xml`、`hash`、`snapshot`、`model_id`、`root_link`、`source`、`execution_mode`、`consistency`、`config_digest`、`complete`、`left_eef`、`right_eef`、`has_collision_geometry`、`floating_base`、`recommended_world_frame`、`joints`、`resources` 与 `asset_paths`。跨调用确认整套模型一致请比较 `info.urdf.snapshot` 与 `model.snapshot`。底层服务与变更通道见 [模型服务 Urdf](./services/urdf.md)。
 
-## align
+## kinematics
 
-`robot.align` 返回 `AlignSession`，是帧对齐会话。视图语义与成员布局见 [帧对齐](./skills/frame_align.md)，这里只列入口上的主要方法。
-
-| 方法 | 说明 |
-|------|------|
-| `views(*, refresh: bool = False) -> list[AlignViewRecipe]` | 视图配方 |
-| `capture(view_id: str = "", *, wait_for_fresh: bool = True, allow_stale_on_timeout: bool = False, timeout_ms: int = 2000, max_age_ms: int = 0, include_tensors: bool = True, max_image_width: int = 0, max_tensor_bytes: int = 0) -> AlignedBundle` | 取一帧对齐结果 |
-| `bundles(view_id: str = "", *, period_ms: int = 30) -> AlignBundleSubscription` | 连续对齐输出，可作上下文管理器 |
-| `read_stream(slot: str, stream: str) -> tuple[int, Any, int]` | 一次读取，返回 `(status, sample, stamp_ns)` |
-| `wait_anchor(slot: str, timeout: float \| None = 5.0, stream: str = "color") -> bool` | 阻塞到该槽位发布新的锚点帧；`timeout` 单位是秒 |
-| `snapshot(view_id: str = "", *, max_tensor_bytes: int = 0, max_image_width: int = 0) -> AlignedBundle` | 预览一帧 |
-| `diagnostics(view_id: str = "")` | 读取技能侧诊断 |
-| `reset_diagnostics(view_id: str = "")` | 清掉技能侧诊断 |
-
-旧名 `capture_aligned` / `get_snapshot` 已不在会话上。技能侧对应改名见 [帧对齐](./skills/frame_align.md)。
+`robot.kinematics` 是只读运动学与轨迹预演服务的快捷入口（等价于 `robot.services.kinematics`），提供 `compute_fk`、`compute_ik`、`get_motion_limits`、`check_collision` 与 `validate_trajectory`，不请求控制锁、不发动作。完整签名与可信度判定（L1 / L2 / L3）见 [运动学服务 Kinematics](./services/kinematics.md)。
 
 ## scenarios
 
-`robot.scenarios` 是场景库入口，公开方法都返回 `dict`。Mock 连接（`Robot.mock()`，或带非空 `mock_slots` 的连接）调用这些方法会抛 `ValueError`（`scenarios require a non-mock connection`）。
-
-```python
-robot.scenarios.list(*, timeout_ms: int = 0) -> dict
-robot.scenarios.inventory(*, timeout_ms: int = 0) -> dict
-robot.scenarios.module_config(key: str, adapter: str = "", *, timeout_ms: int = 0) -> dict
-robot.scenarios.catalog(*, timeout_ms: int = 0) -> dict
-robot.scenarios.current(*, timeout_ms: int = 0) -> dict
-robot.scenarios.get_template(id: str, *, timeout_ms: int = 0) -> dict
-robot.scenarios.create_from_template(id: str, name: str, *, timeout_ms: int = 0) -> dict
-robot.scenarios.get(scene: Mapping[str, Any], *, timeout_ms: int = 0) -> dict
-robot.scenarios.save(scene: Mapping[str, Any], *, timeout_ms: int = 0) -> dict
-robot.scenarios.delete(scene: Mapping[str, Any], *, timeout_ms: int = 0) -> dict
-robot.scenarios.preview(scene: Mapping[str, Any], *, timeout_ms: int = 0) -> dict
-robot.scenarios.preview_system(current: Mapping[str, Any], values: Mapping[str, str], *, modules: Mapping[str, Any] | None = None, immediate: bool = False, timeout_ms: int = 0) -> dict
-robot.scenarios.preview_restore(*, timeout_ms: int = 0) -> dict
-robot.scenarios.apply(plan: Mapping[str, Any], request_id: str, *, confirm_empty: bool = False, timeout_ms: int = 0) -> dict
-robot.scenarios.result(request_id: str, *, timeout_ms: int = 0) -> dict
-```
-
-| 方法 | 说明 |
-|------|------|
-| `list` | 场景库清单 |
-| `inventory` | 当前模块与可选项 |
-| `module_config` | 某个模块键的配置；`adapter` 可空 |
-| `catalog` | 开关、字段、特性与依赖目录 |
-| `current` | 当前部署状态 |
-| `get_template` / `create_from_template` | 读模板，或按模板建场景 |
-| `get` / `save` / `delete` | 按 `id` + `version` 读、写、删场景。新建时 `save` 用 `id=''` 且 `version=0` |
-| `preview` / `preview_system` / `preview_restore` | 预览场景部署、直接改系统、或恢复 |
-| `apply` | 确认一份预览计划。`plan` 有冲突或阻塞、或 `request_id` 为空时抛 `ValueError` |
-| `result` | 按 `request_id` 取回执 |
-
-`get` / `delete` / `preview` 的 `scene` 至少要有 `id` 与 `version`。`save` 还要 `name` 与 `values`。`preview_system` 省略 `modules` 时保留当前部署成员。`apply` 在计划要求清空全部受管模块时，须再传 `confirm_empty=True`。
+通过 [场景管理](./scenarios.md) 查询（`list`、`current`、`get`）、编辑（`create`、`update`、`remove`）和切换部署（`activate`、`restore`）。需要非 Mock 连接。
 
 ## manager
 
-`robot.manager` 用来查询监督单元状态，并对该单元或整机部署做启停。这是监督单元控制面，集成时通常先读状态。
+业务和模块控制见 [workload 与 modules](./manager.md#workload)。整机事件新增 `operation_changed` 和 `workload_changed`，分别通知操作进度与业务状态变化。
 
-```python
-robot.manager.snapshot(*, timeout_ms: int = 0) -> ManagerSnapshot
-robot.manager.sdk_sessions(*, timeout_ms: int = 0) -> SdkSessions
-robot.manager.status(unit_id: str) -> ManagerUnitState
-robot.manager.start(unit_id: str) -> None
-robot.manager.stop(unit_id: str) -> None
-robot.manager.restart(unit_id: str) -> None
-robot.manager.start(*, request_id: str = "", timeout_ms: int = 0) -> dict
-robot.manager.stop(*, request_id: str = "", timeout_ms: int = 0) -> dict
-robot.manager.restart(*, request_id: str = "", timeout_ms: int = 0) -> dict
-robot.manager.reload(unit_id: str) -> None
-robot.manager.reprobe(unit_id: str) -> bool
-robot.manager.runtime(*, timeout_ms: int = 0) -> dict
-robot.manager.apply_and_start(plan: Mapping, request_id: str, *, confirm_empty: bool = False, timeout_ms: int = 0) -> dict
-robot.manager.result(request_id: str, *, timeout_ms: int = 0) -> dict
-```
-
-带 `unit_id` 的 `start` / `stop` / `restart` 控制单个监督单元，返回 `None`。不传 `unit_id`、只传关键字时，控制整机部署并返回回执 `dict`。`apply_and_start` 要求 `plan` 是场景预览（有 `scene`，且不是 restore / system 编辑）。
-
-`ManagerSnapshot`：`manager_instance_id: str`、`estop_asserted: bool`、`estop_revision: int`、`active_estop_sources: int`、`registered_nodes: int`、`registered_instances: int`、`pending_nodes: int`。`ManagerUnitState`：`observed: str`、`desired_running: bool`、`pid: int`。`reprobe` 返回该单元当前是否 ready。
-
-`sdk_sessions` 读取当前在线的 SDK 会话。`timeout_ms` 为 `0` 时使用 `ClientOptions.resolve_timeout_ms`（默认 1000 ms）。这是阻塞调用，不能在事件回调线程里调用，否则抛 `ClientThreadError`。机器人系统不支持会话查询时抛 `FabotError`。`SdkSessions` 与 `SdkSession` 从 `fabot.core` 导入。
-
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| `manager_instance_id` | `str` | 管理器实例 |
-| `revision` | `int` | 修订号 |
-| `sampled_at_us` | `int` | 采样时间，微秒 |
-| `capacity` | `int` | 会话表容量 |
-| `sessions` | `list[SdkSession]` | 当前会话 |
-| `self_session_id` | `str \| None` | 本客户端的 `session_id`；列表里没有本客户端时为 `None` |
-
-`SdkSession` 在身份字段之外还有 `client_ip: str | None`、`last_seen_at_us: int`、`lease_remaining_ms: int`。身份字段是 `client_instance_id`、`client_id`、`sdk_version`、`sdk_language`、`runtime`、`client_type`、`app_name`、`app_version`、`transport`、`ip_source`、`endpoint`、`session_id`、`connected_at_us`。`app_name` 与 `app_version` 可能为 `None`。`sdk_language`、`runtime`、`client_type`、`transport`、`ip_source` 是小写名称。`self_session_id` 取 `client_instance_id` 与本客户端相同的那一行。
+`robot.manager` 是监督控制面入口，提供管理器摘要（`snapshot`）、在线 SDK 会话（`sdk_sessions`）、单监督单元控制（`status` / `start` / `stop` / `restart` / `reload` / `reprobe`）以及整机部署启停（`runtime` / `start` / `stop` / `restart` / `result`）。完整方法签名、阻塞限制与类型定义见 [监督与部署 Manager](./manager.md)。
 
 ## 观测存储
 
@@ -650,3 +562,13 @@ robot.services.obs_collector.get_store(*, timeout_ms: int = 10000) -> ObsStore
 ## environments
 
 `robot.environments` 读写运行环境配置，目前只有 `ros2`（`Ros2EnvironmentHandle`：`get_config()` / `set_config()` / `edit_config()`）。它与 `robot.services.ros2` 的区别见 [平台服务管理](../usage/configuration/services.md)。
+
+## 相关
+
+- [整机配置 Configuration](./configuration.md)：`RobotConfig` / `SlotBinding` 与运控/相机转发入口
+- [场景管理 Scenarios](./scenarios.md)：版本化场景库与两阶段确认部署
+- [监督与部署 Manager](./manager.md)：监督摘要、在线会话与单单元/整机启停
+- [连接与 Robot 入口](../usage/basics/connection.md)：连接生命周期、超时与传输配置
+- [参考总览](./index.md)：23 个能力槽位、技能与平台服务入口
+- [技能概览](./skills/index.md) / [平台服务概览](./services/index.md)
+- [C++ Robot 入口](../../cpp/reference/robot.md)

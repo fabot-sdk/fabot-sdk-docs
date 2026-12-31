@@ -1,0 +1,176 @@
+---
+title: Media Streams
+status: draft
+description: robot.services().media() — Register sources and acquire or release video stream leases.
+owner: fabot-core
+updated: 2026-12-31
+---
+
+import { ApiBadge, ApiHeader } from '@theme';
+
+# Media Streams
+
+<ApiHeader
+  id="fabot_media"
+  slots={['robot.services().media()']}
+  domain="service"
+  version="1.2.0"
+  importPath="#include <fabot/services.hpp>"
+  summary="Register sources and acquire or release video stream leases."
+  traits={[{ label: 'MediaServiceHandle', kind: 'property' }]}
+/>
+
+## Core Concepts & Working Model
+
+> Since 1.2.0-alpha.4
+
+`robot.services().media()` — Register sources and acquire or release video stream leases.
+
+```mermaid
+flowchart LR
+    S["robot.services().media()"] --> A["status / is_running"]
+    S --> B["start / stop / restart"]
+    S --> C["MediaConfig"]
+```
+
+## Quick Start
+
+```cpp
+auto& svc = robot.services().media();
+const auto state = svc.status();
+```
+
+## API Quick Index
+
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`ensure_source`](#ensure_source) | <ApiBadge kind="command" /> | 3000 ms | — | Register a source and profiles |
+| [`unregister_source`](#unregister_source) | <ApiBadge kind="command" /> | 3000 ms | — | Unregister a source |
+| [`acquire_stream`](#acquire_stream) | <ApiBadge kind="command" /> | 5000 ms | — | Acquire a stream by protocol, codec and profile |
+| [`release_stream`](#release_stream) | <ApiBadge kind="command" /> | 3000 ms | — | Release a stream by lease ID |
+| [`get_stream_state`](#get_stream_state) | <ApiBadge kind="command" /> | 3000 ms | — | Inspect streams for a source |
+| [`start`](#start) / [`stop`](#stop) / [`restart`](#restart) | <ApiBadge kind="command" /> | — | — | Process control |
+| [`status`](#status) / [`is_running`](#is_running) | <ApiBadge kind="command" /> | — | — | Process status |
+| [`get_config`](#get_config) / [`set_config`](#set_config) / [`edit_config`](#edit_config) | <ApiBadge kind="command" /> | — | — | MediaConfig |
+
+## Methods
+
+To start dependencies too, use `start(true)`. After checking downstream impact, use `stop(true)` to stop dependents. Check the final result using the operation receipt.
+
+### ensure_source
+
+Register a source and profiles
+
+```cpp
+[[nodiscard]] ::fabot::media::EnsureSource ensure_source(
+    const std::string& source_id, const std::string& friendly_name, std::vector<std::unique_ptr<::fabot::camera::StreamProfile>> profiles, std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+### unregister_source
+
+Unregister a source
+
+```cpp
+[[nodiscard]] ::fabot::types::Outcome unregister_source(
+    const std::string& source_id, std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+### acquire_stream
+
+Acquire a stream by protocol, codec and profile
+
+```cpp
+[[nodiscard]] ::fabot::media::AcquireStream acquire_stream(
+    const std::string& source_id, ::fabot::camera::StreamKind stream, ::fabot::camera::MediaProtocol protocol, ::fabot::camera::VideoCodec codec, const ::fabot::camera::StreamProfile& profile, std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+### release_stream
+
+Release a stream by lease ID
+
+```cpp
+[[nodiscard]] ::fabot::types::Outcome release_stream(
+    const std::string& lease_id, std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+### get_stream_state
+
+Inspect streams for a source
+
+```cpp
+[[nodiscard]] ::fabot::media::StreamStatus get_stream_state(
+    const std::string& source_id, std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+Keep the lease ID and call `release_stream` when finished. Unregistering a source is a separate operation.
+
+### start
+
+```cpp
+void start();
+```
+
+### stop
+
+```cpp
+void stop();
+```
+
+### restart
+
+```cpp
+void restart();
+```
+
+### status
+
+```cpp
+fabot::client::ServiceState status() const;
+```
+
+### is_running
+
+```cpp
+bool is_running() const;
+```
+
+### get_config
+
+```cpp
+MediaConfig get_config() const;
+```
+
+### set_config
+
+```cpp
+void set_config(const MediaConfig& config) const;
+```
+
+### edit_config
+
+```cpp
+void edit_config(const std::function<void(MediaConfig&)>& change) const;
+```
+
+## Channels
+
+No SDK data channels.
+
+## Events
+
+No service-specific events.
+
+## Types & Enums
+
+### MediaConfig
+
+`media` → `publish_host, rtsp_port, webrtc_port, encoder, bitrate_bps, gop_frames`
+
+## Status, Faults & Resources
+
+All service handles expose `start()`, `stop()`, `restart()`, `status()` and `is_running()`. Dependency and interlock checks still apply.
+
+## See Also
+
+- [Platform services](./index.md)
+- [Manager](../manager.md)

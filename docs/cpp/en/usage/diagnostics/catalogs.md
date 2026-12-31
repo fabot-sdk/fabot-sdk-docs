@@ -2,7 +2,7 @@
 title: Text Catalogs
 status: draft
 owner: fabot-core
-updated: 2026-12-17
+updated: 2026-12-30
 ---
 
 # Text Catalogs
@@ -33,7 +33,7 @@ An empty language uses the process default (`FABOT_LANG`, otherwise `en`). The f
 ## Three alternatives
 
 1. **Use the public code table**: the code layout and domain / module split match Python, so during development consult [Diagnostic Codes](../../reference/error-codes.md) and the [Python catalogs page](../../../python/reference/catalogs.md).
-2. **Look them up on the robot host**: `fabot doctor`, `fabot logs` and the local console render the text — see [Robot System Operations](../../../robot-system/operations.md).
+2. **Look them up on the robot host**: `fabot doctor`, `fabot obs logs` and the local console render the text — see [Robot System Operations](../../../robot-system/operations.md).
 3. **Build a small table in your application**: maintain a `switch` for the codes you use, keyed on `code` rather than matching `message`.
 
 ```cpp

@@ -2,7 +2,7 @@
 title: Your First Program (Python)
 status: draft
 owner: fabot-core
-updated: 2026-12-25
+updated: 2026-12-31
 ---
 
 # Your First Program (Python)
@@ -36,8 +36,8 @@ with Robot.connect("127.0.0.1", 7557) as robot:
 Expected output looks like:
 
 ```console
-system: 1.2.0-dev.19
-sdk: 1.2.0-dev.19
+system: 1.2.0-alpha.5
+sdk: 1.2.0-alpha.5
 mode: Idle health: Normal
 ```
 

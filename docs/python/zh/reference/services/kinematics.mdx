@@ -1,0 +1,317 @@
+---
+title: 运动学服务 Kinematics
+status: draft
+description: 只读运动学与轨迹预演服务参考：正运动学 compute_fk、逆运动学 compute_ik、运动限位 get_motion_limits、碰撞检测 check_collision 与轨迹校验 validate_trajectory，以及 L1 / L2 / L3 可信度判定。入口 robot.kinematics 或 robot.services.kinematics。
+owner: fabot-core
+updated: 2026-12-31
+---
+
+import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
+
+# 运动学服务 Kinematics
+
+<ApiHeader
+  id="fabot_kinematics"
+  slots={['robot.kinematics', 'robot.services.kinematics']}
+  domain="service"
+  version="1.2.0"
+  importPath="from fabot.services.kinematics import KinematicsServiceHandle"
+  summary="只读运动学与轨迹预演服务：提供正逆解、关节与笛卡尔限位查询、自碰撞与场景碰撞检测，以及轨迹校验。不创建 ROS 节点、不申请控制锁、不发送动作，运行中的控制器与急停状态不影响几何计算。"
+  traits={[
+    { label: '5 Commands', kind: 'command' },
+    { label: '无 Operation', kind: 'neutral' },
+    { label: '无 Channel', kind: 'neutral' },
+    { label: '支持进程启停', kind: 'neutral' },
+  ]}
+/>
+
+## 核心概念与工作模型
+
+> 自 1.2.0-alpha.4 起 · 所有服务句柄均提供 `start()`、`stop()`、`restart()`、`status()` 和 `is_running()`。启停仍受依赖和联锁检查约束。 需要连同依赖启动时用 `start(with_deps=True)`。确认下游影响后可用 `stop(cascade=True)` 级联停止。返回操作回执后检查最终结果。
+
+`robot.kinematics`（等价于 `robot.services.kinematics`）是机器人侧的可选只读服务，依赖 [模型服务 Urdf](./urdf.md)，可选读取 [坐标服务 Tf](./tf.md)。它只做几何、限位、碰撞与轨迹预演，不申请运动资源锁，也不下发任何控制指令。
+
+```mermaid
+flowchart LR
+    Model["robot.urdf.load() 固定模型快照"] --> Limits["get_motion_limits\\n获取关节顺序与限位"]
+    Limits --> FK["compute_fk / compute_ik\\n正逆解求解"]
+    Limits --> Col["check_collision\\n自碰撞与场景障碍物检测"]
+    Limits --> Traj["validate_trajectory\\n限位与碰撞离散预演"]
+    FK --> Prov["核对 status 与 provenance.confidence_level"]
+    Col --> Prov
+    Traj --> Prov
+```
+
+- **单位与顺序**：先固定模型快照（`model.snapshot`），并严格按 `get_motion_limits().joint_names` 的顺序排列关节输入。长度单位为 **米（m）**，角度单位为 **弧度（rad）**，时间单位为 **秒（s）**。
+- **支持分组**：支持单槽（如 `left_arm`、`right_arm`、`body`、`head`）、`both_arms` 与 `whole_body`。双臂按左、右排列，第一目标放在 `target`，第二目标放入单元素数组 `secondary_target`，输出对应 `pose` 与 `secondary_pose`。
+- **参考系与静态标定**：`compute_fk` / `compute_ik` 默认相对于模型根，可显式指定 `base_frame` 与 `tip_frame`。单臂默认取活跃 TCP（无工具时回退法兰）；双臂省略 `tip_frame` 时取两侧活跃 TCP。仅叠加静态标定，不把其他时刻的动态 TF 拼接进假想关节态。
+- **逆解策略**：`solver="auto"` 默认先跑自适应阻尼最小二乘（`dls`），停滞或耗尽迭代后从原始种子切换有界投影 `bfgs`；也可显式指定 `dls` 或 `bfgs`。每轮最多 `1500` 次，默认阻尼 `0.01`，位置与姿态容差各 `0.0001`。随机重启默认关闭（开启时仅对 `bfgs` 追加最多三轮）。未收敛返回 `NO_CONVERGENCE`。
+- **头部耦合与碰撞预演**：头部耦合开启时偏航范围 `±80°`、俯仰范围 `-23°..30°`，偏航绝对值超 `40°` 时俯仰上限收紧至 `14°`，超限原因报 `head_coupling`。`validate_trajectory` 要求时间严格递增，按线性段每步不超过 `0.025 rad` 或 `0.005 m` 离散采样；缺环境障碍物信息时返回 `UNVERIFIABLE`（确认场景为空可传 `scene_provided=True`）。
+
+## 快速上手
+
+```python
+from fabot import Robot
+
+with Robot.connect() as robot:
+    model = robot.urdf.load()
+    kin = robot.kinematics
+    args = dict(group="left_arm", model_snapshot=model.snapshot)
+
+    limits = kin.get_motion_limits(**args)
+    if int(limits.status) == 0:
+        q = [
+            min(hi, max(lo, 0.0))
+            for lo, hi in zip(limits.lower_positions, limits.upper_positions)
+        ]
+        fk = kin.compute_fk(joints=q, **args)
+        if int(fk.status) == 0:
+            ik = kin.compute_ik(target=fk.pose, seed=q, solver="auto", **args)
+            print(ik.status, ik.used_solver, ik.provenance.confidence_level)
+```
+
+## API 速查索引
+
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`compute_fk`](#compute_fk) | <ApiBadge kind="command" /> | `10000 ms` | — | 按关节角计算末端（或双臂两端）正运动学位姿 |
+| [`compute_ik`](#compute_ik) | <ApiBadge kind="command" /> | `10000 ms` | — | 求解目标位姿对应的关节解（支持 `auto` / `dls` / `bfgs`） |
+| [`get_motion_limits`](#get_motion_limits) | <ApiBadge kind="command" /> | `10000 ms` | — | 查询指定分组的关节顺序、位置/速度/加速度/力矩与笛卡尔限位 |
+| [`check_collision`](#check_collision) | <ApiBadge kind="command" /> | `10000 ms` | — | 对单组构型执行自碰撞与根坐标系障碍物碰撞检测 |
+| [`validate_trajectory`](#validate_trajectory) | <ApiBadge kind="command" /> | `10000 ms` | — | 对时序轨迹执行限位、运动学差分与离散碰撞预演校验 |
+
+## 方法
+
+> `*` 之后的参数只能按关键字传入。所有方法返回对象中均含 `status`（[`SolveStatus`](#solvestatus)）与 `provenance`（[`KinematicsProvenance`](#kinematicsprovenance)），调用后须同时检查两者。
+
+### compute_fk
+
+<ApiMetaBar kind="command" timeout="10000 ms" />
+
+```python
+compute_fk(
+    *,
+    group: str,
+    joints: list[float],
+    base_frame: str = "",
+    tip_frame: str = "",
+    model_snapshot: str = "",
+    timeout_ms: int = 10000,
+) -> ForwardKinematicsPose
+```
+
+| 参数 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `group` | `str` | （必填） | 分组名，如 `"left_arm"`、`"right_arm"`、`"both_arms"`、`"body"`、`"head"`、`"whole_body"` |
+| `joints` | `list[float]` | （必填） | 关节位置数组，顺序与 `get_motion_limits().joint_names` 一致 |
+| `base_frame` | `str` | `""` | 参考坐标系；空串表示模型根 `root_link` |
+| `tip_frame` | `str` | `""` | 末端坐标系；空串表示活跃 TCP（无工具时为法兰） |
+| `model_snapshot` | `str` | `""` | 可选快照校验；与当前模型不一致时返回 `SNAPSHOT_MISMATCH` |
+| `timeout_ms` | `int` | `10000` | 命令超时（毫秒） |
+
+**返回** [`ForwardKinematicsPose`](#forwardkinematicspose)。
+
+### compute_ik
+
+<ApiMetaBar kind="command" timeout="10000 ms" />
+
+```python
+compute_ik(
+    *,
+    group: str,
+    target: Pose3d,
+    seed: list[float] | None = None,
+    secondary_target: list[Pose3d] | None = None,
+    base_frame: str = "",
+    tip_frame: str = "",
+    solver: str = "",
+    max_iterations: int = 1500,
+    position_tolerance_m: float = 0.0001,
+    orientation_tolerance_rad: float = 0.0001,
+    dls_damping: float = 0.01,
+    enable_random_restart: bool = False,
+    check_collision: bool = False,
+    model_snapshot: str = "",
+    timeout_ms: int = 10000,
+) -> InverseKinematicsSolution
+```
+
+| 参数 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `group` | `str` | （必填） | 求解分组 |
+| `target` | `Pose3d` | （必填） | 主目标位姿（双臂时为左臂目标） |
+| `seed` | `list[float] \| None` | `None` | 初始关节种子；省略时取限位内最接近零的合法构型 |
+| `secondary_target` | `list[Pose3d] \| None` | `None` | 双臂时的右臂目标（单元素数组） |
+| `base_frame` / `tip_frame` | `str` | `""` | 参考与末端坐标系 |
+| `solver` | `str` | `""` | `"auto"`（默认，先 `dls` 再回退 `bfgs`）、`"dls"` 或 `"bfgs"` |
+| `max_iterations` | `int` | `1500` | 单轮最大迭代次数 |
+| `position_tolerance_m` | `float` | `0.0001` | 位置容差（米） |
+| `orientation_tolerance_rad` | `float` | `0.0001` | 姿态容差（弧度） |
+| `dls_damping` | `float` | `0.01` | DLS 初始阻尼系数 |
+| `enable_random_restart` | `bool` | `False` | 是否对 BFGS 追加最多三轮随机重启 |
+| `check_collision` | `bool` | `False` | 是否对求得解附加碰撞检查 |
+| `model_snapshot` | `str` | `""` | 可选快照校验 |
+
+**返回** [`InverseKinematicsSolution`](#inversekinematicssolution)。
+
+### get_motion_limits
+
+<ApiMetaBar kind="command" timeout="10000 ms" />
+
+```python
+get_motion_limits(
+    *,
+    group: str,
+    model_snapshot: str = "",
+    timeout_ms: int = 10000,
+) -> GroupMotionLimits
+```
+
+**返回** [`GroupMotionLimits`](#groupmotionlimits)。没有实时软限位时 `runtime_limits_available` 为 `False`，动态上限数组为空。
+
+### check_collision
+
+<ApiMetaBar kind="command" timeout="10000 ms" />
+
+```python
+check_collision(
+    *,
+    group: str,
+    joint_names: list[str],
+    positions: list[float],
+    obstacles: list[Obstacle] | None = None,
+    scene_provided: bool = False,
+    check_self: bool = True,
+    model_snapshot: str = "",
+    timeout_ms: int = 10000,
+) -> CollisionReport
+```
+
+| 参数 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `group` | `str` | （必填） | 分组名 |
+| `joint_names` | `list[str]` | （必填） | 完整组的关节名列表 |
+| `positions` | `list[float]` | （必填） | 与 `joint_names` 等长的关节位置 |
+| `obstacles` | `list[Obstacle] \| None` | `None` | 根坐标系下的障碍物列表（球、盒、圆柱或胶囊） |
+| `scene_provided` | `bool` | `False` | 是否已明确提供场景（已知场景为空时传 `True`） |
+| `check_self` | `bool` | `True` | 是否执行整机与规划自碰撞检查 |
+| `model_snapshot` | `str` | `""` | 可选快照校验 |
+
+**返回** [`CollisionReport`](#collisionreport)。未知网格、缺失几何或无可查碰撞对均返回 `UNVERIFIABLE`。
+
+### validate_trajectory
+
+<ApiMetaBar kind="command" timeout="10000 ms" />
+
+```python
+validate_trajectory(
+    *,
+    group: str,
+    points: list[TrajectoryPoint],
+    obstacles: list[Obstacle] | None = None,
+    scene_provided: bool = False,
+    check_limits: bool = True,
+    check_collision: bool = True,
+    model_snapshot: str = "",
+    timeout_ms: int = 10000,
+) -> TrajectoryReport
+```
+
+| 参数 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `group` | `str` | （必填） | 分组名 |
+| `points` | `list[TrajectoryPoint]` | （必填） | 时间严格递增的轨迹点序列；`velocities` 可全部省略或每点给齐 |
+| `obstacles` | `list[Obstacle] \| None` | `None` | 根坐标系障碍物列表 |
+| `scene_provided` | `bool` | `False` | 是否已明确提供场景（空场景须显式传 `True`） |
+| `check_limits` | `bool` | `True` | 是否校验位置/速度/加速度/加加速度及头部耦合限位 |
+| `check_collision` | `bool` | `True` | 是否校验离散路径碰撞 |
+| `model_snapshot` | `str` | `""` | 可选快照校验 |
+
+**返回** [`TrajectoryReport`](#trajectoryreport)。
+
+## 数据通道
+
+本服务没有数据通道。
+
+## 事件
+
+`events` 上有公共的 `fault_changed` 与 `lifecycle_changed`。模型快照变更请订阅 `robot.events.model_changed`（见 [Robot 入口](../robot.md#urdf) 与 [模型服务 Urdf](./urdf.md#model_changed)）。
+
+## 数据类型与枚举
+
+### ConfidenceLevel
+
+| 值 | 枚举名 | 判定与使用方式 |
+|----|--------|----------------|
+| `0` | `UNVERIFIABLE` | 缺少请求必需证据、时间或采样预算不足；检查 `detail` 补足输入 |
+| `1` | `L1_GEOMETRIC` | 使用 URDF、硬限位与可用静态标定；离线模型、旧代运控或急停停服时落在此级 |
+| `2` | `L2_CONTROLLER_ALIGNED` | 已验证的 1.6.37 运行模型，选定配置一致且 TF 代次与同序实时限位可用（自定义工具降为 L1） |
+| `3` | `L3_TRAJECTORY_VALIDATED` | 在 L2 条件下开启限位与碰撞检查、场景与规划自碰撞已确认且离散校验全部通过；仅用于预演，不授予运动权限 |
+
+### SolveStatus
+
+| 值 | 枚举名 | 说明 |
+|----|--------|------|
+| `0` | `OK` | 求解或校验通过 |
+| `1` | `OUT_OF_REACH` | 目标超出可达空间 |
+| `2` | `JOINT_LIMIT_VIOLATION` | 超出关节限位或头部耦合约束 |
+| `3` | `SINGULARITY` | 奇异构型 |
+| `4` | `COLLISION` | 发生自碰撞、场景碰撞或规划安全间距不足 |
+| `5` | `NO_CONVERGENCE` | 逆解未在容差与迭代预算内收敛 |
+| `6` | `INVALID_GROUP` | 分组名不受支持 |
+| `7` | `SNAPSHOT_MISMATCH` | 请求指定的 `model_snapshot` 与当前模型不一致 |
+| `8` | `UNVERIFIABLE` | 缺场景、缺几何、网格不可解码或预算不足 |
+| `9` | `INVALID_INPUT` | 参数长度、时间单调性等输入非法 |
+
+### KinematicsProvenance
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `model_snapshot` | `str` | 求解所用模型快照 id |
+| `tf_generation` | `int` | 求解读取到的 TF 代次 |
+| `config_digest` | `str` | 几何配置摘要 |
+| `consistency` | `str` | 模型一致性状态 |
+| `solver_id` | `str` | 求解器标识（如 `"pinocchio_dls"`、`"pinocchio_bfgs"`、`"analytic_waist"`） |
+| `confidence_level` | [`ConfidenceLevel`](#confidencelevel) | 本次结果的可信度等级 |
+
+### ForwardKinematicsPose
+
+字段：`status`（`SolveStatus`）、`pose`（`Pose3d | None`）、`secondary_pose`（`Pose3d | None`，双臂右端）、`computation_time_ms`（`float`）、`provenance`（`KinematicsProvenance`）、`detail`（`str | None`）。
+
+### InverseKinematicsSolution
+
+字段：`status`（`SolveStatus`）、`joints`（`list[float] | None`）、`used_solver`（`str | None`，`"dls"` 或 `"bfgs"`）、`position_error_m`（`float`）、`orientation_error_rad`（`float`）、`iterations`（`int`）、`computation_time_ms`（`float`）、`provenance`（`KinematicsProvenance`）、`detail`（`str | None`）。
+
+### GroupMotionLimits
+
+字段：`status`、`group`、`joint_names`、`lower_positions`、`upper_positions`、`max_joint_velocities`、`max_joint_accelerations`、`max_joint_efforts`、`max_joint_jerks`、`max_linear_velocity`、`max_angular_velocity`、`max_linear_acceleration`、`max_angular_acceleration`、`runtime_limits_available`（`bool`）、`provenance`。
+
+### Obstacle
+
+根坐标系下的障碍物描述：`name`（`str`）、`shape`（`str`：球、盒、圆柱或胶囊）、`pose`（`Pose3d`）、`size`（`list[float]`：球传 `[radius]`，盒传三边全长 `[lx, ly, lz]`，圆柱/胶囊传 `[radius, length]`）。
+
+### CollisionReport
+
+字段：`status`、`in_collision`（`bool`）、`min_distance_m`（`float`）、`pairs`（`list[CollisionPair]`，每项含 `link_a`、`link_b`、`distance_m`）、`provenance`、`detail`（规划间距不足时为 `"planning_clearance"`）。
+
+### TrajectoryPoint
+
+字段：`time_s`（`float`）、`positions`（`list[float]`）、`velocities`（`list[float] | None`）。
+
+### TrajectoryReport
+
+字段：`status`、`valid`（`bool`）、`detail`、`violations`（`list[TrajectoryViolation]`，每项含 `point_index`、`time_s`、`kind`、`joint_or_link`、`detail`）、`provenance`。
+
+## 状态、故障与资源并发
+
+- 用 `status()` 查询进程状态，`is_running()` 判断是否运行。
+- **并发与资源锁**：纯只读计算服务，所有命令均为无锁 Command，不请求控制锁，也不受急停锁存阻塞（急停时仍可按 `L1_GEOMETRIC` 求解）。
+- **常见失败**：`SNAPSHOT_MISMATCH` 表示期间模型已切换，应重新 `robot.urdf.load()`；`UNVERIFIABLE` 表示缺场景声明、碰撞体缺失或无法确认规划模型，需检查 `detail` 并补足输入。轨迹预演通过仅说明离散采样检查通过，**不构成真机安全保证**。
+
+## 相关
+
+- [模型服务 Urdf](./urdf.md)：获取固定模型快照与关节描述
+- [坐标服务 Tf](./tf.md)：静态标定与工具 TCP
+- [Robot 入口](../robot.md)：`robot.kinematics`、`robot.urdf` 与 `robot.events.model_changed`
+- [平台服务概览](./index.md)
+- [C++ 运动学服务](../../../cpp/reference/services/kinematics.md)

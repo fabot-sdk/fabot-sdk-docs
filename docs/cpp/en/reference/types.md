@@ -1,14 +1,18 @@
 ---
-title: Core Types and Enums
+title: Types & Enums
 status: draft
 description: Field-level reference for fabot C++ SDK structs and enums — RobotState two-axis state, EstopState, SlotHealth, StatusBag, LogRecord, MetricRecord, PingReport, SelfCheckReport, ObsStore, plus the RobotStatus and RobotFaults slot layout.
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
-# Core Types and Enums
+# Types & Enums
 
 This page is the lookup table for structs and enums in the `fabot::client` namespace. Header: `fabot_client_cpp/types.hpp`.
+
+## JointState
+
+Pair `names` and `positions` from the same sample. Older versions may omit names. Missing feedback can leave `velocities` and `efforts` empty.
 
 ## State axes
 
@@ -221,7 +225,7 @@ A single slot's fault stream is `fabot.fault.changed` (`FaultChangedEvent`); the
 | `kRegistryChangedEvent` | `fabot.registry.changed` |
 | `kManagerConnectionEvent` | `fabot.manager.connection_changed` |
 
-## See also
+## See Also
 
 - [Core Types](../usage/basics/commands-operations.md): `Result`, `Operation`, `Channel`
 - [The Robot Facade](./robot.md): which methods return these types

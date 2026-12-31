@@ -1,20 +1,20 @@
 ---
-title: Motion Service Ocs2
+title: Motion Service (Ocs2)
 status: draft
 description: C++ start, stop, and launch configuration for the motion service. Entry robot.services().ocs2(). The launch domain takes effect on the next start.
 owner: fabot-core
-updated: 2026-12-16
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
 
-# Motion Service Ocs2
+# Motion Service (Ocs2)
 
 <ApiHeader
   id="fabot_ocs2"
   slots={['robot.services().ocs2()']}
   domain="—"
-  version="0.1.0"
+  version="1.2.0"
   importPath="#include <fabot/services.hpp>"
   summary="Ocs2ServiceHandle only starts and stops the process and reads or writes the launch config. set_config returns void."
   traits={[
@@ -23,9 +23,16 @@ import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
   ]}
 />
 
-## Concepts
+## Core Concepts & Working Model
 
 `robot.services().ocs2()` has service id `fabot_ocs2`. The handle does not derive from a capability proxy, has no business commands, and has no `events()`.
+
+```mermaid
+flowchart LR
+    Cfg["launch Domain\nget_config / set_config / edit_config"] --> Next["Applied on Next Start"]
+    Proc["Process Lifecycle\nstart / stop / restart / status"] --> Next
+    Next --> Ctrl["OCS2 Motion Process"]
+```
 
 The config type is `fabot::services::ocs2::Ocs2Config`. The only domain is `launch`. Call `restart()` after saving so the new process launches with the new config. The default `hardware` is `MockComponents`, not real hardware.
 
@@ -47,14 +54,14 @@ int main() {
 }
 ```
 
-## API Index
+## API Quick Index
 
-| Entry | Kind | Description |
-|------|------|------|
-| [`start`](#start) / [`stop`](#stop) / [`restart`](#restart) | <ApiBadge kind="command" /> | Process control |
-| [`status`](#status) | <ApiBadge kind="command" /> | `ServiceState` |
-| [`is_running`](#is_running) | <ApiBadge kind="command" /> | Whether it is running |
-| [`get_config`](#get_config) / [`set_config`](#set_config) / [`edit_config`](#edit_config) | <ApiBadge kind="command" /> | `Ocs2Config` |
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`start`](#start) / [`stop`](#stop) / [`restart`](#restart) | <ApiBadge kind="command" /> | — | — | Process control |
+| [`status`](#status) | <ApiBadge kind="command" /> | — | — | `ServiceState` |
+| [`is_running`](#is_running) | <ApiBadge kind="command" /> | — | — | Whether it is running |
+| [`get_config`](#get_config) / [`set_config`](#set_config) / [`edit_config`](#edit_config) | <ApiBadge kind="command" /> | — | — | `Ocs2Config` |
 
 ## Methods
 
@@ -126,7 +133,15 @@ Returns `void`. There is no `only_domains` argument.
 void edit_config(const std::function<void(fabot::services::ocs2::Ocs2Config&)>& change) const;
 ```
 
-## Types
+## Channels
+
+This service exposes no data channels.
+
+## Events
+
+This service does not inherit a capability proxy and has no service-level `events`. Process state transitions are reported via `robot.events.service_state_changed`; see [Platform Services Overview](./index.md).
+
+## Types & Enums
 
 ### LaunchConfig
 
@@ -134,7 +149,7 @@ void edit_config(const std::function<void(fabot::services::ocs2::Ocs2Config&)>& 
 |------|------|------|------|
 | `version` | `LaunchVersion` | `Latest` | `Latest`, `V1637` (`v1_6_37`), `V1626` (`v1_6_26`), `V1Vg`. `Latest` is currently `v1_6_37` |
 | `spawn` | `LaunchSpawn` | `Managed` | `Managed` launches from this service. `External` is valid only when an external workspace is linked |
-| `vr_route` | `LaunchVrRoute` | `Disabled` | `Disabled` turns the route off. `Remapped` is only for a managed `v1_6_37` split or full launch. Restart motion after changing it |
+| `vr_route` | `LaunchVrRoute` | `Auto` | `Auto` enables VR for supported built-in split or full-body launches. `Enabled` requires support and `Disabled` disables VR routing |
 | `entry` | `LaunchEntry` | `Split` | `Split`, `Dual` (arms only), `Full` |
 | `robot` | `LaunchRobot` | `Auto` | `Auto`, `FiveagesW2`, `FiveagesW2r`, `FiveagesS2`, `FiveagesS2r`, `FiveagesWce3`, `M6Ccs`, `M20sCcs`, `Ar5Ccs` |
 | `hardware` | `LaunchHardware` | `MockComponents` | `Real`, `MockComponents`, `Isaac` |
@@ -146,6 +161,12 @@ void edit_config(const std::function<void(fabot::services::ocs2::Ocs2Config&)>& 
 End-effector enumerators: `None`, `Rg75`, `Epgi180`, `Ag2f90C`, `Ag2f90CSoft`, `Ag2f90D`, `Ag2f120s`, `Ag2f120sD`, `Erg32`, `LinkerhandO6`, `LinkerhandL6`, `LinkerhandO7`, `FreedomV1`, `FreedomV2`, `InspireE2`, `InspireF2`, `Xhand1`, `TheohandStd16a`, `WujiHand2`, `Dh37`, `RuiyanH2`. The config tokens are `none`, `rg75`, `epgi180`, `ag2f90_c`, `ag2f90_c_soft`, `ag2f90_d`, `ag2f120s`, `ag2f120s_d`, `erg32`, `linkerhand_o6`, `linkerhand_l6`, `linkerhand_o7`, `freedom_v1`, `freedom_v2`, `inspire_e2`, `inspire_f2`, `xhand1`, `theohand_std16a`, `wuji_hand2`, `dh_3_7`, `ruiyan_h2`.
 
 `Auto` follows the selected model and `entry`. `Dual` uses the bare arm. `Split` and `Full` use the whole machine. Set an explicit robot key only for a one-off override.
+
+## Status, Faults & Resources
+
+- **Status**: Exposes process-level `status()` (`ServiceState`) and `is_running()`. It does not inherit a capability proxy and has no `events` or `faults()`.
+- **Concurrency & resources**: Start/stop and configuration calls hold no capability resource lock; `set_config` only persists settings and takes effect after `restart()`.
+- **Common failures**: Invalid launch fields or missing external workspace (`spawn=external`) cause startup failure, observable through `status()` and `robot.events.service_state_changed`.
 
 ## See Also
 

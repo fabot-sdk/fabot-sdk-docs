@@ -3,7 +3,7 @@ title: 升降柱 Lift
 status: draft
 description: C++ 升降柱能力参考：LiftProxy 的 Command 双重载、只收请求体的四段高度 Operation、HeightChannel，以及 lift 资源队列、60 秒服务端时限与故障码。
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,7 +14,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="lift"
   slots={['robot.lift()']}
   domain="motion"
-  version="1.0.0"
+  version="1.2.0"
   resource="lift (queue)"
   importPath="#include <fabot/capabilities/lift/lift_proxy.hpp>"
   summary="fabot::lift::LiftProxy 控制升降柱：每个 Command 都有便捷重载和 request 结构体重载；move_height、move_height_relative、move_home、move_height_point 只接收请求体。"
@@ -105,15 +105,15 @@ int main() {
 
 ### 状态与限值
 
-| 入口 | 类型 | 默认超时 | 说明 |
-|------|------|----------|------|
-| [`get_height`](#get_height) | <ApiBadge kind="command" /> | `1000 ms` | 两种重载都返回 [`LiftState`](#liftstate) |
-| [运动限值与默认时长（8 个读写命令）](#运动限值与默认时长) | <ApiBadge kind="command" /> | `1000 ms` | 便捷重载收发 `double`；请求体重载收发 `Float64` |
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`get_height`](#get_height) | <ApiBadge kind="command" /> | `1000 ms` | — | 两种重载都返回 [`LiftState`](#liftstate) |
+| [运动限值与默认时长（8 个读写命令）](#运动限值与默认时长) | <ApiBadge kind="command" /> | `1000 ms` | — | 便捷重载收发 `double`；请求体重载收发 `Float64` |
 
 ### 伺服、停止与高度运动
 
-| 入口 | 类型 | 默认超时 / 时限 | 资源锁 | 说明 |
-|------|------|-----------------|--------|------|
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
 | [`servo_height`](#servo_height) | <ApiBadge kind="command" /> | `1000 ms` | — | 便捷重载返回 `double` |
 | [`stop`](#stop) | <ApiBadge kind="command" /> | `2000 ms` | — | 返回 `fabot::types::Outcome` |
 | [`get_height_points`](#get_height_points) | <ApiBadge kind="command" /> | `1000 ms` | — | 便捷重载返回 `vector<unique_ptr<HeightPoint>>` |
@@ -126,13 +126,13 @@ int main() {
 
 ### 通道与事件
 
-| 入口 | 类型 | 说明 |
-|------|------|------|
-| [`height`](#height) | <ApiBadge kind="channel" /> | `HeightChannel`，`on_frame` 回调，payload 为 [`LiftState`](#liftstate) |
-| [`lift_state_changed`](#事件) | <ApiBadge kind="event" /> | `Result<LiftStateChangedEvent>` |
-| [`fault_changed`](#事件) / [`lifecycle_changed`](#事件) | <ApiBadge kind="event" /> | 故障集合与生命周期 |
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`height`](#height) | <ApiBadge kind="channel" /> | — | — | `HeightChannel`，`on_frame` 回调，payload 为 [`LiftState`](#liftstate) |
+| [`lift_state_changed`](#事件) | <ApiBadge kind="event" /> | — | — | `Result<LiftStateChangedEvent>` |
+| [`fault_changed`](#事件) / [`lifecycle_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 故障集合与生命周期 |
 
-## 方法与操作
+## 方法
 
 > 命名空间 `fabot::lift`，代理 `LiftProxy`，由 `robot.lift()` 取得。超时参数都是 `std::chrono::milliseconds`。
 

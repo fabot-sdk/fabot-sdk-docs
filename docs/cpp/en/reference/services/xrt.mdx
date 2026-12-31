@@ -1,20 +1,20 @@
 ---
-title: Headset Receiver Service Xrt
+title: Headset Receiver Service (Xrt)
 status: draft
 description: C++ on-demand headset receiver service for onboard capture used by the VR skill. Entry robot.services().xrt(). Config domain capture. Capture status is queried on the VR skill.
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
 
-# Headset Receiver Service Xrt
+# Headset Receiver Service (Xrt)
 
 <ApiHeader
   id="fabot_xrt"
   slots={['robot.services().xrt()']}
   domain="service"
-  version="0.1.0"
+  version="1.2.0"
   importPath="#include <fabot/services.hpp>"
   summary="XrtServiceHandle derives from FabotXrtProxy. It starts and stops the process, reads and writes the capture config, and publishes the receiver-exit event. It has no business commands. set_config returns void."
   traits={[
@@ -23,9 +23,17 @@ import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
   ]}
 />
 
-## Concepts
+## Core Concepts & Working Model
 
 `robot.services().xrt()` has service id `fabot_xrt` (`kServiceId`). It is the on-demand headset receiver used for onboard capture by the VR skill. For a PICO direct session, read `status()`, call `start()` when needed, and wait until the service is ready before opening the VR session.
+
+```mermaid
+flowchart LR
+    Cfg["capture Domain\nget_config / set_config / edit_config"] --> Proc["Process Lifecycle\nstart / stop / restart / status"]
+    Proc --> Recv["Headset Receiver Process"]
+    Recv --> Vr["Feeds Onboard VR Teleop Capture"]
+    Recv --> Ev["Exit Event\narm_teleop_launch_exited"]
+```
 
 - The handle offers `start()` / `stop()` / `restart()` / `status()` / `is_running()`, plus `get_config()` / `set_config()` / `edit_config()`.
 - The proxy currently has no business commands. Capture overview and diagnostics live on the VR skill: `get_capture_status()` and `get_capture_diagnostics()`. See [VR teleop](../skills/vr_teleop.md).
@@ -53,14 +61,14 @@ int main() {
 }
 ```
 
-## API Index
+## API Quick Index
 
-| Entry | Kind | Description |
-|------|------|------|
-| [`start`](#start) / [`stop`](#stop) / [`restart`](#restart) | <ApiBadge kind="command" /> | Process control |
-| [`status`](#status) | <ApiBadge kind="command" /> | `ServiceState` |
-| [`is_running`](#is_running) | <ApiBadge kind="command" /> | Whether it is running |
-| [`get_config`](#get_config) / [`set_config`](#set_config) / [`edit_config`](#edit_config) | <ApiBadge kind="command" /> | `XrtConfig` |
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`start`](#start) / [`stop`](#stop) / [`restart`](#restart) | <ApiBadge kind="command" /> | — | — | Process control |
+| [`status`](#status) | <ApiBadge kind="command" /> | — | — | `ServiceState` |
+| [`is_running`](#is_running) | <ApiBadge kind="command" /> | — | — | Whether it is running |
+| [`get_config`](#get_config) / [`set_config`](#set_config) / [`edit_config`](#edit_config) | <ApiBadge kind="command" /> | — | — | `XrtConfig` |
 
 ## Methods
 
@@ -134,18 +142,6 @@ Returns `void`. There is no `only_domains` argument.
 void edit_config(const std::function<void(fabot::services::xrt::XrtConfig&)>& change) const;
 ```
 
-## Types
-
-### XrtConfig
-
-`kServiceId` is `fabot_xrt`. The only config domain is `capture` (`CaptureConfig`).
-
-### CaptureConfig
-
-| Member | Type | Default | Description |
-|------|------|------|------|
-| `stop_timeout_ms` | `int64_t` | `100` | Milliseconds to wait after asking the receiver process to exit. The help text gives a range of `10` to `1000`. After that the process is reclaimed |
-
 ## Channels
 
 No data channel.
@@ -169,6 +165,24 @@ auto token = robot.services().xrt().events().arm_teleop_launch_exited().subscrib
 | `generation` | `uint64_t` | Generation of this receiver process |
 
 Keep callbacks short and never call blocking APIs such as `start()` inside them.
+
+## Types & Enums
+
+### XrtConfig
+
+`kServiceId` is `fabot_xrt`. The only config domain is `capture` (`CaptureConfig`).
+
+### CaptureConfig
+
+| Member | Type | Default | Description |
+|------|------|------|------|
+| `stop_timeout_ms` | `int64_t` | `100` | Milliseconds to wait after asking the receiver process to exit. The help text gives a range of `10` to `1000`. After that the process is reclaimed |
+
+## Status, Faults & Resources
+
+- **Status**: Exposes process-level `status()` (`ServiceState`) and `is_running()`, plus proxy-level `health()` and `faults()`. Capture status is queried on the VR teleop skill.
+- **Concurrency & resources**: Start/stop and config calls hold no capability resource lock; `stop()` forcibly reclaims the receiver process after `capture.stop_timeout_ms`.
+- **Common failures**: Unexpected receiver exits emit `arm_teleop_launch_exited`, and process state transitions are reported via `robot.events.service_state_changed`.
 
 ## See Also
 

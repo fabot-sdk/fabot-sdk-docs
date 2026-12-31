@@ -2,16 +2,21 @@
 title: Migrating from 1.0.x to 1.1.0
 status: draft
 owner: fabot-core
-updated: 2026-12-25
+updated: 2026-12-31
 ---
 
 # Migrating from 1.0.x to 1.1.0
 
 1.1.0 is a breaking release: the state model, fault structure, method names and config surface all changed. This page gives the old→new mapping, three worked conversions, and a checklist you can grep for. Version semantics and upgrade steps are in [Version Compatibility](../../../robot-system/compatibility.md).
 
+## Since 1.2.0-alpha.4
+
+- Remove `fabot_camera_sync` from deployments and scenarios. Keep cameras streaming and switch to [FrameAlign](../../reference/skills/frame_align.md) `capture` or `bundles`. Remove old views and recording profiles. Use `list_sources()` and `sources_json`.
+- Upgrade SDK, console and robot system together. Module state drops `controllable`. Preview membership changes before applying an old scenario and add services you want to keep.
+
 ## From the 1.1.0 docs to the current development line
 
-The current development line (site version 1.2.0-dev.19) renames another set of names relative to the 1.1.0 docs. The table is the breaking renames. Additions such as `info`, `urdf`, `align`, `frame_align`, `host` and `tf` are in the [changelog](../../changelog.md). Samples in the 1.0.x to 1.1.0 sections below still use the 1.1.0 names; apply this table again when moving onto the current line.
+The current development line (site version 1.2.0-alpha.5) renames another set of names relative to the 1.1.0 docs. The table is the breaking renames. Additions such as `info`, `urdf`, `frame_align`, `host` and `tf` are in the [changelog](../../changelog.md). Samples in the 1.0.x to 1.1.0 sections below still use the 1.1.0 names; apply this table again when moving onto the current line.
 
 | 1.1.0 docs | Current development line |
 |------------|--------------------------|
@@ -27,11 +32,8 @@ The current development line (site version 1.2.0-dev.19) renames another set of 
 | Screen `get_state()` | Removed; only `get_status()` remains |
 | Lift `get_enable()` / `set_enable()` | Removed |
 | `robot.teleop` | Removed. Use [`robot.skills.joystick_teleop`](../../reference/skills/joystick_teleop.md) / [`robot.skills.vr_teleop`](../../reference/skills/vr_teleop.md). See [teleop](../../reference/teleop.md) |
-| `robot.skills.frame_align.get_views()` | `list_views()` |
-| `robot.skills.frame_align.capture_aligned()` | `capture()` |
-| `robot.skills.frame_align.get_snapshot()` | Removed. Preview with the client session `robot.align.snapshot()` |
-| `robot.align.capture_aligned()` | `robot.align.capture()` |
-| `robot.align.get_snapshot()` | Removed; only `snapshot()` remains |
+| `robot.skills.frame_align.get_views()` | `list_sources()` |
+| `robot.align` / `get_snapshot` | `robot.skills.frame_align.capture(wait_for_fresh=False)` |
 | Lift `set_height_zero()` | Removed |
 
 ## 30-second check
@@ -85,7 +87,7 @@ If your code contains any of the following, it fails immediately on 1.1.0 with `
 | `move_joints(positions, wait=...)` | `move_joint(JointPositions(...), mode=TimingMode.DURATION, duration=, wait_timeout=)` |
 | `smooth_move_pose(pose, wait=, frame_id=)` | `move_pose(pose, end_frame=, mode=TimingMode.DURATION, duration=, wait_timeout=)` |
 | `direct_move_pose(pose)` | `servo_pose(pose)` (short cycle) |
-| `set_enabled(enabled)` | `set_enable(enabled)` |
+| `set_enabled(enabled)` | `set_enable(enabled)` (unsupported on either Rokae arm) |
 | `get_move_duration()` / `set_move_duration()` | Removed; use the `duration` argument of each `move_*` |
 | `check_arrive()` | Removed; use `get_arrival_thresholds()` and the arrival-wait arguments |
 | `lift_waist()` / `turn_waist()` / `move_waist()` | `move_waist(WaistPose(...))` / `move_waist_relative(...)` or `servo_waist_twist(...)` |

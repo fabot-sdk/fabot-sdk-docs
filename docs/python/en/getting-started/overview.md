@@ -2,7 +2,7 @@
 title: Overview & Architecture
 status: draft
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
 # Overview & Architecture
@@ -24,7 +24,7 @@ flowchart LR
 
 A capability is a domain feature unit on the robot (chassis, arm, camera, …) installed into a slot; the SDK provides a strongly typed proxy per slot. A platform service is a resident process on the robot that the SDK can start, stop, configure and inspect, see [Platform Services](../usage/configuration/services.md). A skill combines several capabilities into a higher-level semantic unit reached through `robot.skills`, see [Skills & Extensions](../usage/configuration/skills.md).
 
-The "robot control plane" above is provided by the software running on the robot host (the **robot system**), and it is normally **preinstalled with the robot** — integrators usually do not deploy it. Day-to-day application work only needs the SDK; for checking versions, starting or stopping services, or opening the browser page on site, use the `fabot` command and the `fabot console` local console on the robot host, see [Robot System Operations & Local Console](../../robot-system/operations.md). To install, upgrade or reconfigure the robot system yourself, see [Installing & Upgrading the Robot System](../../robot-system/install.md) and [Configuring the Robot System](../../robot-system/config.md).
+The "robot control plane" above is provided by the software running on the robot host (the **robot system**), and it is normally **preinstalled with the robot** — integrators usually do not deploy it. Day-to-day application work only needs the SDK; for checking versions, starting or stopping services, or opening the browser page on site, use the `fabot` command and the `fabot open` local console on the robot host, see [Robot System Operations & Local Console](../../robot-system/operations.md). To install, upgrade or reconfigure the robot system yourself, see [Installing & Upgrading the Robot System](../../robot-system/install.md) and [Configuring the Robot System](../../robot-system/config.md).
 
 ## At a glance
 
@@ -74,16 +74,17 @@ Every proxy also has a common surface: `slot_id`, `handle`, `events`, `health()`
 | `robot.logs` | Structured logs: live subscription, custom emission and freezing. History is `robot.services.obs_collector.query_logs(...)`, see [Logs, Metrics & Observability](../usage/diagnostics/observability.md) |
 | `robot.metrics` | Metrics: subscription, SDK counter snapshots, custom gauge / counter / histogram |
 | `robot.frames` | Frame queries and transforms (`lookup` / `transform` / `transform_points`) with no ROS dependency, see [Frames & Transforms](../usage/data/frames.md) |
-| `robot.align` | Client session for frame alignment, paired with the [FrameAlign](../reference/skills/frame_align.md) skill |
+| `robot.workload` / `robot.modules` | [Workload and module controls](../reference/manager.md#workload) |
 | `robot.urdf` | `load()` loads the current URDF on demand (`xml` / `read_asset` / `export_to`); inventory and chunked reads are in [Model Resources Urdf](../reference/services/urdf.md) |
 | `robot.info()` | Robot info `RobotInfo`: `system_version`, capability slots, nameplate, bill of materials, wiring, model-resource summary |
 | `robot.sdk_version` | SDK version installed on this machine (a property). The system version is `robot.info().system_version` |
-| `robot.services` | Platform services: `ros2`, `obs_collector`, [host](../reference/services/host.md), [tf](../reference/services/tf.md), [urdf](../reference/services/urdf.md), `ocs2`, [`xrt`](../reference/services/xrt.md). The observability store is `obs_collector.get_store()`; handle status is `status()`. See [Platform Services](../usage/configuration/services.md) |
+| `robot.services` | Platform services: `ros2`, `obs_collector`, [host](../reference/services/host.md), [tf](../reference/services/tf.md), [urdf](../reference/services/urdf.md), [kinematics](../reference/services/kinematics.md), `ocs2`, [`xrt`](../reference/services/xrt.md), [`inex`](../reference/services/inex.md), [`media`](../reference/services/media.md), [`mediamtx`](../reference/services/mediamtx.md), [`rmw_zenohd`](../reference/services/rmw_zenohd.md), [`time_sync`](../reference/services/time_sync.md), [`vr_video`](../reference/services/vr_video.md). The observability store is `obs_collector.get_store()`; handle status is `status()`. See [Platform Services](../usage/configuration/services.md) |
 | `robot.environments` | Runtime environment `environments.ros2` (domain / communication settings); config only, see [Platform Services](../usage/configuration/services.md) |
-| `robot.skills` | Six skills: `camera_sync`, [frame_align](../reference/skills/frame_align.md), `voice_aiui`, [`joystick_teleop`](../reference/skills/joystick_teleop.md), [`vr_teleop`](../reference/skills/vr_teleop.md), [`dataset_record`](../reference/skills/dataset_record.md), see [Skills & Extensions](../usage/configuration/skills.md) |
-| `robot.scenarios` | Scenario library and deployment preview, see [Robot Entry](../reference/robot.md#scenarios) |
+| `robot.skills` | five skills: [frame_align](../reference/skills/frame_align.md), `voice_aiui`, [`joystick_teleop`](../reference/skills/joystick_teleop.md), [`vr_teleop`](../reference/skills/vr_teleop.md), [`dataset_record`](../reference/skills/dataset_record.md), see [Skills & Extensions](../usage/configuration/skills.md) |
+| `robot.scenarios` | Versioned scenario library and confirmed deployments, see [Scenarios](../reference/scenarios.md) |
+| `robot.manager` | Supervisor snapshots, online sessions, unit and whole-deployment control, see [Manager](../reference/manager.md) |
 | `robot.strategies` | Strategy `recovery_strategy` (e-stop recovery configuration) |
-| `robot.configuration` | Robot config read/write (`get()` / `apply()`), see [Configuration](../usage/configuration/configuration.md) |
+| `robot.configuration` | Whole-robot config read/write (`get()` / `apply()`), see [Robot Configuration (Configuration)](../reference/configuration.md) and [Configuration](../usage/configuration/configuration.md) |
 | `robot.connection` | Connection state query and subscription (`is_connected()` / `subscribe()`), see [Connection & Lifecycle](../usage/basics/connection.md) |
 | `robot.status()` | Robot snapshot `RobotStatus`: the previous run state `mode` / `health` / `root_causes` / `domains`, plus slot status bags, see [Status, Faults & Lifecycle](../usage/data/status-faults.md) |
 | `robot.faults()` | Fault snapshot aggregated per slot `RobotFaults` |
@@ -96,7 +97,7 @@ Every proxy also has a common surface: `slot_id`, `handle`, `events`, `health()`
 | Term | Meaning |
 |------|---------|
 | Capability | A callable domain feature unit (IO, chassis, arm, …) |
-| Skill | A higher-level unit combining several capabilities (multi-camera sync, frame alignment, voice semantics, joystick / VR teleoperation, dataset recording) |
+| Skill | A higher-level unit combining several capabilities (frame alignment, voice semantics, joystick / VR teleoperation, dataset recording) |
 | Service | A resident robot process the SDK only manages at the lifecycle and config level |
 | Command | One synchronous request/response call |
 | Operation | A long-running, cancelable task (navigation, trajectories, voice capture) |
@@ -136,6 +137,6 @@ Protocol failures raise subclasses of `FabotError` carrying `code` (a diagnostic
 - [Tutorial](./quickstart.md): run your first Python program
 - [Your First C++ Program](../../cpp/getting-started/quickstart.md): create a CMake project and connect to a robot
 - [Usage](../usage/index.md): connection, commands and operations, events and channels, status and faults, logs and metrics, frames, configuration, errors, catalogs, mock
-- [Robot System Operations & Local Console](../../robot-system/operations.md): the `fabot` command, the `fabot console` UI, service start and stop
+- [Robot System Operations & Local Console](../../robot-system/operations.md): the `fabot` command, the `fabot open` UI, service start and stop
 - [Python API Reference](../index.md): Robot entry, catalogs, shared types, the 15 capability modules, plus skills and platform services
 - [C++ API Reference](../../cpp/reference/index.md): the `fabot::Robot` facade, core types, capability pages grouped by domain, mock and the two-SDK differences

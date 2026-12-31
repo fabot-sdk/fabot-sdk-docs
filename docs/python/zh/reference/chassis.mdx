@@ -1,9 +1,9 @@
 ---
 title: 底盘 Chassis
 status: draft
-description: "底盘能力参考：地图系位姿、速度与里程、驻停 / 锁止 / 暂停、速度伺服，以及 3 个导航 Operation。槽位 robot.chassis；导航占用资源 chassis（queue，默认时限 180 秒）。MANUAL 允许速度伺服与车体相对移动，AUTONOMOUS 允许地图导航。"
+description: "底盘能力参考：地图系位姿、速度与里程、驻停 / 锁止 / 暂停、速度伺服，以及 3 个导航 Operation。槽位 robot.chassis；导航占用资源 chassis（queue，默认时限 180 秒）。MANUAL 允许速度伺服，自研底盘的 move_pose / move_pose_relative / move_station 均须确认 AUTONOMOUS。"
 owner: fabot-core
-updated: 2026-12-16
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,7 +14,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="chassis"
   slots={['robot.chassis']}
   domain="motion"
-  version="1.1.0"
+  version="1.2.0"
   resource="chassis (queue)"
   importPath="from fabot.capabilities.chassis import ChassisMode, NavigationMode, ChassisStage"
   summary="平面底盘控制：地图系位姿与速度、里程计、站点列表、手动 / 自主模式、驻停 / 锁止 / 暂停、速度伺服与刹停，以及绝对位姿、相对位移、站点三类导航 Operation 和 3 路状态通道。"
@@ -40,8 +40,8 @@ flowchart LR
 ```
 
 - **模式与导航方式**：
-  - `ChassisMode.MANUAL` 允许 `servo_twist` 与车体相对移动（`move_pose_relative`）。`servo_twist` 只在 `MANUAL` 下允许。
-  - `ChassisMode.AUTONOMOUS` 允许地图导航（`move_pose`、`move_station`）。
+  - 自研底盘的 `servo_twist` 按已确认的 MANUAL 或 AUTONOMOUS 模式下发，不自动切换。
+  - `ChassisMode.AUTONOMOUS` 允许地图与车体导航：自研底盘上 `move_pose`、`move_pose_relative`、`move_station` 均须先确认处于 `AUTONOMOUS`，否则返回 `PreconditionFailed`（不自动切换）；灵猴适配器按设备协议准备手动模式。
   - `NavigationMode` 只选择导航规划方式（自主规划、循线、点到点），不改变 `ChassisMode`。
 - **坐标系与单位**：
   - 绝对位姿在地图系下表达。`frame_id` 空串表示槽位缺省基准；反馈里的 `frame_id` 原样保留来源系。三个只读属性见 [代理属性](#代理属性)。
@@ -84,35 +84,35 @@ with Robot.connect() as robot:
 
 ### 位姿与里程
 
-| 入口 | 类型 | 默认超时 | 说明 |
-|------|------|----------|------|
-| [`get_pose`](#get_pose) | <ApiBadge kind="command" /> | `3000 ms` | 读取地图系位姿 `Pose2d` |
-| [`set_pose`](#set_pose) | <ApiBadge kind="command" /> | `5000 ms` | 重设地图系位姿（重定位），返回生效值 |
-| [`get_twist`](#get_twist) | <ApiBadge kind="command" /> | `3000 ms` | 读取当前平面速度 `Twist2d` |
-| [`get_odometer`](#get_odometer) | <ApiBadge kind="command" /> | `3000 ms` | 读取累计里程 `Odometer` |
-| [`get_stage`](#get_stage) | <ApiBadge kind="command" /> | `3000 ms` | 读取只读运动阶段 `ChassisStage` |
-| [`get_station`](#get_station) | <ApiBadge kind="command" /> | `5000 ms` | 读取地图站点列表 |
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`get_pose`](#get_pose) | <ApiBadge kind="command" /> | `3000 ms` | — | 读取地图系位姿 `Pose2d` |
+| [`set_pose`](#set_pose) | <ApiBadge kind="command" /> | `5000 ms` | — | 重设地图系位姿（重定位），返回生效值 |
+| [`get_twist`](#get_twist) | <ApiBadge kind="command" /> | `3000 ms` | — | 读取当前平面速度 `Twist2d` |
+| [`get_odometer`](#get_odometer) | <ApiBadge kind="command" /> | `3000 ms` | — | 读取累计里程 `Odometer` |
+| [`get_stage`](#get_stage) | <ApiBadge kind="command" /> | `3000 ms` | — | 读取只读运动阶段 `ChassisStage` |
+| [`get_station`](#get_station) | <ApiBadge kind="command" /> | `5000 ms` | — | 读取地图站点列表 |
 
 ### 模式、驻停、锁止与暂停
 
-| 入口 | 类型 | 默认超时 | 说明 |
-|------|------|----------|------|
-| [`get_mode`](#get_mode) / [`set_mode`](#set_mode) | <ApiBadge kind="command" /> | `3000 ms` | 查询或切换 `ChassisMode` |
-| [`get_parking`](#get_parking) / [`set_parking`](#set_parking) | <ApiBadge kind="command" /> | `3000 ms` | 查询或设置驻停锁死 |
-| [`get_lock`](#get_lock) / [`set_lock`](#set_lock) | <ApiBadge kind="command" /> | `3000 ms` | 查询或锁止底盘自由度 |
-| [`get_pause`](#get_pause) / [`set_pause`](#set_pause) | <ApiBadge kind="command" /> | `3000 ms` | 查询、暂停或恢复在途导航 |
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`get_mode`](#get_mode) / [`set_mode`](#set_mode) | <ApiBadge kind="command" /> | `3000 ms` | — | 查询或切换 `ChassisMode` |
+| [`get_parking`](#get_parking) / [`set_parking`](#set_parking) | <ApiBadge kind="command" /> | `3000 ms` | — | 查询或设置驻停锁死 |
+| [`get_lock`](#get_lock) / [`set_lock`](#set_lock) | <ApiBadge kind="command" /> | `3000 ms` | — | 查询或锁止底盘自由度 |
+| [`get_pause`](#get_pause) / [`set_pause`](#set_pause) | <ApiBadge kind="command" /> | `3000 ms` | — | 查询、暂停或恢复在途导航 |
 
 ### 速度与加速度限值
 
-| 入口 | 类型 | 默认超时 | 说明 |
-|------|------|----------|------|
-| [速度与加速度限值（8 个读写命令）](#速度与加速度限值) | <ApiBadge kind="command" /> | `3000 ms` | 线 / 角速度与线 / 角加速度上限 |
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [速度与加速度限值（8 个读写命令）](#速度与加速度限值) | <ApiBadge kind="command" /> | `3000 ms` | — | 线 / 角速度与线 / 角加速度上限 |
 
 ### 导航与伺服
 
-| 入口 | 类型 | 默认超时 / 时限 | 资源锁 | 说明 |
-|------|------|-----------------|--------|------|
-| [`servo_twist`](#servo_twist) | <ApiBadge kind="command" /> | `2000 ms` | — | 速度伺服，仅 `MANUAL` |
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`servo_twist`](#servo_twist) | <ApiBadge kind="command" /> | `2000 ms` | — | 速度伺服 |
 | [`stop`](#stop) | <ApiBadge kind="command" /> | `5000 ms` | — | 平台侧刹停，不取消句柄 |
 | [`move_pose`](#move_pose) | <ApiBadge kind="operation" /> | `180 s` | `chassis` | 地图系绝对位姿导航 |
 | [`move_pose_relative`](#move_pose_relative) | <ApiBadge kind="operation" /> | `180 s` | `chassis` | 车体系相对位移 |
@@ -130,7 +130,7 @@ with Robot.connect() as robot:
 | `map_frame` | `str` | `map` | 地图坐标系，绝对导航的参考系 |
 | `odom_frame` | `str` | `odom` | 里程计坐标系 |
 
-## 方法与操作
+## 方法
 
 > 参数名与默认值以签名块为准。未标 `*` 的参数可按位置或关键字传入，`*` 之后的只能按关键字传入。字段名采用下划线写法（如 `frame_id`、`wait_timeout`），生成对象同时接受原样驼峰别名（如 `frameId`、`waitTimeout`）。
 
@@ -353,7 +353,7 @@ limit = robot.chassis.get_angular_velocity_limit()
 
 <ApiMetaBar kind="command" timeout="2000 ms" />
 
-下发一次平面速度目标，返回实际生效速度。仅 `ChassisMode.MANUAL` 允许。
+自研底盘两种模式均限制合成线速度为 1.5 m/s、角速度绝对值为 1.5 rad/s。模式未确认或反馈过期返回 `PreconditionFailed`。非零速度要求安全 IO 确认急停已解除且运动未阻断。自动模式还要求健康监测正常且没有活跃故障。
 
 ```python
 servo_twist(*, vx: float, vy: float, vtheta: float = 0.0, frame_id: str = "", stamp_ns: int = 0, timeout_ms: int = 2000) -> Twist2d
@@ -410,7 +410,7 @@ move_pose(target: Pose2d, *, mode: NavigationMode = NavigationMode.AUTONOMOUS, p
 
 <ApiMetaBar kind="operation" timeout="180 s" resource="chassis · queue" cancellable />
 
-车体系相对位移。`target.x` / `y` / `theta` 即 `dx` / `dy` / `dyaw`。没有 `mode` 参数。`MANUAL` 允许这类车体相对移动。
+车体系相对位移。`target.x` / `y` / `theta` 即 `dx` / `dy` / `dyaw`。没有 `mode` 参数。自研底盘要求 `AUTONOMOUS`。
 
 ```python
 move_pose_relative(target: Pose2d, *, position_tolerance: float = 0.0, orientation_tolerance: float = 0.0, wait_timeout: float = 0.0) -> MovePoseRelativeOperation
@@ -501,7 +501,7 @@ with robot.chassis.pose(qos_profile="latest") as ch:
 
 | 取值 | 值 | 说明 |
 |------|----|------|
-| `MANUAL` | `0` | 手动：允许 `servo_twist` 与车体相对移动 |
+| `MANUAL` | `0` | 手动：允许 `servo_twist` |
 | `AUTONOMOUS` | `1` | 自主：允许地图导航 |
 
 ### NavigationMode
@@ -575,7 +575,7 @@ with robot.chassis.pose(qos_profile="latest") as ch:
 
 ### 常见错误与故障处理
 
-- **模式不匹配**：`servo_twist` 只在 `MANUAL` 下允许；地图导航对应 `AUTONOMOUS`，车体相对移动对应 `MANUAL`。
+- 自研底盘的三种导航操作均要求 AUTONOMOUS。
 - **刹停与取消**：`stop()` 不会结束 Operation 句柄。需要结束导航时调用 `op.cancel()`。`set_pause` 只暂停，不销毁句柄。
 - **里程不可用**：`Odometer.available` 为 `False` 时不要用 `x` / `y` / `w` 做闭环。
 - **故障袋**：`robot.chassis.faults()` 返回 `Faults`（`revision` + `records`）。可读文本用 `Catalogs.format_fault(record)`，见 [文本目录 Catalogs](./catalogs.md) 与 [诊断码参考](./error-codes.md)。

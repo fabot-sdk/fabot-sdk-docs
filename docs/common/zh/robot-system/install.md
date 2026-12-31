@@ -2,7 +2,7 @@
 title: 机器人系统安装与升级
 status: draft
 owner: fabot-core
-updated: 2026-12-25
+updated: 2026-12-31
 ---
 
 # 机器人系统安装与升级
@@ -44,6 +44,14 @@ updated: 2026-12-25
 发行物是整机软件，不是给应用侧用的库。应用机上装 SDK 请走 [安装 Python SDK](../python/getting-started/install.md)。
 :::
 
+### iNexus 真机预装条件
+
+使用 iNex 双臂驱动的真机需在工位提前预装厂商 iNexus 运行环境：包括 Docker、本机 `inex` 容器及镜像、`/opt/inex` 厂商程序与设备标定、EtherCAT 主站及命令行工具，以及与运控匹配的 `inex_ros2_control` 插件和 Client SDK。
+
+- 机器人系统安装包不分发 iNexus 服务端镜像、厂商运行目录或工位标定数据，系统升级与回滚也不切换厂商运行时版本。
+- `fabot_inex` 默认采用 `external` 模式，启动前须确保容器已运行。选择 `managed` 前须准备已停止的无图形容器。启动容器或激活运控可能导致上电。见[本机设置与运行诊断](./operations.md)。
+- Mock 与其他双臂驱动无需预装 iNexus。
+
 ## 发行物内容
 
 交付物是一个按版本和架构命名的 zip，解压后同级目录里是：
@@ -74,12 +82,12 @@ updated: 2026-12-25
 解压发行 zip，进入解压后的目录，执行安装脚本：
 
 ```console
-$ unzip fabot-system-full_1.2.0-dev.19_amd64.zip
-$ cd fabot-system-full_1.2.0-dev.19_amd64
+$ unzip fabot-system-full_1.2.0-alpha.5_amd64.zip
+$ cd fabot-system-full_1.2.0-alpha.5_amd64
 $ sudo ./fabot-install.sh
 ```
 
-脚本会先安装引导层（写产品根、注册 `fabot.service` 与 `fabot-console.service`），再应用整机包，最后打印 `install complete`。
+脚本会先安装引导层（写产品根、注册 `fabot.service`），再应用整机包，最后打印 `install complete`。
 
 | 参数 | 作用 |
 |------|------|
@@ -99,13 +107,13 @@ $ sudo ./fabot-install.sh
 ```console
 $ sudo ./fabot-install.sh --dry-run
 arch=amd64
-version=1.2.0-dev.19
-apply=.../fpkg/fabot-system-full_1.2.0-dev.19_amd64.fpkg
+version=1.2.0-alpha.5
+apply=.../fpkg/fabot-system-full_1.2.0-alpha.5_amd64.fpkg
 ```
 
 ## 首次启动
 
-新装会启用并启动 `fabot.service`，业务保持空闲。控制台服务仍是可选的，安装后默认不启用。装完按下面顺序确认：
+新装会启用并启动 `fabot.service`，业务保持空闲。装完按下面顺序确认：
 
 ```console
 $ fabot status          # 版本、活动槽、管理服务、业务阶段、配置覆盖、端口
@@ -115,9 +123,9 @@ $ fabot start           # 启动当前整机业务
 
 `fabot status` 与 `fabot doctor` 是只读的。新装后管理服务已在线，业务阶段为空闲；`fabot start` 按当前配置拉起业务。连不上控制面时查 [故障排除](../python/troubleshooting.md)。
 
-`fabot enable` 已由新装打开。只有之后手动关掉开机自启时，才需要再执行它。
+`fabot daemon enable` 已由新装打开。只有之后手动关掉开机自启时，才需要再执行它。
 
-本地控制台是独立的单元，默认不 enable，用 `fabot console start` 启动，见 [机器人系统运维与本地控制台](./operations.md)。
+内嵌控制台随管理服务启动。用 `fabot open --no-open` 查看地址。
 
 ## 升级
 
@@ -143,18 +151,18 @@ $ fabot status                   # 确认管理服务、业务阶段、端口与
 ### 手工检查与回滚
 
 ```console
-$ fabot boot status       # JSON：active_slot / standby_slot / status / tries_left / system_version
-$ fabot boot rollback     # 回到 last_known_good_slot，并恢复配置快照
+$ fabot system status       # JSON：active_slot / standby_slot / status / tries_left / system_version
+$ fabot system rollback     # 回到 last_known_good_slot，并恢复配置快照
 ```
 
-`fabot boot rollback` 会把活动槽指回上一个正常槽、把启动状态置为 `good`，同时恢复升级前的用户配置快照；活动槽真的换了时还会重启控制台单元。升级后行为异常、又想立刻回到旧版本时用它，不必重装。
+`fabot system rollback` 回到上一个正常槽并恢复配置快照。
 
 ### 只更新部分内容
 
 拿到单个安装包（不是整机 zip）时，可以直接应用：
 
 ```console
-$ sudo fabot pkg apply /path/to/fabot-system-lite_<版本>_<架构>.fpkg
+$ sudo fabot system install /path/to/fabot-system-lite_<版本>_<架构>.fpkg
 ```
 
 它同样写备用槽、置 `trying`。服务已在运行时会重启以试运行；也可用 `--no-restart` 推迟到下次启动。空机器上没有引导层，**单个包装不了**，只能用整机 zip 的安装脚本。
@@ -163,9 +171,9 @@ $ sudo fabot pkg apply /path/to/fabot-system-lite_<版本>_<架构>.fpkg
 
 | 命令 | 作用 |
 |------|------|
-| `fabot pkg list` | 打印活动槽、启动状态、系统版本，以及每个模块的版本 |
-| `fabot pkg gc` | 删除没有任何槽引用的旧模块，保留回滚要用的那份 |
-| `fabot pkg hot-rollback` | 撤销上一次 `--hot` 更新 |
+| `fabot system status` | 打印活动槽、启动状态、系统版本，以及每个模块的版本 |
+| `fabot system gc` | 删除没有任何槽引用的旧模块，保留回滚要用的那份 |
+| `fabot system rollback --hot` | 撤销上一次 `--hot` 更新 |
 
 ### 运控单独升级
 
@@ -180,11 +188,11 @@ $ sudo fabot motion install /path/to/fa_<机型>_ws_<版本>_<架构>_nogit.zip
 ## 卸载
 
 ```console
-$ sudo fabot uninstall              # 装机后在 PATH 上
+$ sudo fabot system uninstall              # 装机后在 PATH 上
 $ sudo ./fabot-uninstall.sh         # 发行目录里的等价脚本
 ```
 
-卸载会停止并删除 `fabot.service` 与 `fabot-console.service`，删除 `/usr/local/bin` 下的命令包装脚本，然后删掉整棵产品根，包括用户配置、观测数据、缓存与下载的升级包。
+卸载会停止并删除 `fabot.service`，删除 `/usr/local/bin` 下的命令包装脚本，然后删掉整棵产品根，包括用户配置、观测数据、缓存与下载的升级包。
 
 | 参数 | 作用 |
 |------|------|
@@ -217,6 +225,6 @@ $ sudo ./fabot-uninstall.sh         # 发行目录里的等价脚本
 ## 下一步
 
 - [机器人系统配置](./config.md)：用户配置路径、端口与环境变量、首次开机配置
-- [机器人系统运维与本地控制台](./operations.md)：`fabot` 命令与 `fabot console`
+- [机器人系统运维与本地控制台](./operations.md)：`fabot` 命令与 `fabot open`
 - [版本配套](./compatibility.md)：机器人系统与 SDK 的版本关系
 - [安装 Python SDK](../python/getting-started/install.md)：把同版本 SDK 装进应用环境

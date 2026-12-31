@@ -3,7 +3,7 @@ title: 运行环境配置 Ros2Environment
 status: draft
 description: C++ 运行环境配置参考。域号默认 55，含 start_router 与监听、连接地址。入口 robot.environments().ros2()。没有 start / stop。set_config 返回 void。
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,7 +14,7 @@ import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
   id="fabot_env_ros2"
   slots={['robot.environments().ros2()']}
   domain="—"
-  version="0.1.0"
+  version="1.2.0"
   importPath="#include <fabot/environments.hpp>"
   summary="fabot::Ros2EnvironmentHandle 读写环境 fabot_env_ros2 的 communication 域。身份记录有 id 与 version，没有能力域。没有进程控制。set_config 返回 void。"
   traits={[

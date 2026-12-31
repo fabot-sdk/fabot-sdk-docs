@@ -3,7 +3,7 @@ title: 灯效 Light
 status: draft
 description: 灯效能力参考：模式、颜色、亮度与动画周期，后一次写入生效。槽位 robot.light。五条 Command 都返回 LightStatusApplied。OFF 与 RAINBOW 忽略颜色；UNKNOWN 不是合法命令值。本模块没有资源锁，也没有状态袋。
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,7 +14,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="light"
   slots={['robot.light']}
   domain="light"
-  version="1.1.0"
+  version="1.2.0"
   resource="无"
   importPath="from fabot.capabilities.light import LightMode, LightStatus, LightStatusApplied"
   summary="控制灯带外观：模式、颜色、亮度与动画周期彼此独立，后一次写入覆盖对应字段。没有长时操作，也没有数据通道。"

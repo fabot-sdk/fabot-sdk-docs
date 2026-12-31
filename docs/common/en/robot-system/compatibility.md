@@ -2,7 +2,7 @@
 title: Version Compatibility
 status: draft
 owner: fabot-core
-updated: 2026-12-25
+updated: 2026-12-31
 ---
 
 # Version Compatibility
@@ -14,7 +14,7 @@ The product is still moving quickly and its interfaces and release rhythm have n
 | Item | Baseline |
 |------|----------|
 | API version | `fabot/v1` |
-| Python package | `fabot-sdk` (`requires-python >= 3.12`; depends on `flatbuffers`, `eclipse-zenoh`, `PyYAML`) |
+| Python package | `fabot-sdk` (`requires-python >= 3.12`; depends on `flatbuffers`, `eclipse-zenoh`, `PyYAML`, plus `iceoryx2` on Linux x86_64) |
 
 :::note The installed SDK is authoritative
 Interfaces, error codes, and behavior follow the installed `fabot-sdk` type hints and this documentation.
@@ -22,9 +22,11 @@ Interfaces, error codes, and behavior follow the installed `fabot-sdk` type hint
 
 ## Version this documentation covers
 
-This site (`main`) documents **1.2.0-dev.19**. Compare it against `fabot.__version__` / `robot.sdk_version`; when they differ, the installed package wins.
+This site (`main`) documents **1.2.0-alpha.5**. Compare it against `fabot.__version__` / `robot.sdk_version`; when they differ, the installed package wins.
 
-The "latest" entry in the top-bar version dropdown comes from the site's `package.json` at build time, which is why it reads `v1.2.0-dev.19(latest)`. `1.2.0-dev.19` is a pre-release; builds carrying a `-dev` / `-alpha` / `-beta` / `-rc` suffix are meant for integration and validation work rather than production as-is.
+The "latest" entry in the top-bar version dropdown comes from the site's `package.json` at build time, which is why it reads `v1.2.0-alpha.5(latest)`. `1.2.0-alpha.5` is a pre-release; builds carrying a `-dev` / `-alpha` / `-beta` / `-rc` suffix are meant for integration and validation work rather than production as-is.
+
+> This site also covers development APIs added after alpha.5. Check the changelog before using them with alpha.5.
 
 ## Reading a version number
 

@@ -1,0 +1,127 @@
+---
+title: INEX 监测服务
+status: draft
+description: robot.services().inex() — 查询监测状态并读写本机 runtime 配置。支持进程启停。
+owner: fabot-core
+updated: 2026-12-31
+---
+
+import { ApiBadge, ApiHeader } from '@theme';
+
+# INEX 监测服务
+
+<ApiHeader
+  id="fabot_inex"
+  slots={['robot.services().inex()']}
+  domain="service"
+  version="1.2.0"
+  importPath="#include <fabot/services.hpp>"
+  summary="查询监测状态并读写本机 runtime 配置。支持进程启停。"
+  traits={[{ label: 'runtime', kind: 'property' }]}
+/>
+
+## 核心概念与工作模型
+
+> 自 1.2.0-alpha.4 起 · 所有服务句柄均提供 `start()`、`stop()`、`restart()`、`status()` 和 `is_running()`。启停仍受依赖和联锁检查约束。 需要连同依赖启动时用 `start(true)`。确认下游影响后可用 `stop(true)` 级联停止。返回操作回执后检查最终结果。
+
+`robot.services().inex()` (`InexServiceHandle`) 用于预装 iNexus 的双臂真机。设置保存在本机，切换场景不会覆盖。
+
+```mermaid
+flowchart LR
+    A["get_config"] --> B["InexConfig.runtime"]
+    B --> C["set_config / edit_config"]
+    C --> D["保存到本机"]
+    D --> E["下次启动监测服务时读取"]
+```
+
+## 快速上手
+
+```cpp
+auto& monitor = robot.services().inex();
+const auto config = monitor.get_config();
+const bool running = monitor.is_running();
+```
+
+## API 速查索引
+
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`status`](#status) | <ApiBadge kind="command" /> | — | — | 查询监测服务状态 |
+| [`is_running`](#is_running) | <ApiBadge kind="command" /> | — | — | 判断监测服务是否运行，不能据此判断双臂上电状态 |
+| [`get_config`](#get_config) | <ApiBadge kind="command" /> | — | — | 读取本机设置，保留返回值用于修改 |
+| [`set_config`](#set_config) | <ApiBadge kind="command" /> | — | — | 单独提交 `runtime` 域 |
+| [`edit_config`](#edit_config) | <ApiBadge kind="command" /> | — | — | 通过回调修改配置 |
+
+## 方法
+
+### status
+
+```cpp
+fabot::client::ServiceState status() const;
+```
+
+查询监测服务状态。
+
+### is_running
+
+```cpp
+bool is_running() const;
+```
+
+判断监测服务是否运行，不能据此判断双臂上电状态。
+
+### get_config
+
+```cpp
+InexConfig get_config() const;
+```
+
+读取本机设置，保留返回值用于修改。
+
+### set_config
+
+```cpp
+void set_config(const InexConfig& config) const;
+```
+
+单独提交 `runtime` 域。保存不会迁移或启动容器。
+
+### edit_config
+
+```cpp
+void edit_config(const std::function<void(InexConfig&)>& change) const;
+```
+
+通过回调修改配置。
+
+## 数据通道
+
+无数据通道。
+
+## 事件
+
+无事件。
+
+## 数据类型与枚举
+
+### InexConfig
+
+`fabot::services::inex::InexConfig.runtime` → `RuntimeConfig`
+
+| 字段 | 默认值 | 含义与范围 |
+| --- | --- | --- |
+| `mode` | `external` | 仅监测已运行的容器。`managed` 可启动已部署且已停止的容器，停机时只关闭本次启动的实例。 |
+| `startup_timeout_ms` | 90000 | 等待总线与遥测，1000–110000 ms |
+| `stable_ms` | 2000 | 就绪持续时间，至少 500 ms，须小于初始化超时 |
+| `telemetry_timeout_ms` | 3000 | 遥测超时，500–10000 ms |
+
+模式枚举为 `RuntimeMode::External` / `RuntimeMode::Managed`。
+
+## 状态、故障与资源并发
+
+仅在业务空闲、运控和监测均已停止且没有待生效配置时保存。发生版本冲突时，重新读取并核对后再提交。启用自动管理前先核对无图形容器条件。启动容器或激活运控可能导致上电。
+
+## 相关
+
+- [Manager · unit_status](../manager.md#unit_status)
+- [平台服务](./index.md)

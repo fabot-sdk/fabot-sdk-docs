@@ -1,37 +1,51 @@
 ---
-title: Model Service Urdf
+title: Model Service (Urdf)
 status: draft
-description: Robot-side URDF service. Read the model manifest and a byte range of a resource. Load the whole model with robot.urdf.load(). Entry robot.services.urdf.
+description: Robot-side URDF model service reference — get_manifest / query_manifest for snapshots and joint maps, read_resource for ranged reads, model_changed channel, and auto / runtime / installed sources with resource roles. Entry robot.services.urdf; high-level client robot.urdf.
 owner: fabot-core
-updated: 2026-12-16
+updated: 2026-12-31
 ---
 
 import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
 
-# Model Service Urdf
+# Model Service (Urdf)
 
 <ApiHeader
   id="fabot_urdf"
   slots={['robot.services.urdf']}
   domain="service"
-  version="0.1.0"
+  version="1.3.0"
   importPath="from fabot.services.urdf import UrdfServiceHandle"
-  summary="Robot-side model service. UrdfServiceHandle is FabotUrdfProxy. It exposes get_manifest and read_resource, with no process control."
+  summary="Robot-side model service supporting auto / runtime / installed sources, full joint and mimic metadata, ranged XML/mesh reads, and the model_changed notification channel. Process control is available."
   traits={[
-    { label: 'Model manifest', kind: 'command' },
-    { label: 'Ranged resource read', kind: 'command' },
+    { label: '3 Commands', kind: 'command' },
+    { label: 'No Operation', kind: 'neutral' },
+    { label: '1 Channel', kind: 'channel' },
+    { label: 'Start/Stop', kind: 'neutral' },
   ]}
 />
 
-## Concepts
+## Core Concepts & Working Model
 
-`robot.services.urdf` is the model service on the robot. It returns a manifest, then reads the XML or a mesh by byte range. It has no `start()` / `stop()` / `status()`, and no service config.
+> Since 1.2.0-alpha.4 · All service handles expose `start()`, `stop()`, `restart()`, `status()` and `is_running()`. Dependency and interlock checks still apply. To start dependencies too, use `start(with_deps=True)`. After checking downstream impact, use `stop(cascade=True)` to stop dependents. Check the final result using the operation receipt.
 
-For the whole model, use the client entry `robot.urdf` (`UrdfClient`). `robot.urdf` is a property, so the call is `robot.urdf.load()`. See [Robot](../robot.md).
+`robot.services.urdf` serves immutable robot model snapshots (with resource roles and joint feedback mappings), streams XML and meshes in byte ranges, and publishes snapshot updates over `model_changed`.
 
-`load()` calls `get_manifest()` and then reads the XML. Meshes move only when you call `read_asset()` or `export_to()`. On `UrdfModel` the usable surface is `xml`, `hash`, `asset_paths`, `read_asset(uri)`, and `export_to(path)`.
+```mermaid
+flowchart LR
+    Client["Client robot.services.urdf"] --> Query["1. Fetch Manifest & Snapshot\\nget_manifest / query_manifest"]
+    Query --> Range["2. Ranged Byte Reads\\nread_resource (≤256 KiB/chunk)"]
+    Client --> Watch["3. Change Notification Channel\\nmodel_changed"]
+    Range --> High["Loading, Caching, Prefetch & Joint Mapping\\nUse robot.urdf"]
+```
 
-Attributes on returned objects are camelCase (`xmlHash`, `sizeBytes`).
+- **Three model sources (`SourcePreference`)**:
+  - `AUTO` (default): prefers the live `RUNTIME` model and falls back to the offline `INSTALLED` bundle when unavailable.
+  - `RUNTIME`: subscribes to `model.description_topic` (default `/robot_description`) with single-publisher validation; marks `STALE` after 5 s without joint states.
+  - `INSTALLED`: expands the geometric Xacro offline for the active managed model and end-effectors (`UNVERIFIED`), suitable for geometric preview and rendering while motion is stopped.
+- **Snapshot integrity**: `snapshot` binds the XML digest, `model_id`, and all URI-sorted asset hashes. Replacing even one mesh changes `snapshot`. Compare `info.urdf.snapshot` with `model.snapshot` across calls.
+- **High-level client**: Use `robot.urdf` (`robot.urdf.info()`, `robot.urdf.load(...)`, `robot.events.model_changed`) for role-based prefetch (`visual` / `collision`), SHA-256 caching, and mimic joint mapping — see [Robot Entry](../robot.md#urdf).
+- **Limits**: XML up to `4 MiB`, single asset up to `512 MiB`, up to `1024` resources; GLB 2.0 must be self-contained (JSON chunk ≤ `4 MiB`). Returned attributes use camelCase (`xmlHash`, `sizeBytes`).
 
 ## Quick Start
 
@@ -39,18 +53,23 @@ Attributes on returned objects are camelCase (`xmlHash`, `sizeBytes`).
 from fabot import Robot
 
 with Robot.connect() as robot:
-    manifest = robot.services.urdf.get_manifest()
-    print(manifest.snapshot, manifest.xmlBytes, len(manifest.assets or []))
-    model = robot.urdf.load()
-    print(model.hash)
+    # Low-level service: query manifest by source (optionally skip joints)
+    manifest = robot.services.urdf.query_manifest(source_preference=0, include_joints=False)
+    print(manifest.snapshot, manifest.modelId, manifest.source, manifest.consistency)
+
+    # Recommended high-level client: pin snapshot and prefetch visual assets
+    model = robot.urdf.load(prefetch_roles={"visual"}, cache_dir="cache")
+    print(model.snapshot, model.complete, len(model.joints))
 ```
 
-## API Index
+## API Quick Index
 
-| Entry | Kind | Default timeout | Description |
-|------|------|----------|------|
-| [`get_manifest`](#get_manifest) | <ApiBadge kind="command" /> | `3000 ms` | Model manifest |
-| [`read_resource`](#read_resource) | <ApiBadge kind="command" /> | `3000 ms` | Read a byte range |
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`get_manifest`](#get_manifest) | <ApiBadge kind="command" /> | `3000 ms` | — | Fetch the current full manifest using `AUTO` preference |
+| [`query_manifest`](#query_manifest) | <ApiBadge kind="command" /> | `3000 ms` | — | Query a manifest with explicit source preference and joint-list toggle |
+| [`read_resource`](#read_resource) | <ApiBadge kind="command" /> | `3000 ms` | — | Read a byte range of `robot.urdf` or an asset (≤ 256 KiB per call) |
+| [`model_changed`](#model_changed) | <ApiBadge kind="channel" /> | — | — | Initial state and incremental model snapshot / consistency notifications |
 
 ## Methods
 
@@ -62,44 +81,149 @@ with Robot.connect() as robot:
 get_manifest(*, timeout_ms: int = 3000) -> ModelManifest
 ```
 
-**Returns** [`ModelManifest`](#modelmanifest). `snapshot` binds the XML and every asset digest together. The XML digest alone does not.
+Equivalent to `query_manifest(source_preference=AUTO, include_joints=True)`. **Returns** [`ModelManifest`](#modelmanifest).
+
+### query_manifest
+
+<ApiMetaBar kind="command" timeout="3000 ms" />
+
+```python
+query_manifest(
+    *,
+    source_preference: int = 0,
+    include_joints: bool = True,
+    timeout_ms: int = 3000,
+) -> ModelManifest
+```
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `source_preference` | [`SourcePreference`](#sourcepreference) | `AUTO` (`0`) | `AUTO`, `RUNTIME`, or `INSTALLED` |
+| `include_joints` | `bool` | `True` | Set `False` to omit the `joints` array |
+| `timeout_ms` | `int` | `3000` | Command timeout in ms |
+
+**Returns** [`ModelManifest`](#modelmanifest).
 
 ### read_resource
 
 <ApiMetaBar kind="command" timeout="3000 ms" />
 
 ```python
-read_resource(*, snapshot: str, uri: str, offset: int, length: int, timeout_ms: int = 3000) -> list[int]
+read_resource(
+    *,
+    snapshot: str,
+    uri: str,
+    offset: int,
+    length: int,
+    source_preference: int = 0,
+    timeout_ms: int = 3000,
+) -> list[int]
 ```
 
-The four business arguments are required. `uri` is relative to `robot.urdf`. `offset` and `length` are a byte range. **Returns** that range as integers in `0`–`255`. A resource with no path or digest is missing.
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `snapshot` | `str` | (required) | Pinned snapshot id from the manifest |
+| `uri` | `str` | (required) | `"robot.urdf"` or a relative asset URI under `assets/` |
+| `offset` / `length` | `int` | (required) | Byte range (at most `256 KiB` per request) |
+| `source_preference` | [`SourcePreference`](#sourcepreference) | `AUTO` (`0`) | Source preference matching the manifest query |
+| `timeout_ms` | `int` | `3000` | Command timeout in ms |
 
-## Types
+**Returns** bytes in that range as integers in `0`–`255`.
+
+## Channels
+
+### model_changed
+
+<ApiMetaBar kind="channel" />
+
+```python
+model_changed(qos_profile: str = "latest") -> ModelChangedChannel
+```
+
+Emits the current model state upon subscription and pushes [`ModelChanged`](#modelchanged) on snapshot, source, consistency, or simulation-clock changes. Application code typically subscribes via `robot.events.model_changed.subscribe(cb)`, triggers a reload on a worker thread, and swaps the model and joint map atomically.
+
+## Events
+
+`events` exposes `fault_changed` and `lifecycle_changed`. Model change notifications arrive on the `model_changed` channel (or `robot.events.model_changed`).
+
+## Types & Enums
 
 ### ModelManifest
 
+Lightweight previews load on demand. When `preview_pending` is true, check model info again and repeat `load()` once ready. Match the original GLB digest to `assets/preview-v2/<SHA-256>.bin` in `previews` and use `model.read_asset(entry.uri)`. Older services or unsupported shapes may omit previews. Prefetch and export still cover original resources.
+
 | Attribute | Type | Default | Description |
-|------|------|------|------|
-| `snapshot` | `str \| None` | `None` | Snapshot id for this model revision |
-| `xmlHash` | `str \| None` | `None` | XML digest |
+|-----------|------|---------|-------------|
+| `snapshot` | `str` | — | Content identity covering XML, `model_id`, and all asset hashes |
+| `xmlHash` | `str` | — | Lowercase hex SHA-256 of UTF-8 XML |
 | `xmlBytes` | `int` | `0` | XML size in bytes |
 | `assets` | `list[ModelResource] \| None` | `None` | Asset list |
+| `modelId` / `rootLink` / `revision` | `str \| None` | `None` | Model identifier, root link, and revision |
+| `source` | [`ModelSource`](#modelsource) | `UNKNOWN` | `RUNTIME` or `INSTALLED` |
+| `executionMode` | [`ExecutionMode`](#executionmode) | `UNKNOWN` | `REAL`, `SIMULATION`, or `MOCK` |
+| `consistency` | [`ConsistencyState`](#consistencystate) | `UNKNOWN` | `VERIFIED`, `UNVERIFIED`, `MISMATCH`, or `STALE` |
+| `configDigest` / `selectedConfigDigest` | `str \| None` | `None` | Geometric config digests of the built vs. selected config |
+| `complete` | `bool` | `True` | Whether all referenced assets are present |
+| `leftEef` / `rightEef` | `str \| None` | `None` | Left and right end-effector types |
+| `hasCollisionGeometry` / `floatingBase` | `bool` | `False` | Presence of collision geometry and floating-base flag |
+| `recommendedWorldFrame` | `str \| None` | `None` | Recommended world frame for mobile bases (e.g. `world` / `odom`) |
+| `joints` | `list[JointDescription] \| None` | `None` | Joint kinematics attributes and slot feedback mappings |
 
 ### ModelResource
 
 | Attribute | Type | Default | Description |
-|------|------|------|------|
-| `uri` | `str \| None` | `None` | Path relative to `robot.urdf` |
-| `path` | `str \| None` | `None` | Path on the robot. Empty when missing |
-| `sha256` | `str \| None` | `None` | Digest. Empty when missing |
+|-----------|------|---------|-------------|
+| `uri` | `str` | — | Path relative to `robot.urdf` |
+| `path` | `str \| None` | `None` | Original robot path; empty when missing |
+| `sha256` | `str \| None` | `None` | File SHA-256; empty when missing |
 | `sizeBytes` | `int` | `0` | Size in bytes |
+| `contentType` | `str \| None` | `None` | MIME type (e.g. `model/gltf-binary`, `model/stl`, `image/png`) |
+| `missing` | `bool` | `False` | `True` when missing on the robot |
+| `role` | [`ResourceRole`](#resourcerole) | `UNKNOWN` | `VISUAL`, `COLLISION`, `BOTH`, `MATERIAL`, or `TEXTURE` |
 
-## Events
+### JointDescription
 
-`events` exposes `fault_changed` and `lifecycle_changed`.
+Per-joint kinematics and feedback mapping: `name`, `kind` (`JointKind`: `FIXED`/`REVOLUTE`/`CONTINUOUS`/`PRISMATIC`/`FLOATING`/`PLANAR`), `isActuated`, `parentLink`, `childLink`, `slotId`, `feedbackIndex` (`-1` when not directly measured), `expectedSlotDof`, `unit` (`JointUnit`: `NONE`/`RADIAN`/`METER`), `hasLimits`, `lower`, `upper`, `velocityLimit`, `effortLimit`, `mimic` (`JointMimic`: `joint`/`multiplier`/`offset`), `hasOpeningRange`, `openingClosedPos`, `openingOpenPos`.
+
+### ModelChanged
+
+| Attribute | Type | Description |
+|-----------|------|-------------|
+| `previousSnapshot` | `str \| None` | Previous snapshot id |
+| `snapshot` | `str \| None` | New snapshot id; empty when no model is available |
+| `source` / `executionMode` / `consistency` | enum | Current source, execution mode, and consistency |
+| `reason` | `str` | `initial_load`, `xml_changed`, `asset_changed`, `source_switched`, `publisher_lost`, `config_changed`, `consistency_updated`, or `sim_clock_reset` |
+| `stampNs` | `int` | Event timestamp in nanoseconds |
+
+### SourcePreference
+
+`0` `AUTO`, `1` `RUNTIME`, `2` `INSTALLED`.
+
+### ModelSource
+
+`0` `UNKNOWN`, `1` `RUNTIME`, `2` `INSTALLED`.
+
+### ExecutionMode
+
+`0` `UNKNOWN`, `1` `REAL`, `2` `SIMULATION`, `3` `MOCK`.
+
+### ConsistencyState
+
+`0` `UNKNOWN`, `1` `VERIFIED`, `2` `UNVERIFIED`, `3` `MISMATCH`, `4` `STALE`.
+
+### ResourceRole
+
+`0` `UNKNOWN`, `1` `VISUAL`, `2` `COLLISION`, `3` `BOTH`, `4` `MATERIAL`, `5` `TEXTURE`.
+
+## Status, Faults & Resources
+
+- Read process state with `status()` and check `is_running()` for a running process.
+- **Concurrency & resources**: Manifest and ranged read calls are lock-free and safe to issue concurrently.
+- **Common failures**: A snapshot change during asset download reports `snapshot_expired` (`ResourceConflict`); reload the full model via `robot.urdf.load()` rather than mixing assets across snapshots.
 
 ## See Also
 
-- [Robot](../robot.md): `robot.urdf.load()`
+- [Robot Entry · urdf](../robot.md#urdf): `robot.urdf.info()`, `load()`, `prefetch()`, `joint_positions()`, and `robot.events.model_changed`
+- [Kinematics Service (Kinematics)](./kinematics.md): FK/IK and trajectory preview against a pinned snapshot
 - [Platform Services Overview](./index.md)
 - [C++ Model Service](../../../cpp/reference/services/urdf.md)

@@ -3,7 +3,7 @@ title: 躯干 Body
 status: draft
 description: C++ 躯干参考：BodyProxy 的 Command 双重载、6 个只收 request 的运动 Operation、WaistPose（x / z / phi）与 BodyMode。运动 Operation 占用资源 body（queue），默认时限 60 秒。
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,12 +14,12 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="body"
   slots={['robot.body()']}
   domain="motion"
-  version="1.1.0"
+  version="1.2.0"
   resource="body (queue)"
   importPath="#include <fabot/capabilities/body/body_proxy.hpp>"
   summary="fabot::body::BodyProxy 提供躯干关节、腰部简并平面位姿与速度伺服。Command 为便捷 / request 双重载；6 个运动 Operation 只接收 request，占用资源 body（queue），default_timeout_ms 为 60000。"
   traits={[
-    { label: '25 Commands · 双重载', kind: 'command' },
+    { label: '27 Commands · 双重载', kind: 'command' },
     { label: '6 Operations · Request 对象', kind: 'operation' },
     { label: '2 Channels', kind: 'channel' },
   ]}
@@ -32,7 +32,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
 ```mermaid
 flowchart LR
     Read["状态、模式与限值\nCommand（双重载）· 无锁"] --> Ctrl["躯干控制器"]
-    Servo["腰部伺服\nservo_pose / servo_twist / servo_waist_twist\nCommand · 无锁"] --> Ctrl
+    Servo["腰部伺服\nservo_pose / servo_twist / servo_waist_twist\nCommand · body"] --> Ctrl
     Motion["关节与腰部运动\nmove_*\nOperation（Request）"] --> Queue["资源锁 body（queue，60 s）"]
     Queue --> Ctrl
     Ctrl --> Streams["类型化通道\njoint / pose"]
@@ -43,7 +43,7 @@ flowchart LR
 - **坐标系与单位**：`base_frame()` 返回 `base_link`；`frame_id` 空串缺省该基准；`end_frame` 空串缺省当前 TCP，无工具时为法兰。Command 超时为 `std::chrono::milliseconds`。运动时长字段为秒。
 - **到位阈值**：[`ArrivalThresholds`](#arrivalthresholds) 只有 `joint_tolerance` 与 `wait_timeout`。位姿类 request 仍可带 `position_tolerance` / `orientation_tolerance`，`0` 沿用缺省。
 - **接口形态**：Operation 只收 request。`move_waist` 与 `move_waist_relative` 都接收 `WaistMove`；`move_pose` 与 `move_pose_relative` 都接收 `PoseMove`。嵌套目标是 `std::unique_ptr`，使用前判空。句柄提供 `id()`、`get()`、`cancel()`、`on_event(...)`。
-- **资源**：6 个 `move_*` 占用 `body`，策略 `queue`，`default_timeout_ms` 为 **60000**。查询、模式、限值与两次伺服不占锁。
+- 伺服命令按帧申请 `body` 资源，回执只表示发令结果。查询不占用该资源。
 
 ## 快速上手
 
@@ -88,41 +88,43 @@ int main() {
 
 ### 状态与模式
 
-| 入口 | 类型 | 默认超时 | 说明 |
-|------|------|----------|------|
-| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | 躯干关节 `JointState` |
-| [`get_pose`](#get_pose) | <ApiBadge kind="command" /> | `1000 ms` | 躯干位姿 `Pose3d` |
-| [`get_mode`](#get_mode) / [`set_mode`](#set_mode) | <ApiBadge kind="command" /> | `1000 ms` | 便捷重载返回 `BodyMode`，request 重载返回 `Mode` |
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | — | 躯干关节 `JointState` |
+| [`get_pose`](#get_pose) | <ApiBadge kind="command" /> | `1000 ms` | — | 躯干位姿 `Pose3d` |
+| [`get_mode`](#get_mode) / [`set_mode`](#set_mode) | <ApiBadge kind="command" /> | `1000 ms` | — | 便捷重载返回 `BodyMode`，request 重载返回 `Mode` |
 
 ### 运动限值与到位阈值
 
-| 入口 | 类型 | 默认超时 | 说明 |
-|------|------|----------|------|
-| [运动限值与默认时长（16 个命令）](#运动限值与默认时长) | <ApiBadge kind="command" /> | `1000 ms` | 便捷重载返回 `double`，request 重载返回 `Float64` |
-| [`get_arrival_thresholds`](#get_arrival_thresholds) / [`set_arrival_thresholds`](#set_arrival_thresholds) | <ApiBadge kind="command" /> | `1000 ms` | 只有关节容差与追加等待；写入只改内存 |
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [运动限值与默认时长（16 个命令）](#运动限值与默认时长) | <ApiBadge kind="command" /> | `1000 ms` | — | 便捷重载返回 `double`，request 重载返回 `Float64` |
+| [`get_arrival_thresholds`](#get_arrival_thresholds) / [`set_arrival_thresholds`](#set_arrival_thresholds) | <ApiBadge kind="command" /> | `1000 ms` | — | 只有关节容差与追加等待；写入只改内存 |
 
 ### 实时伺服
 
-| 入口 | 类型 | 默认超时 | 说明 |
-|------|------|----------|------|
-| [`servo_waist_twist`](#servo_waist_twist) | <ApiBadge kind="command" /> | `1000 ms` | 升降 / 转向 / 俯仰速度比例 |
-| [`servo_pose`](#servo_pose) | <ApiBadge kind="command" /> | `1000 ms` | 分量重载或 `Pose3d` request |
-| [`servo_twist`](#servo_twist) | <ApiBadge kind="command" /> | `1000 ms` | 末端速度伺服 |
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`servo_waist_twist`](#servo_waist_twist) | <ApiBadge kind="command" /> | `1000 ms` | `body` | 升降 / 转向 / 俯仰速度比例 |
+| [`servo_pose`](#servo_pose) | <ApiBadge kind="command" /> | `1000 ms` | `body` | 分量重载或 `Pose3d` request |
+| [`servo_twist`](#servo_twist) | <ApiBadge kind="command" /> | `1000 ms` | `body` | 末端速度伺服 |
 
 ### 长时运动、通道与事件
 
-| 入口 | 类型 | 请求体 | 资源锁 | 说明 |
-|------|------|--------|--------|------|
-| [`move_joint`](#move_joint) | <ApiBadge kind="operation" /> | [`JointMove`](#jointmove) | `body` | 默认时限 60 秒 |
-| [`move_joint_path`](#move_joint_path) | <ApiBadge kind="operation" /> | [`JointPath`](#jointpath) | `body` | 至少 2 个路点；60 秒 |
-| [`move_waist`](#move_waist) | <ApiBadge kind="operation" /> | [`WaistMove`](#waistmove) | `body` | 绝对腰部位姿；60 秒 |
-| [`move_waist_relative`](#move_waist_relative) | <ApiBadge kind="operation" /> | [`WaistMove`](#waistmove) | `body` | 腰部增量；60 秒 |
-| [`move_pose`](#move_pose) | <ApiBadge kind="operation" /> | [`PoseMove`](#posemove) | `body` | 绝对末端位姿；60 秒 |
-| [`move_pose_relative`](#move_pose_relative) | <ApiBadge kind="operation" /> | [`PoseMove`](#posemove) | `body` | 末端增量；60 秒 |
-| [`joint`](#joint) / [`pose`](#pose) | <ApiBadge kind="channel" /> | `JointState` / `Pose3d` | — | 两路通道 |
-| [`fault_changed`](#事件) / [`lifecycle_changed`](#事件) | <ApiBadge kind="event" /> | 平台事件 | — | 故障与生命周期 |
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`move_joint`](#move_joint) | <ApiBadge kind="operation" /> | — | `body` | [`JointMove`](#jointmove) — 默认时限 60 秒 |
+| [`move_joint_path`](#move_joint_path) | <ApiBadge kind="operation" /> | — | `body` | [`JointPath`](#jointpath) — 至少 2 个路点；60 秒 |
+| [`move_waist`](#move_waist) | <ApiBadge kind="operation" /> | — | `body` | [`WaistMove`](#waistmove) — 绝对腰部位姿；60 秒 |
+| [`move_waist_relative`](#move_waist_relative) | <ApiBadge kind="operation" /> | — | `body` | [`WaistMove`](#waistmove) — 腰部增量；60 秒 |
+| [`move_pose`](#move_pose) | <ApiBadge kind="operation" /> | — | `body` | [`PoseMove`](#posemove) — 绝对末端位姿；60 秒 |
+| [`move_pose_relative`](#move_pose_relative) | <ApiBadge kind="operation" /> | — | `body` | [`PoseMove`](#posemove) — 末端增量；60 秒 |
+| [`joint`](#joint) / [`pose`](#pose) | <ApiBadge kind="channel" /> | — | — | `JointState` / `Pose3d` — 两路通道 |
+| [`fault_changed`](#事件) / [`lifecycle_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 平台事件 — 故障与生命周期 |
+| [`servo_joint`](#servo_joint) | <ApiBadge kind="command" /> | `3000 ms` | `body` | 发送一帧关节目标 |
+| [`get_target_pose`](#get_target_pose) | <ApiBadge kind="command" /> | `1000 ms` | — | 读取控制器最近发布的目标位姿 |
 
-## 方法与操作
+## 方法
 
 > 命名空间 `fabot::body`，代理类 `BodyProxy`。类型定义在 `<fabot/generated/body_generated.h>`。
 
@@ -252,7 +254,7 @@ const double applied = robot.body().set_joint_velocity_limit(0.5);
 ### 实时伺服
 
 :::warning 伺服安全约定
-伺服只下发单次目标，不进 `body` 队列。停止跟随须发零速度或切回轨迹，见 [并发与安全](../usage/basics/concurrency-and-safety.md)。
+伺服只下发单次目标，需要 `body` 资源。停止跟随须发零速度或切回轨迹，见 [并发与安全](../usage/basics/concurrency-and-safety.md)。
 :::
 
 #### servo_waist_twist
@@ -401,6 +403,28 @@ std::unique_ptr<OperationSubscription> on_event(std::function<void(<Op>Event)> c
 
 **参数**：[`PoseMove`](#posemove) · **返回**：`MovePoseRelativeOperation`
 
+### 控制器目标与运动接口
+
+#### servo_joint
+
+1.2.0-alpha.5 · 发送一帧关节目标。首帧检查模式和伺服参数，连续帧复用当前模式。停发后系统请求 HOLD 并恢复插值参数。返回值只确认已发令，到达情况需另查反馈。
+
+```cpp
+[[nodiscard]] std::vector<double> servo_joint(
+    const std::vector<double>& positions, std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+按同一次 `get_joint()` 反馈中的 `names` 和 `positions` 核对各链顺序。旧版本可能缺少名称。速度或力矩向量可能为空。
+
+#### get_target_pose
+
+1.2.0-alpha.5 之后的开发版本 · 读取控制器最近发布的目标位姿。实测位姿用 `get_pose()` 查询。目标没有请求编号，不能据此识别发送者或确认到达。
+
+```cpp
+[[nodiscard]] ::fabot::types::Pose3d get_target_pose(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
 ## 数据通道
 
 默认 `qos = fabot::client::QosProfile::Latest`。`on_frame` 接收 `std::variant<Frame, OperationError>`。
@@ -542,7 +566,7 @@ request 重载的包装。字段 `mode`，默认 `BodyMode::FREE`。
 
 | 资源 | 策略 | 默认时限 | 占用成员 | 不占资源 |
 |------|------|----------|----------|----------|
-| `body` | `queue` | `60000 ms` | 全部 6 个 `move_*` | 查询、模式、限值、到位阈值、`servo_pose`、`servo_twist`、`servo_waist_twist` |
+| `body` | `queue` | `60000 ms` | `move_*` / `servo_waist_twist` / `servo_pose` / `servo_twist` / `servo_joint` | 其他命令与通道 |
 
 同锁运动按提交顺序排队，句柄可 `cancel()`。常见失败：`DURATION` 下 `duration <= 0`，`VELOCITY` 下 `velocity <= 0`，路点少于 2 个。
 

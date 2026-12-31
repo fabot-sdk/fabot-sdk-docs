@@ -3,7 +3,7 @@ title: 头显接收服务 Xrt
 status: draft
 description: 按需启停的头显接收服务。给 VR 技能的机载采集用。入口 robot.services.xrt。配置域 capture。采集状态在 VR 技能上查询。
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,7 +14,7 @@ import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
   id="fabot_xrt"
   slots={['robot.services.xrt']}
   domain="service"
-  version="0.1.0"
+  version="1.2.0"
   importPath="from fabot.services.xrt import XrtConfig, CaptureConfig"
   summary="XrtServiceHandle 继承 FabotXrtProxy。公开进程启停、capture 配置读写，以及接收进程退出事件。没有业务命令。"
   traits={[
@@ -26,6 +26,14 @@ import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
 ## 核心概念与工作模型
 
 `robot.services.xrt` 是 `XrtServiceHandle`，服务 id 为 `fabot_xrt`。它是按需启停的头显接收服务，给 VR 技能的机载采集用。PICO 直连时，先读 `status()`，需要时再 `start()`，等服务就绪后再开 VR 会话。
+
+```mermaid
+flowchart LR
+    Cfg["capture 配置域\nget_config / set_config / edit_config"] --> Proc["进程控制\nstart / stop / restart / status"]
+    Proc --> Recv["头显接收进程"]
+    Recv --> Vr["供 VR 遥操技能机载采集使用"]
+    Recv --> Ev["退出事件\narm_teleop_launch_exited"]
+```
 
 - 句柄有 `start()` / `stop()` / `restart()` / `status()` / `is_running()`，以及 `get_config()` / `set_config()` / `edit_config()`。
 - 代理上目前没有业务命令。采集概况和诊断在 VR 技能上：`get_capture_status()`、`get_capture_diagnostics()`。见 [VR 遥操](../skills/vr_teleop.md)。
@@ -49,12 +57,12 @@ with Robot.connect() as robot:
 
 ## API 速查索引
 
-| 入口 | 类型 | 说明 |
-|------|------|------|
-| [`start`](#start) / [`stop`](#stop) / [`restart`](#restart) | <ApiBadge kind="command" /> | 进程控制 |
-| [`status`](#status) | <ApiBadge kind="command" /> | `ServiceState` |
-| [`is_running`](#is_running) | <ApiBadge kind="command" /> | 是否在运行 |
-| [`get_config`](#get_config) / [`set_config`](#set_config) / [`edit_config`](#edit_config) | <ApiBadge kind="command" /> | `XrtConfig` |
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`start`](#start) / [`stop`](#stop) / [`restart`](#restart) | <ApiBadge kind="command" /> | — | — | 进程控制 |
+| [`status`](#status) | <ApiBadge kind="command" /> | — | — | `ServiceState` |
+| [`is_running`](#is_running) | <ApiBadge kind="command" /> | — | — | 是否在运行 |
+| [`get_config`](#get_config) / [`set_config`](#set_config) / [`edit_config`](#edit_config) | <ApiBadge kind="command" /> | — | — | `XrtConfig` |
 
 ## 方法
 
@@ -137,20 +145,6 @@ with robot.services.xrt.edit_config() as cfg:
     cfg.capture.stop_timeout_ms = 200
 ```
 
-## 数据类型与枚举
-
-### XrtConfig
-
-`SERVICE_ID` 为 `fabot_xrt`。唯一字段是 `capture`（`CaptureConfig`）。
-
-### CaptureConfig
-
-| 字段 | 类型 | 默认 | 说明 |
-|------|------|------|------|
-| `stop_timeout_ms` | `int` | `100` | 请求接收进程退出后等待的毫秒数。帮助文本给出的范围是 `10` 至 `1000`。超时后强制回收 |
-
-枚举取值与字段说明以 `XrtConfig.field_options()` / `field_help()` 为准。
-
 ## 数据通道
 
 没有数据通道。
@@ -173,6 +167,26 @@ token = robot.services.xrt.events.arm_teleop_launch_exited.subscribe(on_receiver
 | `generation` | `int` | 这一代接收进程的代数 |
 
 回调在 SDK I/O 线程执行，须保持轻量，禁止在回调内调用 `start()` 等阻塞 API。
+
+## 数据类型与枚举
+
+### XrtConfig
+
+`SERVICE_ID` 为 `fabot_xrt`。唯一字段是 `capture`（`CaptureConfig`）。
+
+### CaptureConfig
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `stop_timeout_ms` | `int` | `100` | 请求接收进程退出后等待的毫秒数。帮助文本给出的范围是 `10` 至 `1000`。超时后强制回收 |
+
+枚举取值与字段说明以 `XrtConfig.field_options()` / `field_help()` 为准。
+
+## 状态、故障与资源并发
+
+- **状态查询**：提供进程级 `status()`（返回 `ServiceState`）与 `is_running()`；继承服务代理，支持 `health()` / `faults()`。采集业务状态在 VR 遥操技能上查询。
+- **并发与资源锁**：启停与配置读写不占用能力资源锁；`stop()` 超过 `capture.stop_timeout_ms` 后强制回收接收进程。
+- **常见失败**：接收进程异常退出时发布 `arm_teleop_launch_exited` 事件，进程状态变化同步至 `robot.events.service_state_changed`。
 
 ## 相关
 

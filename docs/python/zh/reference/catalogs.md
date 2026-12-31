@@ -1,13 +1,14 @@
 ---
 title: 文本目录 Catalogs
 status: draft
+description: fabot.catalogs 本地化文本目录参考：Catalogs.load 与进程单例 default，按语言回退链把诊断码、日志键、故障记录与指标名格式化为可读文本。
 owner: fabot-core
-updated: 2026-11-02
+updated: 2026-12-29
 ---
 
 # 文本目录 Catalogs
 
-`Catalogs`（文本目录）是独立的展示层工具类（`fabot.catalogs`，可从 `fabot` 顶层导入），不是能力模块，没有槽位。它把**诊断码**、**日志键**与**指标名**映射成本地化文本；`Catalogs.load()` 绑定随 SDK 嵌入的文本表，运行时纯查表，不访问机器人。使用场景见 [文本目录 Catalogs](./catalogs.md)。
+`Catalogs`（文本目录）是独立的展示层工具类（`fabot.catalogs`，可从 `fabot` 顶层导入），不是能力模块，没有槽位。它把**诊断码**、**日志键**与**指标名**映射成本地化文本；`Catalogs.load()` 绑定随 SDK 嵌入的文本表，运行时纯查表，不访问机器人。诊断码结构见 [诊断码参考](./error-codes.md)。
 
 ## 模块概述
 
@@ -186,22 +187,14 @@ format_metric(record: Any, *, locale: str | None = None) -> str
 print(catalogs.format_metric(metric_record))
 ```
 
-## 通道
+## 回退与兼容
 
-无数据通道。通用通道机制见 [事件与数据通道](../usage/data/events-channels.md)。
+- `format_log` / `format_error` / `format_fault` / `format_metric` 在未命中时不抛错，按上文规则回退。
+- 文本表是随 SDK 版本嵌入的本地快照，无数据通道、事件、状态袋或独占资源；平台新增诊断码在未升级 SDK 时按原始码回退显示，见 [版本配套](../../robot-system/compatibility.md)。
 
-## 事件
+## 相关
 
-无事件。结构化日志来自 `robot.logs.subscribe`，见 [日志、指标与可观测性](../usage/diagnostics/observability.md)。
-
-## 异常
-
-`format_log` / `format_error` / `format_fault` / `format_metric` 在未命中时不抛错，按上文回退。协议错误的层次与处理见 [错误处理](../usage/diagnostics/errors.md)。
-
-## 状态
-
-无状态袋。故障展示的输入来自 `robot.faults()` / 各槽位 `faults()` / `FaultState`，见 [状态、故障与生命周期](../usage/data/status-faults.md)。
-
-## 资源
-
-无独立资源句柄。文本是随 SDK 版本嵌入的快照；平台新增诊断码在未升级 SDK 时按原始码回退显示，见 [版本配套](../../robot-system/compatibility.md)。
+- [诊断码参考](./error-codes.md)：32 位诊断码编码结构与常用排查映射
+- [错误处理](../usage/diagnostics/errors.md)：协议错误层次与处理建议
+- [日志、指标与可观测性](../usage/diagnostics/observability.md)：`LogRecord` 与 `MetricRecord` 来源
+- [C++ 文本目录](../../cpp/reference/catalogs.md)

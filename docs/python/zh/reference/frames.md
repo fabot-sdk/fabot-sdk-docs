@@ -1,13 +1,14 @@
 ---
-title: 坐标系 API
+title: 坐标系
 status: draft
+description: fabot.frames 坐标系参考：FrameSystem 坐标树查询与写入、Transform3d SE(3) 代数、TransformBuffer 离线缓冲、深度反投影与欧拉角几何函数、常用 Frame 常量与异常。
 owner: fabot-core
-updated: 2026-12-16
+updated: 2026-12-29
 ---
 
-# 坐标系 API
+# 坐标系
 
-`fabot.frames` 是坐标系功能的公开模块：`FrameSystem`（`robot.frames` 的类型）、`Transform3d` 代数、`TransformBuffer`（离线缓冲）与一批几何函数。概念与用法见 [坐标系与变换](./frames.md)。
+`fabot.frames` 是坐标系功能的公开模块：`FrameSystem`（`robot.frames` 的类型）、`Transform3d` 代数、`TransformBuffer`（离线缓冲）与一批几何函数。概念与用法见 [坐标系与变换](../usage/data/frames.md)。
 
 ## 模块概述
 
@@ -270,10 +271,13 @@ matrix_to_pose(matrix)
 | `FrameTimeoutError` | `wait_for_transform` 超时（同时属 `Timeout`） |
 | `FrameExtrapolationError` | 请求时刻超出样本范围 |
 
-## 状态
+## 状态与资源
 
-`FrameSystem` 没有状态袋与事件；坐标树变化通过重新 `lookup` / `list_frames` 观察。
+- **状态**：`FrameSystem` 没有状态袋与事件；坐标树变化通过重新 `lookup` / `list_frames` 观察。
+- **资源**：无独占资源。共享内存是只读映射。`persist=False` 的 `set_frame` 只改进程内缓冲，并在设置了 `publisher` 时通知它。`persist=True` 与 `set_default_tool` 会写到机器人上的 TF 服务。
 
-## 资源
+## 相关
 
-无独占资源。共享内存是只读映射。`persist=False` 的 `set_frame` 只改进程内缓冲，并在设置了 `publisher` 时通知它。`persist=True` 与 `set_default_tool` 会写到机器人上的 TF 服务。
+- [坐标系与变换](../usage/data/frames.md)：坐标系概念与常见变换模式
+- [坐标服务 Tf](./services/tf.md)：机器人侧坐标树与动态流
+- [C++ 坐标系](../../cpp/reference/frames.md)

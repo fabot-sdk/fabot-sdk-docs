@@ -3,7 +3,7 @@ title: Head
 status: draft
 description: "C++ head reference: 17 dual-overload Commands on HeadProxy, 3 request-only motion Operations, 2 typed Channels, joint order [yaw, pitch], constraint modes, and the head resource queue."
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,12 +14,12 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="head"
   slots={['robot.head()']}
   domain="motion"
-  version="1.1.0"
+  version="1.2.0"
   resource="head (queue)"
   importPath="#include <fabot/capabilities/head/head_proxy.hpp>"
-  summary="fabot::head::HeadProxy: all 17 Commands have a convenience overload and a request-struct overload; 3 motion Operations take a request object only; 2 Channels deliver frames through on_frame. Slot robot.head()."
+  summary="fabot::head::HeadProxy: all 20 Commands have a convenience overload and a request-struct overload; 3 motion Operations take a request object only; 2 Channels deliver frames through on_frame. Slot robot.head()."
   traits={[
-    { label: '17 Commands · Dual Overloads', kind: 'command' },
+    { label: '20 Commands · Dual Overloads', kind: 'command' },
     { label: '3 Operations · Request Objects', kind: 'operation' },
     { label: '2 Channels', kind: 'channel' },
   ]}
@@ -27,12 +27,12 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
 
 ## Core Concepts & Working Model
 
-Head calls fall into three execution layers. Long-running motions on `robot.head()` share the `head` resource (`queue`) and run in submission order. Queries, limits, and servo do not take that resource:
+Servo commands acquire `head` for each frame. The response acknowledges dispatch. Queries do not take this resource.
 
 ```mermaid
 flowchart LR
     Read["State and mode access\nCommand (dual overloads) · no lock"] --> Ctrl["Head controller"]
-    Servo["Pose and velocity servo\nservo_pose / servo_twist / servo_pose_relative\nCommand · no lock"] --> Ctrl
+    Servo["Pose and velocity servo\nservo_pose / servo_twist / servo_pose_relative\nCommand · head"] --> Ctrl
     Motion["Joint / pose motion\nmove_joint / move_pose\nOperation (request)"] --> Queue["Resource lock head (queue)"]
     Queue --> Ctrl
     Ctrl --> Streams["Typed channels\njoint / pose"]
@@ -96,33 +96,36 @@ int main() {
 
 ### State & Sensors
 
-| Entry | Kind | Default timeout | Summary |
-|-------|------|-----------------|---------|
-| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | Read the `[yaw, pitch]` `JointState` |
-| [`get_pose`](#get_pose) | <ApiBadge kind="command" /> | `1000 ms` | Read the head pose `Pose3d` |
-| [`get_mode`](#get_mode) / [`set_mode`](#set_mode) | <ApiBadge kind="command" /> | `1000 ms` | Read or switch `HeadMode` |
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | — | Read the `[yaw, pitch]` `JointState` |
+| [`get_pose`](#get_pose) | <ApiBadge kind="command" /> | `1000 ms` | — | Read the head pose `Pose3d` |
+| [`get_mode`](#get_mode) / [`set_mode`](#set_mode) | <ApiBadge kind="command" /> | `1000 ms` | — | Read or switch `HeadMode` |
 
 ### Limits, Thresholds & Servo
 
-| Entry | Kind | Default timeout | Summary |
-|-------|------|-----------------|---------|
-| [Motion limits and default duration (8 accessors)](#motion-limits-and-default-duration) | <ApiBadge kind="command" /> | `1000 ms` | Joint velocity, acceleration, jerk, and default duration |
-| [`get_arrival_thresholds`](#get_arrival_thresholds) / [`set_arrival_thresholds`](#set_arrival_thresholds) | <ApiBadge kind="command" /> | `1000 ms` | Read or replace arrival tolerance and extra wait |
-| [`servo_pose`](#servo_pose) | <ApiBadge kind="command" /> | `1000 ms` | Send one pose-servo target |
-| [`servo_twist`](#servo_twist) | <ApiBadge kind="command" /> | `1000 ms` | Send one velocity-servo target |
-| [`servo_pose_relative`](#servo_pose_relative) | <ApiBadge kind="command" /> | `1000 ms` | Send one relative pose-servo target |
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [Motion limits and default duration (8 accessors)](#motion-limits-and-default-duration) | <ApiBadge kind="command" /> | `1000 ms` | — | Joint velocity, acceleration, jerk, and default duration |
+| [`get_arrival_thresholds`](#get_arrival_thresholds) / [`set_arrival_thresholds`](#set_arrival_thresholds) | <ApiBadge kind="command" /> | `1000 ms` | — | Read or replace arrival tolerance and extra wait |
+| [`servo_pose`](#servo_pose) | <ApiBadge kind="command" /> | `1000 ms` | `head` | Send one pose-servo target |
+| [`servo_twist`](#servo_twist) | <ApiBadge kind="command" /> | `1000 ms` | `head` | Send one velocity-servo target |
+| [`servo_pose_relative`](#servo_pose_relative) | <ApiBadge kind="command" /> | `1000 ms` | `head` | Send one relative pose-servo target |
 
 ### Motion Operations, Channels & Events
 
 These three Operations have an empty `deadline_ms` and no default deadline.
 
-| Entry | Kind | Request / payload | Resource | Summary |
-|-------|------|-------------------|----------|---------|
-| [`move_joint`](#move_joint) | <ApiBadge kind="operation" /> | [`JointMove`](#jointmove) | `head` | Point-to-point joint motion |
-| [`move_joint_path`](#move_joint_path) | <ApiBadge kind="operation" /> | [`JointPath`](#jointpath) | `head` | Joint waypoints (at least 2) |
-| [`move_pose`](#move_pose) | <ApiBadge kind="operation" /> | [`PoseMove`](#posemove) | `head` | Absolute pose motion (requires `TRACKING`) |
-| [`joint`](#joint) / [`pose`](#pose) | <ApiBadge kind="channel" /> | `JointState` / `Pose3d` | — | Joint and pose streams |
-| [`fault_changed`](#events) / [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | `FaultChangedEvent` / `LifecycleChangedEvent` | — | Faults and lifecycle |
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`move_joint`](#move_joint) | <ApiBadge kind="operation" /> | — | `head` | [`JointMove`](#jointmove) — Point-to-point joint motion |
+| [`move_joint_path`](#move_joint_path) | <ApiBadge kind="operation" /> | — | `head` | [`JointPath`](#jointpath) — Joint waypoints (at least 2) |
+| [`move_pose`](#move_pose) | <ApiBadge kind="operation" /> | — | `head` | [`PoseMove`](#posemove) — Absolute pose motion (requires `TRACKING`) |
+| [`joint`](#joint) / [`pose`](#pose) | <ApiBadge kind="channel" /> | — | — | `JointState` / `Pose3d` — Joint and pose streams |
+| [`fault_changed`](#events) / [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | — | `FaultChangedEvent` / `LifecycleChangedEvent` — Faults and lifecycle |
+| [`servo_joint`](#servo_joint) | <ApiBadge kind="command" /> | `3000 ms` | `head` | Send one joint target |
+| [`get_target_pose`](#get_target_pose) | <ApiBadge kind="command" /> | `1000 ms` | — | Read the latest pose target published by the controller |
+| [`servo_pose_direct`](#servo_pose_direct) | <ApiBadge kind="command" /> | `1000 ms` | `head` | Send a head pose directly |
 
 ## Proxy Properties
 
@@ -134,7 +137,7 @@ These three Operations have an empty `deadline_ms` and no default deadline.
 | Base frame | `base_frame()` | `base_link` |
 | End frame | `eef_frame()` | `head_link2` |
 
-## Methods & Operations
+## Methods
 
 > Namespace `fabot::head`, proxy class `HeadProxy`. Each Command lists the convenience overload and the request overload. Operations accept a request object only.
 
@@ -402,6 +405,37 @@ Absolute end-frame motion. Requires `HeadMode::TRACKING`. `orientation_tolerance
 
 **Parameter**: [`PoseMove`](#posemove) · **Returns**: `MovePoseOperation`
 
+### Controller targets and motion
+
+#### servo_joint
+
+1.2.0-alpha.5 · Send one joint target. The first frame checks mode and servo settings. Subsequent frames reuse the mode. When updates stop, the system requests HOLD and restores interpolation settings. Verify arrival separately from the command acknowledgment.
+
+```cpp
+[[nodiscard]] std::vector<double> servo_joint(
+    const std::vector<double>& positions, std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+Pair `names` with `positions` from the same `get_joint()` sample for each chain. Older systems may omit names. Velocity or effort arrays can be empty.
+
+#### get_target_pose
+
+Development builds after 1.2.0-alpha.5 · Read the latest pose target published by the controller. Use `get_pose()` for measurements. The target carries no request ID and cannot establish who sent it or confirm arrival.
+
+```cpp
+[[nodiscard]] ::fabot::types::Pose3d get_target_pose(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### servo_pose_direct
+
+Development builds after 1.2.0-alpha.5 · Send a head pose directly. Use `servo_pose` for interpolation.
+
+```cpp
+[[nodiscard]] ::fabot::types::Pose3d servo_pose_direct(
+    double x = 0.0, double y = 0.0, double z = 0.0, double qx = 0.0, double qy = 0.0, double qz = 0.0, double qw = 1.0, const std::string& frame_id = "", std::uint64_t stamp_ns = 0, std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
 ## Channels
 
 Opening a channel takes a lease. The handle provides `id()`, `descriptor()`, `on_frame(cb)`, `renew()`, and `close()`. The default is `qos = fabot::client::QosProfile::Latest`.
@@ -533,7 +567,7 @@ No timing-solver fields.
 
 </ApiDetails>
 
-## Status, Faults & Concurrency
+## Status, Faults & Resources
 
 ### Module Status
 
@@ -543,7 +577,7 @@ This module has **no dedicated status bag**. Read kinematics with `get_joint()` 
 
 | Resource | Policy | Acquiring members | Lock-free |
 |----------|--------|-------------------|-----------|
-| `head` | `queue` | `move_joint`, `move_joint_path`, `move_pose` | Queries, mode, limits, arrival thresholds, `servo_pose`, `servo_twist`, `servo_pose_relative` |
+| `head` | `queue` | `move_*` / `servo_pose_direct` / `servo_pose` / `servo_twist` / `servo_pose_relative` / `servo_joint` | Other commands and channels |
 
 Motion Operations queue in submission order. Cancel one with `op.cancel()`. Command timeouts are `std::chrono::milliseconds`. Operations have no default `deadline_ms`.
 

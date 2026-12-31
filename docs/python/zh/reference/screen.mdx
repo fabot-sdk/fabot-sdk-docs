@@ -3,7 +3,7 @@ title: 面屏 Screen
 status: draft
 description: 面屏能力参考：三层显示模型（背景媒体、文本叠加、底部电量条）、全部 Command 签名与边界语义、ScreenStatus / ScreenContent 数据结构，以及状态、事件、故障与 display 资源队列规则。
 owner: fabot-core
-updated: 2026-12-16
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,7 +14,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="screen"
   slots={['robot.screen']}
   domain="screen"
-  version="1.1.0"
+  version="1.2.0"
   resource="display (queue)"
   importPath="from fabot.capabilities.screen import ScreenContent, ScreenStatus, ScreenStatusApplied, Status, Activity"
   summary="控制机器人面屏显示：互斥背景内容（空闲 / 图片 / 视频）、独立文本叠加层与底部电量条，并支持快照查询与状态袋读取。"

@@ -2,7 +2,7 @@
 title: 机械臂示例
 status: draft
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-30
 ---
 
 # 机械臂示例
@@ -12,6 +12,8 @@ updated: 2026-12-24
 > 本页与 [Python 示例](../../python/reference/arm.md) 逐项对应。接口全表见 [机械臂示例](../reference/arm.md)。
 
 ## 使能并执行关节运动
+
+> 示例要求驱动支持使能控制。络石左右臂均不支持 `get_enable` 和 `set_enable`，请勿在这些机型上运行此使能示例。
 
 ```cpp
 auto left = robot.left_arm();

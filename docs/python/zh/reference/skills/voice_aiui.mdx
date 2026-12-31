@@ -3,7 +3,7 @@ title: 语音语义 VoiceAiui
 status: draft
 description: 语音语义技能参考：转写、意图与语义播报。speak 占用 speaker，策略 reject，Operation 时限 30000 ms，可取消。
 owner: fabot-core
-updated: 2026-12-16
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,7 +14,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="fabot_voice_aiui"
   slots={['robot.skills.voice_aiui']}
   domain="interaction"
-  version="1.0.0"
+  version="1.2.0"
   resource="speaker (reject)"
   importPath="from fabot.skills.voice_aiui import SpeakerList, StatusApplied, SettingsApplied"
   summary="在语音硬件之上提供转写、意图识别与语义播报。麦克风和扬声器的采集、播放仍属于语音能力，本技能负责语义。"

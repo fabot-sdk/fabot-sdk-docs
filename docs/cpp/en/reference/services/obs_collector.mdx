@@ -3,7 +3,7 @@ title: Observability Collector (ObsCollector)
 status: draft
 description: "C++ observability collector reference. Quota, rotation, and retention. Entry point robot.services().obs_collector(). The process reads config only at start. set_config returns void."
 owner: fabot-core
-updated: 2026-12-17
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,7 +14,7 @@ import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
   id="fabot_obs_collector"
   slots={['robot.services().obs_collector()']}
   domain="—"
-  version="0.1.0"
+  version="1.2.0"
   importPath="#include <fabot/services.hpp>"
   summary="fabot::ObsCollectorServiceHandle derives from FabotObsCollectorProxy. Besides start/stop and config, query_logs reads log history, query_metrics and query_metrics_page read metric history, and get_store reads the storage snapshot. There is no data channel or resource lock. set_config returns void."
   traits={[
@@ -23,7 +23,7 @@ import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
   ]}
 />
 
-## Core Concepts & Storage Model
+## Core Concepts & Working Model
 
 `robot.services().obs_collector()` uses service id `fabot_obs_collector`. The handle derives from `FabotObsCollectorProxy`. `query_logs()` reads log history. `query_metrics()` and `query_metrics_page()` read metric history. `get_store()` reads disk usage and the freeze list. Members on those structs are snake_case.
 
@@ -62,8 +62,8 @@ int main() {
 
 ## API Quick Index
 
-| Entry | Kind | Default timeout | Resource | Description |
-|------|------|----------|--------|------|
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
 | [`start`](#start) | <ApiBadge kind="command" /> | — | — | Start and read config |
 | [`stop`](#stop) | <ApiBadge kind="command" /> | — | — | Stop |
 | [`restart`](#restart) | <ApiBadge kind="command" /> | — | — | Restart |
@@ -307,7 +307,7 @@ There is no data channel.
 | `flight_recorder_mb` | `int64_t` | `16` | Flight-recorder budget, MiB |
 | `max_frame_kb` | `int64_t` | `64` | Maximum frame size, KiB |
 
-## Status, Faults & Concurrency
+## Status, Faults & Resources
 
 There is no business resource lock and no service-specific fault catalog. `stop()` and `restart()` pause writes to disk.
 

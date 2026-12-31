@@ -2,7 +2,7 @@
 title: 连接与 Robot 入口
 status: draft
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
 # 连接与 Robot 入口
@@ -139,7 +139,7 @@ token.close()    # 退订；robot.close() 会统一关闭全部订阅
 - `frames`：坐标系查询与变换，见 [坐标系与变换](../data/frames.md)。
 - `configuration`：槽位绑定与配置读写，见 [配置管理](../configuration/configuration.md)。
 - `services`：平台服务管理，见 [平台服务管理](../configuration/services.md)。
-- `skills`：技能入口（`camera_sync` / `frame_align` / `voice_aiui` / `joystick_teleop` / `vr_teleop` / `dataset_record`），见 [技能与扩展](../configuration/skills.md)。
+- `skills`：技能入口（`frame_align` / `voice_aiui` / `joystick_teleop` / `vr_teleop` / `dataset_record`），见 [技能与扩展](../configuration/skills.md)。
 - `slots`：槽位 id 到 Proxy 的字典。
 
 ## 离线开发与测试

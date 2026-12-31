@@ -2,7 +2,7 @@
 title: Configuration Example
 status: draft
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-31
 ---
 
 # Configuration Example
@@ -39,7 +39,7 @@ robot.typed_configuration().apply(config);
 
 ```cpp
 auto config = robot.typed_configuration().get();
-config.set_skill_enabled("camera_sync", false);
+config.set_skill_enabled("frame_align", false);
 config.set_service_enabled("obs_collector", true);
 robot.typed_configuration().apply(config);
 ```

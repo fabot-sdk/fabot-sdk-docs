@@ -3,7 +3,7 @@ title: 主机服务 Host
 status: draft
 description: 主机服务参考。机器人主机侧诊断与运控设置暂存。入口 robot.services.host。
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,7 +14,7 @@ import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
   id="fabot_hostd"
   slots={['robot.services.host']}
   domain="service"
-  version="0.1.0"
+  version="1.2.0"
   importPath="from fabot.services.hostd import HostdConfig"
   summary="HostdServiceHandle 继承 FabotHostdProxy。公开主机诊断、相机共享内存探测、运控设置暂存，以及进程启停和配置读写。"
   traits={[
@@ -27,6 +27,13 @@ import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
 ## 核心概念与工作模型
 
 `robot.services.host` 是 `HostdServiceHandle`，服务 id 为 `fabot_hostd`。它是机器人主机侧的诊断和运控设置暂存入口。
+
+```mermaid
+flowchart LR
+    Client["客户端 robot.services.host"] --> Diag["诊断与探测\ndiagnostics / camera_shm_probe"]
+    Client --> Stage["运控设置暂存\nmotion_plan / motion_settings / motion_stage / motion_apply"]
+    Client --> Proc["进程控制\nstart / stop / restart / status"]
+```
 
 - **诊断**读一块主机快照：网口、端口、进程、共享内存与已经发现的问题。
 - **运控设置**分三步：`motion_settings()` 读当前暂存，`motion_stage()` 写入暂存，`motion_apply()` 按暂存 id 提交。`motion_plan()` 只读当前计划，不改暂存。
@@ -47,18 +54,18 @@ with Robot.connect() as robot:
 
 ## API 速查索引
 
-| 入口 | 类型 | 默认超时 | 说明 |
-|------|------|----------|------|
-| [`diagnostics`](#diagnostics) | <ApiBadge kind="command" /> | `3000 ms` | 主机诊断快照 |
-| [`camera_shm_probe`](#camera_shm_probe) | <ApiBadge kind="command" /> | `3000 ms` | 探测相机共享内存 |
-| [`motion_plan`](#motion_plan) | <ApiBadge kind="command" /> | `5000 ms` | 读运控计划 |
-| [`motion_settings`](#motion_settings) | <ApiBadge kind="command" /> | `5000 ms` | 读运控设置暂存 |
-| [`motion_stage`](#motion_stage) | <ApiBadge kind="command" /> | `10000 ms` | 写入暂存 |
-| [`motion_apply`](#motion_apply) | <ApiBadge kind="command" /> | `20000 ms` | 提交暂存 |
-| [`start`](#start) / [`stop`](#stop) / [`restart`](#restart) | <ApiBadge kind="command" /> | — | 进程控制 |
-| [`status`](#status) | <ApiBadge kind="command" /> | — | `ServiceState` |
-| [`is_running`](#is_running) | <ApiBadge kind="command" /> | — | 是否在运行 |
-| [`get_config`](#get_config) / [`set_config`](#set_config) / [`edit_config`](#edit_config) | <ApiBadge kind="command" /> | — | 配置读写 |
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`diagnostics`](#diagnostics) | <ApiBadge kind="command" /> | `3000 ms` | — | 主机诊断快照 |
+| [`camera_shm_probe`](#camera_shm_probe) | <ApiBadge kind="command" /> | `3000 ms` | — | 探测相机共享内存 |
+| [`motion_plan`](#motion_plan) | <ApiBadge kind="command" /> | `5000 ms` | — | 读运控计划 |
+| [`motion_settings`](#motion_settings) | <ApiBadge kind="command" /> | `5000 ms` | — | 读运控设置暂存 |
+| [`motion_stage`](#motion_stage) | <ApiBadge kind="command" /> | `10000 ms` | — | 写入暂存 |
+| [`motion_apply`](#motion_apply) | <ApiBadge kind="command" /> | `20000 ms` | — | 提交暂存 |
+| [`start`](#start) / [`stop`](#stop) / [`restart`](#restart) | <ApiBadge kind="command" /> | — | — | 进程控制 |
+| [`status`](#status) | <ApiBadge kind="command" /> | — | — | `ServiceState` |
+| [`is_running`](#is_running) | <ApiBadge kind="command" /> | — | — | 是否在运行 |
+| [`get_config`](#get_config) / [`set_config`](#set_config) / [`edit_config`](#edit_config) | <ApiBadge kind="command" /> | — | — | 配置读写 |
 
 ## 方法
 
@@ -221,6 +228,14 @@ edit_config()
 
 上下文管理器。退出时提交变化的域。当前没有配置域可改。
 
+## 数据通道
+
+没有数据通道。
+
+## 事件
+
+`events` 上有 `fault_changed` 与 `lifecycle_changed`。进程状态迁移另走 `robot.events.service_state_changed`，见 [平台服务概览](./index.md)。
+
 ## 数据类型与枚举
 
 ### HostDiagnostics
@@ -283,13 +298,11 @@ edit_config()
 
 `HostMotionStage`：`id`、`managerInstanceId`、`revision`（默认 `0`）、`fields`、`plan`。
 
-## 数据通道
+## 状态、故障与资源并发
 
-没有数据通道。
-
-## 事件
-
-`events` 上有 `fault_changed` 与 `lifecycle_changed`。进程状态迁移另走 `robot.events.service_state_changed`，见 [平台服务概览](./index.md)。
+- **状态查询**：提供进程级 `status()`（返回 `ServiceState`）与 `is_running()`；继承服务代理，支持 `health()` / `faults()`。
+- **并发与资源锁**：进程控制与诊断命令均为无锁 Command，不占用能力资源锁。
+- **常见失败**：超时、服务不可达或配置提交冲突时返回对应错误（详见 [平台服务概览](./index.md)）。
 
 ## 相关
 

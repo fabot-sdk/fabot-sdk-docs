@@ -3,7 +3,7 @@ title: 运行环境配置 Ros2Environment
 status: draft
 description: 运行环境配置参考。ROS 2 域号、是否只在本机通信、路由器归属。入口 robot.environments.ros2。没有 start() / stop()。
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,7 +14,7 @@ import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
   id="fabot_env_ros2"
   slots={['robot.environments.ros2']}
   domain="—"
-  version="0.1.0"
+  version="1.2.0"
   importPath="from fabot.environments.ros2 import CommunicationRouter, Ros2EnvironmentConfig"
   summary="环境身份 fabot_env_ros2 的配置面，不是进程。只有 get_config、set_config 与 edit_config。身份记录有 id 与 version，没有能力域。"
   traits={[

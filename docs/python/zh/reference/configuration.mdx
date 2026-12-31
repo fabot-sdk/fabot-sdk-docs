@@ -1,0 +1,264 @@
+---
+title: 整机配置 Configuration
+status: draft
+description: Python 整机配置入口参考：robot.configuration 的 get / apply CAS 读写、RobotConfig 与 SlotBinding 槽位绑定、技能/服务/策略开关，以及 configuration.motion 与 configuration.camera 主机服务转发入口。
+owner: fabot-core
+updated: 2026-12-31
+---
+
+import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
+
+# 整机配置 Configuration
+
+<ApiHeader
+  id="configuration"
+  slots={['robot.configuration']}
+  domain="core"
+  version="1.2.0"
+  importPath="from fabot import RobotConfig, SlotBinding"
+  summary="整机配置入口：按版本 CAS（Compare-And-Swap）读写 23 个能力槽位绑定与技能/服务/策略启停开关；并提供 motion 与 camera 子入口，直接转发主机服务上的运控设置与 Orbbec launch 文件查询。"
+  traits={[
+    { label: '2 核心方法', kind: 'command' },
+    { label: '2 转发子入口', kind: 'property' },
+    { label: 'CAS 版本并发', kind: 'neutral' },
+    { label: '无 Channel', kind: 'neutral' },
+  ]}
+/>
+
+## 核心概念与工作模型
+
+`robot.configuration` 管理机器人整机部署配置，与单个槽位 Proxy 上的 `get_config()` / `set_config()` / `edit_config()`（仅改该槽位下的配置域参数）形成互补。
+
+```mermaid
+flowchart LR
+    Get["robot.configuration.get()\\n读取当前 RobotConfig 与 revision"] --> Edit["bind() / unbind()\\n或 set_*_enabled()"]
+    Edit --> Apply["robot.configuration.apply(patch)\\n仅合并触碰过的槽位与开关"]
+    Apply -->|"revision 一致"| Ok["返回最新 RobotConfig\\n触发 config_changed 事件"]
+    Apply -->|"revision 冲突"| Conflict["抛出 ConfigurationConflict\\n重读或重新提交"]
+```
+
+- **仅合并触碰项（Touched-only Merge）**：构造一个空 `RobotConfig()` 补丁，或修改 `get()` 返回的实例后，只有显式调用过 `bind()` / `unbind()` 的槽位与调用过 `set_*_enabled()` 的开关会被改写；未触碰的行与未知字段均按服务端原文保留。
+- **CAS 并发控制**：`apply(patch)` 以配置修订号 `revision` 做乐观锁提交；提交期间若被其他客户端或工具改写，则抛出 `ConfigurationConflict`，客户端重读或重试即可。默认等待 `config_apply_timeout_ms`（10 000 ms），以等待槽位迁移完成。
+- **三张开关表的写入规则**：`set_skill_enabled` / `set_service_enabled` / `set_strategy_enabled` 只修改**已有行**的 `enabled` 字段——传入 `False` 总会写入，传入 `True` 仅在该行原本声明了 `enabled` 时写入；传入未知 id 会抛出异常，不会自动新增行。
+- **运控与相机转发入口**：`robot.configuration.motion` 与 `robot.configuration.camera` 直接持有主机服务上对应方法的引用，调用任意一边均为同一次主机 RPC；即使运控侧当前已停止，也可通过这里暂存并应用运控设置，或在绑定相机槽位之前列出 Orbbec launch 文件。
+
+## 快速上手
+
+```python
+from fabot import Robot, RobotConfig
+from fabot.adapters import IoConfig
+from fabot.errors import ConfigurationConflict
+
+with Robot.connect("127.0.0.1", 7557) as robot:
+    # 1. 读取当前整机配置并备份 YAML
+    current = robot.configuration.get()
+    print("revision:", current.revision)
+    yaml_backup = current.to_yaml()
+
+    # 2. 构造仅含目标改动的补丁并以 CAS 提交
+    patch = RobotConfig()
+    patch.io.bind(IoConfig())
+    patch.set_skill_enabled("frame_align", False)
+
+    for _ in range(3):
+        try:
+            applied = robot.configuration.apply(patch)
+            print("applied revision:", applied.revision)
+            break
+        except ConfigurationConflict:
+            continue
+
+    # 3. 绑定相机前查询主机上的 Orbbec launch 文件
+    launch_files = robot.configuration.camera.orbbec_launch_files()
+    print(len(launch_files))
+```
+
+## API 速查索引
+
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`get`](#get) | <ApiBadge kind="command" /> | `resolve_timeout_ms` (1000 ms) | — | 读取当前整机配置，返回 `RobotConfig` |
+| [`apply`](#apply) | <ApiBadge kind="command" /> | `config_apply_timeout_ms` (10000 ms) | — | 合并触碰过的绑定与开关并以 CAS 提交 |
+| [`motion.plan`](#motionplan) | <ApiBadge kind="command" /> | `5000 ms` | — | 读取当前主机运控设置计划（转发 `services.host.motion_plan`） |
+| [`motion.settings`](#motionsettings) | <ApiBadge kind="command" /> | `5000 ms` | — | 读取当前暂存的运控设置（转发 `services.host.motion_settings`） |
+| [`motion.stage`](#motionstage) | <ApiBadge kind="command" /> | `10000 ms` | — | 将运控字段写入暂存区（转发 `services.host.motion_stage`） |
+| [`motion.apply`](#motionapply) | <ApiBadge kind="command" /> | `20000 ms` | — | 按 `stage_id` 提交暂存的运控设置（转发 `services.host.motion_apply`） |
+| [`camera.orbbec_launch_files`](#cameraorbbec_launch_files) | <ApiBadge kind="command" /> | `5000 ms` | — | 列出主机上可用的 Orbbec 相机 launch 文件（转发 `services.host.orbbec_launch_files`） |
+
+## 代理属性
+
+| 属性 | 类型 | 说明 |
+|------|------|------|
+| `motion` | `MotionConfiguration` | 运控设置转发入口，包含 `plan` / `settings` / `stage` / `apply`，对应 [`services.host`](./services/host.md) 同名能力 |
+| `camera` | `CameraConfiguration` | 相机配置辅助入口，包含 `orbbec_launch_files`，对应 [`services.host`](./services/host.md) 同名能力 |
+
+## 方法
+
+### 整机配置读写
+
+#### get
+
+<ApiMetaBar kind="command" timeout="resolve_timeout_ms (1000 ms)" />
+
+```python
+robot.configuration.get() -> RobotConfig
+```
+
+读取当前机器人系统的整机配置状态，返回带 `revision` 的 [`RobotConfig`](#robotconfig) 实例。
+
+#### apply
+
+`mode="staged"` 保存配置，运行中暂不排空模块。空闲时可能直接生效。默认 `"immediate"` 会连同已有暂存一起应用，先检查 [业务状态](./manager.md#workload) 的 `pending_modules`、`committed_rev` 和 `applied_rev`。
+
+<ApiMetaBar kind="command" timeout="config_apply_timeout_ms (10000 ms)" />
+
+```python
+robot.configuration.apply(patch: RobotConfig, *, mode: str = "immediate") -> RobotConfig
+```
+
+| 参数 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `patch` | `RobotConfig` | （必填） | 含待修改绑定或开关的补丁对象，或基于 `get()` 修改后的对象 |
+
+**返回** 提交成功后的最新 [`RobotConfig`](#robotconfig)。
+
+当 `patch.revision` 非空且与当前服务端修订号不一致时，或在合并提交期间被并发修改时，抛出 `ConfigurationConflict`。
+
+### 运控设置与相机 Launch 转发
+
+以下方法直接转发至主机服务（[`services.host`](./services/host.md)），参数、默认超时与返回类型完全一致：
+
+| 配置入口 | 主机服务对应方法 |
+|----------|------------------|
+| `configuration.motion.plan` | `services.host.motion_plan` |
+| `configuration.motion.settings` | `services.host.motion_settings` |
+| `configuration.motion.stage` | `services.host.motion_stage` |
+| `configuration.motion.apply` | `services.host.motion_apply` |
+| `configuration.camera.orbbec_launch_files` | `services.host.orbbec_launch_files` |
+
+#### motion.plan
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+```python
+robot.configuration.motion.plan(*, timeout_ms: int = 5000) -> HostMotionPlan
+```
+
+只读获取当前运控设置计划，字段定义见 [主机服务](./services/host.md)。
+
+#### motion.settings
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+```python
+robot.configuration.motion.settings(*, timeout_ms: int = 5000) -> HostMotionSettings
+```
+
+读取当前运控设置与已暂存状态，字段定义见 [主机服务](./services/host.md)。
+
+#### motion.stage
+
+<ApiMetaBar kind="command" timeout="10000 ms" />
+
+```python
+robot.configuration.motion.stage(
+    *,
+    manager_instance_id: str,
+    revision: int,
+    fields: list[HostMotionField],
+    stage_id: str = "",
+    profile_json: str = "",
+    timeout_ms: int = 10000,
+) -> HostMotionSettings
+```
+
+将待变更的运控字段写入暂存区，返回更新后的 `HostMotionSettings`。
+
+#### motion.apply
+
+<ApiMetaBar kind="command" timeout="20000 ms" />
+
+```python
+robot.configuration.motion.apply(
+    *,
+    manager_instance_id: str,
+    revision: int,
+    stage_id: str,
+    timeout_ms: int = 20000,
+) -> HostMotionApplied
+```
+
+按 `stage_id` 提交暂存的运控设置，返回 `HostMotionApplied`。
+
+#### camera.orbbec_launch_files
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+```python
+robot.configuration.camera.orbbec_launch_files(
+    *,
+    timeout_ms: int = 5000,
+) -> list[HostOrbbecLaunchFile]
+```
+
+列出主机上可用的 Orbbec 相机 launch 文件，便于绑定相机槽位前选择配置。每项 `HostOrbbecLaunchFile` 包含 `path` 与 `cameraName`（两者均可能为 `None`）。
+
+## 数据通道
+
+本入口不提供独立的数据通道。
+
+## 事件
+
+配置提交后会通过整机事件总线发布变更通知，可经 `robot.events` 订阅（详见 [Robot 入口 · events](./robot.md#events)）：
+
+| 事件 | 说明 |
+|------|------|
+| `robot.events.config_changed` | 整机配置修订号或槽位配置域发生变化时触发，payload 为 `ConfigState` |
+
+## 数据类型与枚举
+
+### RobotConfig
+
+整机配置容器，为 23 个能力槽位各提供一个 [`SlotBinding`](#slotbinding) 属性（`body`、`left_arm`、`right_arm`、`left_hand`、`right_hand`、`left_gripper`、`right_gripper`、`head`、`chassis`、`power_1`、`power_2`、`io`、`motion`、`arms`、`head_camera`、`chest_camera`、`waist_camera`、`left_wrist_camera`、`right_wrist_camera`、`screen`、`light`、`voice`、`lift`）。
+
+| 成员 / 方法 | 签名与说明 |
+|-------------|------------|
+| `revision` | `int \| None`；来自 `get()` 的配置修订号，新建补丁为 `None` |
+| `to_yaml()` | `() -> str`；渲染合并后的 `robot_config` YAML 文档，未触碰行与未知字段原样保留 |
+| `from_yaml(text, revision=None)` | `(text: str, revision: int \| None = None) -> RobotConfig`；从 YAML 文本解析，解析结果默认未标记为「触碰」 |
+| `from_state(state)` | `(state: ConfigState) -> RobotConfig`；从底层 `ConfigState` 构造 |
+| `merge_touched(patch)` | `(patch: RobotConfig) -> RobotConfig`；将 `patch` 中被触碰的绑定与开关合并到当前对象，返回新实例 |
+| `set_skill_enabled(skill_id, enabled)` | `(skill_id: str, enabled: bool) -> None`；修改已有技能行的 `enabled` 开关，未知 id 抛错 |
+| `set_service_enabled(service_id, enabled)` | `(service_id: str, enabled: bool) -> None`；修改已有平台服务行的 `enabled` 开关，未知 id 抛错 |
+| `set_strategy_enabled(strategy_id, enabled)` | `(strategy_id: str, enabled: bool) -> None`；修改已有策略行的 `enabled` 开关，未知 id 抛错 |
+
+### SlotBinding
+
+单个槽位的绑定行视图：
+
+| 成员 / 方法 | 签名与说明 |
+|-------------|------------|
+| `slot_id` | `str`；槽位标识，如 `"left_arm"` |
+| `adapter_id` | `str`；当前绑定的适配器 id，未绑定时为空字符串 |
+| `config` | `object \| None`；绑定时传入的类型化配置实例 |
+| `required` | `bool \| None`；是否为必需槽位 |
+| `enabled` | `bool \| None`；是否启用 |
+| `node_id` | `str \| None`；指定承载进程节点 id |
+| `bind(config, *, required=None, node_id=None, enabled=None)` | 传入适配器配置类或实例绑定该槽位，标记为已触碰并返回 `self` |
+| `unbind()` | 解除该槽位绑定，标记为已触碰并返回 `self` |
+| `to_mapping()` | `() -> dict \| None`；转为部署行字典，未绑定时返回 `None` |
+| `domain_updates()` | `() -> list[ConfigDomainDocument]`；导出本次触碰产生的配置域 YAML 更新 |
+
+## 状态、故障与资源并发
+
+- **并发控制**：配置提交无运动资源锁，完全依赖 `revision` 乐观锁（CAS）。并发写入冲突时抛出 `ConfigurationConflict`，推荐以“重新读取或重试补丁”的方式处理。
+- **与场景库协作**：若需按版本管理多套参数快照、先预览差异再原子切换整机部署，建议使用 [场景管理 Scenarios](./scenarios.md) 而非直接覆写 `robot.configuration`。
+- **单槽位配置域**：若仅需修改已绑定槽位的业务参数（例如机械臂到位容差、观测采集保留天数），优先调用槽位或服务句柄上的 `get_config()` / `set_config()` / `edit_config()`。
+
+## 相关
+
+- [Robot 入口](./robot.md)：整机连接、事件与其余入口总览
+- [场景管理 Scenarios](./scenarios.md)：版本化场景库、部署差异预览与原子应用
+- [主机服务 Host](./services/host.md)：`HostMotion*` 与 `HostOrbbecLaunchFile` 完整类型定义
+- [配置 CAS 重试示例](../examples/configuration.md)：整机补丁、单域编辑与 YAML 备份示例
+- [C++ 整机配置 Configuration](../../cpp/reference/configuration.md)

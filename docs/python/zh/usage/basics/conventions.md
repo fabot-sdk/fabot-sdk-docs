@@ -2,7 +2,7 @@
 title: 时间基准与坐标系约定
 status: draft
 owner: fabot-core
-updated: 2026-11-16
+updated: 2026-12-31
 ---
 
 # 时间基准与坐标系约定
@@ -68,7 +68,7 @@ print(tf.position, tf.euler_rpy)     # 与示教/标定值对照，确认轴向�
 ## 时间戳与时基
 
 - 所有 `stamp_ns` 都是**同一条机器人时基**上的时刻，不要与主机 `time.time()` 混用。
-- 相机帧带 `clock_domain` 与 `clock_quality`：跨相机比较时间戳前先确认 `clock_domain` 相同。多相机同步（`robot.skills.camera_sync`）要求同一 `clock_domain`，PTP 锁定状态见 `SyncGroupList.ptp_locked`。
+- 相机帧带 `clock_domain` 与 `clock_quality`：跨相机比较时间戳前先确认 `clock_domain` 相同。多相机同步（`robot.skills.frame_align`）要求同一 `clock_domain`，PTP 锁定状态见 `SyncGroupList.ptp_locked`。
 - 共享内存坐标树快照自带 `clock_domain`；跨时基查询会抛 `FrameClockError`。
 - 需要测「客户端到机器人」的往返时延时用 `robot.ping()`，不要用两个 `stamp_ns` 相减。
 

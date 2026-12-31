@@ -2,7 +2,7 @@
 title: 更新日志
 status: draft
 owner: fabot-core
-updated: 2026-12-25
+updated: 2026-12-31
 ---
 
 # 更新日志
@@ -11,11 +11,120 @@ updated: 2026-12-25
 
 顶栏版本下拉可切换各版本对应的文档；某个历史版本的更新日志只包含到该版本为止的条目。
 
-## 1.2.0-dev
+## 1.2.0-alpha.5 之后（开发中）
 
-2026-12-16 · 当前开发线（站点版本 1.2.0-dev.19，尚未冻结）
+2026-12-31
 
-2026-12-17 追记
+### 新增
+
+- [临时场景](./reference/scenarios.md#enter) 支持按实例申请和释放模块，机载 VR 采集可绑定实例。首次安装自动关联默认场景。
+- [帧对齐](./reference/skills/frame_align.md#framealignconfig) 可手动选择通道、锚点与必选项。录制前检查相机绑定和通道选择。
+- [全身运动](./reference/motion.md#move_joint_trajectory) 新增具名关节轨迹和底座控制。补充控制器目标查询、驱动阻抗状态和夹爪物理位置接口。
+
+### 修复
+
+- 回零按控制器关节顺序核对目标。重复或过期反馈不能确认到达。
+
+## 1.2.0-alpha.5
+
+2026-12-31
+
+### 新增
+
+- [单臂](./reference/arm.md#servo_joint)、[双臂](./reference/arms.md#servo_joint)、[头部](./reference/head.md#servo_joint)、[躯干](./reference/body.md#servo_joint)和[全身](./reference/motion.md#servo_joint)支持 `servo_joint`。
+
+### 修复
+
+- 命令完成后先释放资源再返回回执。
+
+## 1.2.0-alpha.4
+
+2026-12-31
+
+### 新增
+
+- [平台服务](./reference/services/index.md) 统一开放启停与配置，新增媒体、时间同步等五个句柄。录制工作台整合监看、管理和回放。
+- [INEX 监测服务](./reference/services/inex.md) 支持本机配置与状态查询。[单元状态](./reference/manager.md#unit_status) 可返回运行诊断。
+
+### 变更与兼容性
+
+- **破坏性变更**　移除 `camera_sync` 和对齐视图。[录制 6.0](./reference/skills/dataset_record.md) 用 `sources_json` 替代配方。VR 改用 `pico.chassis_source`。模块状态移除 `controllable`，升级前请看[迁移指引](./usage/testing/migration.md)。
+- 络石左右臂均不支持 `get_enable` 和 `set_enable`。即使已有使能反馈，查询、使能和去使能也会在读取反馈或下发命令前被拒绝。
+
+### 修复
+
+- 兼容络石阻抗模式回读值的大小写差异，修复整机包缺少 Python SDK wheel 的问题。
+- 优化运控命令和逐帧订阅。质心计算按同帧关节名匹配，缺少末端位置时跳过该帧。
+- 恢复录制预览和回放中的头部显示。同帧缺少反馈的头部关节只在画面中按零位显示。
+
+## 1.2.0-alpha.3
+
+2026-12-30
+
+### 新增
+
+- [业务和模块控制](./reference/manager.md#workload) 支持按依赖启停、追踪操作和处理暂存。[场景管理](./reference/scenarios.md) 支持嵌套切换、按检查点还原和重新应用。
+- [单臂](./reference/arm.md#move_linear)与[双臂](./reference/arms.md#move_linear)在分体 MOVEJ 模式下支持 `move_linear` 与 `move_circle_ik`。自研底盘支持按当前模式下发速度。
+- [机器人模型](./reference/services/urdf.md) 支持按需读取轻量外观。
+
+### 变更与兼容性
+
+- **破坏性变更**　[录制 3.0](./reference/skills/dataset_record.md) 按数据集直接开录，移除录制会话、标注和任务描述参数。升级时同步更新客户端、控制台和录制工具。
+- [运维命令](../robot-system/operations.md) 按功能分组，控制台随管理服务启动。
+- 帧对齐的移动视图默认关闭，可按需启用。
+
+## 1.2.0-alpha.2
+
+2026-12-30
+
+### 修复
+
+- 补齐双臂控制器链路超时告警的中英文提示。
+
+## 1.2.0-alpha.1
+
+2026-12-29
+
+### 新增
+
+- VR 协议 3.13 增加可用操作提示。
+
+### 变更与兼容性
+
+- **破坏性变更**　[帧对齐](./reference/skills/frame_align.md) 统一通过技能抓取和订阅，移除独立客户端会话。
+
+### 修复
+
+- 修复移动 VR 录制，并在会话缺少语音合成结果时改播 NLP 回答。
+
+## 1.2.0-dev.24
+
+2026-12-29
+
+### 变更
+
+- **破坏性变更**　[普通手柄 2.0](./reference/skills/joystick_teleop.md) 移除会话接口，改用同步 `start()`、`stop()` 和 `status()`。请同步升级 SDK、机器人系统与控制台。
+- **破坏性变更**　[VR 3.11](./reference/skills/vr_teleop.md) 移除 `calibrate` 和 `acquire_control`。使用 `execution_path` 选择跟随，或从预览调用 `request_follow`。会话快照新增移动录制来源。
+
+- **破坏性变更**：[场景管理](./reference/scenarios.md) 移除内置模板，统一为 8 个方法。用 `list` 的 `include_activity` 和 `current` 的 `include_meta` 读取记录和元数据。用 `update` 保存，`remove` 删除，`activate` 的 `start` 选项替代 `manager.apply_and_start`，回执统一由 Manager 的 `result` 查询。场景对象、整机运行态和回执改为数据类，请用属性访问。
+- [数据集录制](./reference/skills/dataset_record.md) 支持 SDK 和 VR 移动操作配方，[帧对齐](./reference/skills/frame_align.md) 新增平面速度样本。
+- Python 依赖更新为 `flatbuffers==25.12.19`，Linux x86_64 默认安装 `iceoryx2==0.10.1`。
+
+### 新增
+
+- 只读运动学服务：[`robot.kinematics` / `robot.services.kinematics`](./reference/services/kinematics.md)，支持 `compute_fk`、`compute_ik`、`get_motion_limits`、`check_collision`、`validate_trajectory` 与 L1 / L2 / L3 可信度判定，不申请控制锁。
+- 模型快照与变更订阅：[`robot.services.urdf`](./reference/services/urdf.md) 升级至 `0.2.0`，新增 `query_manifest`、`model_changed` 通道及 `auto` / `runtime` / `installed` 来源与资源角色；`robot.urdf` 新增 `info()`、按角色 `prefetch()`、`joint_positions()`（含最多 8 级 mimic）与磁盘缓存；整机事件新增 `robot.events.model_changed`；`robot.info().urdf` 新增 `snapshot`、`model_id`、`source`、`execution_mode`、`consistency`、`config_digest`、`complete`。
+- 数据集录制：[`robot.skills.dataset_record`](./reference/skills/dataset_record.md) 新增 `delete_vr_episode`、`discard_current`、`read_frames`（分页回放帧）与 `read_recording`（MCAP 分段读取）；`open_session` 支持 `sources_json` 选择录制子集。
+- 关节阻抗控制：`arm` / `arms` 的 `get_impedance` / `set_impedance` 扩展支持 iNex 双臂（保留驱动刚度）。
+- 机器人系统运维：新增 `fabot motion inex prepare` 管理真机 iNexus 运行环境，见 [机器人系统安装与升级](../robot-system/install.md) 与 [机器人系统运维与本地控制台](../robot-system/operations.md)。
+
+### 变更
+
+- 运控启动配置：[`robot.services.ocs2`](./reference/services/ocs2.md) 的 `launch.vr_route` 新增 `auto` 并成为默认值。
+- 底盘导航前置条件：自研底盘的 `move_pose`、`move_pose_relative` 与 `move_station` 均要求底盘处于 `AUTONOMOUS`，否则返回 `PreconditionFailed`（不自动切换）。
+- 运维命令参数校验：`fabot start/stop/restart` 与 `fabot-admin start/stop/restart` 拒绝 `--unit`、`--follow` 等无关参数（退出码 2）。
+
+### 历史开发线追记（1.2.0-dev.19）
 
 ### 新增
 

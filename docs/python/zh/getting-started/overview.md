@@ -2,7 +2,7 @@
 title: 概述与架构
 status: draft
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
 # 概述与架构
@@ -24,7 +24,7 @@ flowchart LR
 
 能力（Capability）是机器人上的领域功能单元（底盘、机械臂、相机等），以可插拔的方式安装在槽位（Slot）上；SDK 侧为每个槽位提供强类型 Proxy。平台服务（Service）是机器人侧的常驻进程，SDK 可经 `robot.services` 做有限的生命周期与配置操作，见 [服务管理](../usage/configuration/services.md)。技能（Skill）是在多个能力之上组合出的高层语义单元，经 `robot.skills` 访问，见 [技能与扩展](../usage/configuration/skills.md)。
 
-上图的「机器人端控制面」由机器人主机上的一套软件（**机器人系统**）提供，它一般**随机器人一起预装**，应用侧通常不需要自行部署。日常开发只需要 SDK；现场确认版本、启停服务或打开浏览器看状态时，用机器人主机上的 `fabot` 命令与 `fabot console` 本地控制台，见 [机器人系统运维与本地控制台](../../robot-system/operations.md)。需要自行安装、升级或重配机器人系统时，见 [机器人系统安装与升级](../../robot-system/install.md) 与 [机器人系统配置](../../robot-system/config.md)。
+上图的「机器人端控制面」由机器人主机上的一套软件（**机器人系统**）提供，它一般**随机器人一起预装**，应用侧通常不需要自行部署。日常开发只需要 SDK；现场确认版本、启停服务或打开浏览器看状态时，用机器人主机上的 `fabot` 命令与 `fabot open` 本地控制台，见 [机器人系统运维与本地控制台](../../robot-system/operations.md)。需要自行安装、升级或重配机器人系统时，见 [机器人系统安装与升级](../../robot-system/install.md) 与 [机器人系统配置](../../robot-system/config.md)。
 
 ## 快速一瞥
 
@@ -76,16 +76,17 @@ SDK 内置 15 个能力模块的类型化 Proxy，经 `Robot` 的 23 个槽位�
 | `robot.logs` | 结构化日志：实时订阅、自定义上报与冻结。历史查询用 `robot.services.obs_collector.query_logs(...)`，见 [日志、指标与可观测性](../usage/diagnostics/observability.md) |
 | `robot.metrics` | 指标：订阅、SDK 自身计数快照、自定义 gauge / counter / histogram |
 | `robot.frames` | 坐标系查询与变换（`lookup` / `transform` / `transform_points`），不依赖 ROS，见 [坐标系与变换](../usage/data/frames.md) |
-| `robot.align` | 帧对齐客户端会话，与技能 [帧对齐 FrameAlign](../reference/skills/frame_align.md) 配合 |
+| `robot.workload` / `robot.modules` | [业务与模块控制](../reference/manager.md#workload) |
 | `robot.urdf` | `load()` 按需加载当前 URDF（`xml` / `read_asset` / `export_to`）；清单与分块读取见 [模型资源 Urdf](../reference/services/urdf.md) |
 | `robot.info()` | 整机信息 `RobotInfo`：`system_version`、能力槽位、铭牌、物料、接线、模型资源摘要 |
 | `robot.sdk_version` | 本机 SDK 版本（属性）。系统版本读 `robot.info().system_version` |
-| `robot.services` | 平台服务：`ros2`、`obs_collector`、[host](../reference/services/host.md)、[tf](../reference/services/tf.md)、[urdf](../reference/services/urdf.md)、`ocs2`、[`xrt`](../reference/services/xrt.md)。观测存储用 `obs_collector.get_store()`，句柄状态用 `status()`，见 [服务管理](../usage/configuration/services.md) |
+| `robot.services` | 平台服务：`ros2`、`obs_collector`、[host](../reference/services/host.md)、[tf](../reference/services/tf.md)、[urdf](../reference/services/urdf.md)、[kinematics](../reference/services/kinematics.md)、`ocs2`、[`xrt`](../reference/services/xrt.md)、[`inex`](../reference/services/inex.md)、[`media`](../reference/services/media.md)、[`mediamtx`](../reference/services/mediamtx.md)、[`rmw_zenohd`](../reference/services/rmw_zenohd.md)、[`time_sync`](../reference/services/time_sync.md)、[`vr_video`](../reference/services/vr_video.md)。观测存储用 `obs_collector.get_store()`，句柄状态用 `status()`，见 [服务管理](../usage/configuration/services.md) |
 | `robot.environments` | 运行环境 `environments.ros2`（domain / 通信设置），只读写配置，见 [服务管理](../usage/configuration/services.md) |
-| `robot.skills` | 六个技能：`camera_sync`、[frame_align](../reference/skills/frame_align.md)、`voice_aiui`、[`joystick_teleop`](../reference/skills/joystick_teleop.md)、[`vr_teleop`](../reference/skills/vr_teleop.md)、[`dataset_record`](../reference/skills/dataset_record.md)，见 [技能与扩展](../usage/configuration/skills.md) |
-| `robot.scenarios` | 场景库与部署预览，见 [Robot 入口](../reference/robot.md#scenarios) |
+| `robot.skills` | 五个技能：[frame_align](../reference/skills/frame_align.md)、`voice_aiui`、[`joystick_teleop`](../reference/skills/joystick_teleop.md)、[`vr_teleop`](../reference/skills/vr_teleop.md)、[`dataset_record`](../reference/skills/dataset_record.md)，见 [技能与扩展](../usage/configuration/skills.md) |
+| `robot.scenarios` | 版本化场景库与受确认部署，见 [场景管理 Scenarios](../reference/scenarios.md) |
+| `robot.manager` | 监督摘要、在线会话、单单元与整机部署控制，见 [监督与部署 Manager](../reference/manager.md) |
 | `robot.strategies` | 策略 `recovery_strategy`（急停恢复相关配置） |
-| `robot.configuration` | 整机配置的读取与下发（`get()` / `apply()`），见 [配置管理](../usage/configuration/configuration.md) |
+| `robot.configuration` | 整机配置的读取与下发（`get()` / `apply()`），见 [整机配置 Configuration](../reference/configuration.md) 与 [配置管理](../usage/configuration/configuration.md) |
 | `robot.connection` | 连接状态查询与订阅（`is_connected()` / `subscribe()`），见 [连接与生命周期](../usage/basics/connection.md) |
 | `robot.status()` | 整机快照 `RobotStatus`：原运行态 `mode` / `health` / `root_causes` / `domains`，以及槽位状态袋，见 [状态、故障与生命周期](../usage/data/status-faults.md) |
 | `robot.faults()` | 按槽位聚合的故障快照 `RobotFaults` |
@@ -98,7 +99,7 @@ SDK 内置 15 个能力模块的类型化 Proxy，经 `Robot` 的 23 个槽位�
 | 术语 | 含义 |
 |------|------|
 | Capability | 能力，一个可被调用的领域功能单元（如 IO、底盘、机械臂） |
-| Skill | 技能，跨多个能力组合出的高层语义单元（如多相机同步、帧对齐、语音语义、手柄 / VR 遥操作、数据集录制） |
+| Skill | 技能，跨多个能力组合出的高层语义单元（如帧对齐、语音语义、手柄 / VR 遥操作、数据集录制） |
 | Service | 平台服务，机器人侧的常驻进程，SDK 只做生命周期与配置操作 |
 | Command | 命令，一次同步请求-响应的调用 |
 | Operation | 操作，长时运行的可取消任务（如导航、轨迹、语音采集） |
@@ -138,6 +139,6 @@ SDK 抛出的协议错误统一是 `FabotError` 的子类，携带 `code`（诊�
 - [入门教程](./quickstart.md)：跑通第一个 Python 程序
 - [第一个 C++ 程序](../../cpp/getting-started/quickstart.md)：建 CMake 工程并连机器人
 - [常规操作](../usage/index.md)：连接、命令与长时操作、事件与通道、状态与故障、日志与指标、坐标系、配置、错误、文本目录、Mock
-- [机器人系统运维与本地控制台](../../robot-system/operations.md)：`fabot` 命令、`fabot console` 界面、服务启停
+- [机器人系统运维与本地控制台](../../robot-system/operations.md)：`fabot` 命令、`fabot open` 界面、服务启停
 - [Python API 参考](../index.md)：Robot 入口、文本目录、通用类型、15 个能力模块，以及技能与平台服务的完整接口
 - [C++ API 参考](../../cpp/reference/index.md)：`fabot::Robot` 门面、核心类型、按域合并的能力页、Mock 与两套 SDK 的差异

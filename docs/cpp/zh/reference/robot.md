@@ -1,12 +1,12 @@
 ---
-title: Robot 门面
+title: Robot 入口
 status: draft
 description: fabot::Robot 的完整接口：connect 重载（含按槽位混用 Mock）、from_backend 与 mock、23 个槽位访问器、急停 / 日志 / 指标 / 事件 / 配置 / 连接入口，以及 status、info、故障、模型、帧对齐、场景库、监督单元、自检与 wait_ready。
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
-# Robot 门面
+# Robot 入口
 
 `fabot::Robot` 是 C++ SDK 的产品入口，对应 Python 的 `fabot.Robot`。它可移动、不可拷贝，定义在 `<fabot/robot.hpp>`。
 
@@ -40,10 +40,10 @@ robot.close();
 | `<slot>()` | 23 个槽位访问器 | 返回对应 Proxy 引用，见下表 |
 | `estop()` / `logs()` / `metrics()` / `events()` / `manager()` | 整机域入口 | 见 [域入口](#域入口) |
 | `configuration()` / `connection()` | 配置与连接 | `configuration().get()` / `apply()`，见 [域入口](#域入口) |
-| `services()` / `environments()` / `skills()` / `strategies()` | 平台入口 | `strategies().recovery_strategy()` 是策略入口，见 [技能、服务与类型化配置](./services/index.md) |
+| `services()` / `environments()` / `skills()` / `strategies()` | 平台入口 | 见 [技能概览](./skills/index.md) 与 [平台服务概览](./services/index.md) · [`robot.services().inex()`](./services/inex.md)、[`media`](./services/media.md)、[`mediamtx`](./services/mediamtx.md)、[`rmw_zenohd`](./services/rmw_zenohd.md)、[`time_sync`](./services/time_sync.md)、[`vr_video`](./services/vr_video.md) |
 | `frames()` | 坐标系 | 返回 `fabot::FrameSystem&`，见 [坐标系](./frames.md) |
-| `align()` | 帧对齐会话 | 返回 `fabot::AlignSession&`，见 [域入口](#align) |
 | `urdf()` | 模型 | 返回 `UrdfClient`，见 [域入口](#urdf) |
+| `kinematics()` | 运动学 | 返回 `services().kinematics()`，只读 FK/IK 与轨迹预演，见 [运动学服务](./services/kinematics.md) |
 | `scenarios()` | 场景库 | 返回 `Robot::Scenarios`，见 [域入口](#scenarios) |
 | `status()` | Command | 运行态加部分槽位状态袋，`RobotStatus` |
 | `info(timeout)` | Command | `RobotInfo`，系统版本在 `system_version` |
@@ -165,11 +165,14 @@ const auto live = robot.left_gripper().get_opening();
 | `robot_state_changed()` | `fabot.robot.state_changed` |
 | `registry_changed()` | `fabot.registry.changed` |
 | `config_changed()` | `fabot.config.changed` |
+| `operation_changed()` | `fabot.operation.changed` |
+| `workload_changed()` | `fabot.workload.changed` |
 | `service_state_changed()` | `fabot.service.state_changed` |
 | `faults_changed()` | `fabot.faults.changed` |
 | `reset_pressed()` | `fabot.reset.pressed`，整机复位按钮长按 |
 | `sdk_connected()` | `fabot.sdk.connected` |
 | `sdk_disconnected()` | `fabot.sdk.disconnected` |
+| `model_changed(callback)` | 订阅 `fabot_urdf.model_changed` 通道，回调收到 `Result<urdf_service::ModelChanged>` |
 
 上面从 `estop_changed()` 起的入口返回类型化事件流，各自有 `subscribe(callback)`，回调收到 `Result<TypedEvent>`。`reset_pressed()` 的事件是 `fabot::client::ResetPressedEvent`：`header` 加上 `reset_pressed.chip`（`std::string`）和 `reset_pressed.line`（`std::uint32_t`）。
 
@@ -177,107 +180,31 @@ const auto live = robot.left_gripper().get_opening();
 
 ### strategies
 
-`strategies().recovery_strategy()` 返回恢复策略句柄。这里只写访问方式，见 [技能、服务与类型化配置](./services/index.md)。
+`strategies().recovery_strategy()` 返回恢复策略句柄。这里只写访问方式，见 [平台服务概览](./services/index.md)。
 
 ### urdf
 
-`urdf()` 返回 `UrdfClient`。`load()` 按需加载当前机器人模型，得到 `UrdfModel`：`xml`（`std::string` 成员）、`read_asset(uri)`（`std::vector<std::uint8_t>`）、`export_to(directory)`（写出到新建或空白目录，返回 `robot.urdf` 的路径）。模型上还有 `hash` 与 `asset_paths`。清单和按块读资源也可以走 `robot.services().urdf()` 的 `get_manifest()` / `read_resource()`，见 [URDF 服务](./services/urdf.md)。
+`urdf()` 返回 `UrdfClient`。`info(UrdfOptions)` 只读模型清单（`UrdfManifest`）；`load(UrdfOptions)` 固定模型快照并加载 XML（支持 `source`、磁盘缓存 `cache_dir`、`cache_bytes`、`max_bytes`、`timeout`、`cancel` 共享原子标志与 `prefetch_roles`），返回继承自 `UrdfManifest` 的 `UrdfModel`，提供 `xml`、`asset_paths`、`read_asset(uri)`、`prefetch(roles, max_concurrency)`、`joint_positions(slot, positions)`（展开最多 8 级 mimic）与 `export_to(directory)`。变更通知请调用 `robot.events().model_changed(callback)`。底层服务见 [模型服务 Urdf](./services/urdf.md)。
 
-### align
+### kinematics
 
-`align()` 返回 `fabot::AlignSession&`，是帧对齐会话。视图语义见 [帧对齐](./skills/frame_align.md)。主要方法：
-
-| 方法 | 说明 |
-|------|------|
-| `views(refresh = false)` | `std::vector<AlignViewRecipe>` |
-| `capture(view_id = {}, wait_for_fresh = true, timeout = 2000ms)` | 返回 `AlignedBundle`；也有收 `AlignCaptureOptions` 的重载 |
-| `bundles(view_id, on_bundle, period = 30ms)` | 连续输出；也有只传回调的重载 |
-| `read_stream(slot, stream, pod, meta = nullptr)` | 模板，把一次读取写入 `pod`，返回 `align::ReadStatus` |
-| `wait_anchor(slot, timeout = 5000ms, stream = "color")` | 等到该槽位发布新锚点帧，返回 `bool`；超时单位是毫秒 |
-| `snapshot(view_id = {}, max_tensor_bytes = 0, max_image_width = 0)` | 返回 `AlignedBundle` |
-| `diagnostics(view_id = {})` | 返回 `std::vector<AlignViewDiagnostics>` |
-| `reset_diagnostics(view_id = {})` | 返回 `bool` |
-
-旧名 `capture_aligned` 已改为 `capture`。技能侧改名见 [帧对齐](./skills/frame_align.md)。
+`kinematics()` 返回 `services().kinematics()` 引用，提供只读正逆运动学、限位、碰撞与轨迹预演（`compute_fk`、`compute_ik`、`get_motion_limits`、`check_collision`、`validate_trajectory`），不请求控制锁，详见 [运动学服务 Kinematics](./services/kinematics.md)。
 
 ### scenarios
 
-`scenarios()` 返回 `Robot::Scenarios`。超时类型是 `std::chrono::milliseconds`，默认空即用客户端缺省。Mock 连接上这些调用会失败。
-
-| 方法 | 返回 | 说明 |
-|------|------|------|
-| `list(timeout)` | `Library` | 场景与模板清单 |
-| `inventory(timeout)` | `Inventory` | 当前模块与可选项 |
-| `module_config(key, adapter, timeout)` | `Values` | 某个模块键的配置 |
-| `catalog(timeout)` | `Catalog` | 开关、字段、特性与依赖 |
-| `current(timeout)` | `State` | 当前部署状态 |
-| `get_template(id, timeout)` | `Scene` | 读模板 |
-| `create_from_template(id, name, timeout)` | `Scene` | 按模板建场景 |
-| `get(scene, timeout)` | `Scene` | 按 `Reference`（`id` / `version`）读场景 |
-| `save(scene, timeout)` | `Scene` | 保存场景 |
-| `erase(scene, timeout)` | `std::uint64_t` | 删除场景，返回修订号。对应 Python 的 `delete` |
-| `preview(scene, timeout)` | `Plan` | 预览场景部署 |
-| `preview_system(current, values, modules, immediate, timeout)` | `Plan` | 预览直接改系统 |
-| `preview_restore(timeout)` | `Plan` | 预览恢复 |
-| `apply(plan, request_id, timeout, confirm_empty)` | `Receipt` | 确认预览计划 |
-| `result(request_id, timeout)` | `Receipt` | 按请求 id 取回执 |
-
-`Library` 含 `generation`、`scenes`、`templates`。`Scene` 含 `id` / `version` / `name` / `values` / `inherited`，以及可空的 `base` / `modules` 与 `template_id`。`Plan` 含 `token`、`conflicts`、`blocked`、`confirm_empty` 等。`Receipt` 含 `request_id`、`revision`、可空的 `scene` 与 `runtime`。
+通过 [场景管理](./scenarios.md) 查询（`list`、`current`、`get`）、编辑（`create`、`update`、`remove`）和切换部署（`activate`、`restore`）。需要非 Mock 连接。
 
 ### manager
 
-`manager()` 查询监督单元状态，并对该单元或整机部署做启停。集成时通常先读状态。
+业务和模块控制见 [workload 与 modules](./manager.md#workload)。整机事件新增 `operation_changed` 和 `workload_changed`，分别通知操作进度与业务状态变化。
 
-| 方法 | 返回 | 说明 |
-|------|------|------|
-| `snapshot(timeout = {})` | `fabot::client::ManagerSnapshot` | 监督单元摘要 |
-| `sdk_sessions(timeout = {})` | `fabot::client::SdkSessions` | 当前在线 SDK 会话 |
-| `status(unit_id)` | `Result<fabot::client::ManagerUnitState>` | 一个单元的观测状态 |
-| `start` / `stop` / `restart` / `reload(unit_id)` | `Result<void>` | 控制该单元 |
-| `start()` / `stop()` / `restart()` | `Scenarios::Receipt` | 控制整机部署；也可传 `RuntimeOptions` |
-| `reprobe(unit_id)` | `Result<bool>` | 重新探测；值为该单元是否 ready |
-| `runtime(timeout)` | `Scenarios::RuntimeState` | 整机部署运行态 |
-| `apply_and_start(plan, request_id, timeout, confirm_empty)` | `Scenarios::Receipt` | 确认场景预览并启动 |
-| `result(request_id, timeout)` | `Scenarios::Receipt` | 按请求 id 取回执 |
-
-`ManagerSnapshot` 含 `manager_instance_id`、`estop_asserted`、`estop_revision`、`active_estop_sources`、`registered_nodes`、`registered_instances`、`pending_nodes`。`ManagerUnitState` 含 `observed`（`ManagerUnitPhase`：`Unknown` / `Starting` / `Ready` / `Stopping` / `Stopped` / `Failed`）、`desired_running`（`bool`）、`pid`（`std::int32_t`）。
-
-`sdk_sessions(timeout)` 的 `timeout` 为 `0` 时使用 `ClientOptions` 的 `resolve_timeout`。这是阻塞调用，不能在事件回调线程里调用。失败抛 `fabot::client::SdkError`。`SdkSessions` 的成员是 `manager_instance_id`、`revision`、`sampled_at_us`、`capacity`、`sessions`、`self_session_id`（`std::optional<std::string>`，本客户端的 `session_id`；列表里没有本客户端时为空）。`SdkSession` 在身份字段之外还有 `client_ip`（`std::optional<std::string>`）、`last_seen_at_us`（`std::uint64_t`）、`lease_remaining_ms`（`std::uint32_t`）。身份字段是 `session_id`、`client_instance_id`、`client_id`、`sdk_version`、`sdk_language`、`runtime`、`client_type`、`app_name`、`app_version`、`transport`、`ip_source`、`endpoint`、`connected_at_us`。`app_name` 与 `app_version` 是 `std::optional<std::string>`。`self_session_id` 取 `client_instance_id` 与本客户端相同的那一行。
+`manager()` 返回 `Robot::Manager`，提供监督摘要（`snapshot`）、在线 SDK 会话（`sdk_sessions`）、返回 `Result<T>` 的单单元控制（`status` / `start` / `stop` / `restart` / `reload` / `reprobe`）以及整机部署启停（`runtime` / `start` / `stop` / `restart` / `result`）。完整方法与结构体定义见 [监督与部署 Manager](./manager.md)。
 
 观测存储快照不在 `Robot` 上，用 `robot.services().obs_collector().get_store(timeout = 10000ms)`，返回 `fabot::obs_collector::ObsStore`。字段见 [日志、指标与可观测性](../usage/diagnostics/observability.md)。
 
 ### configuration
 
-| 方法 | 说明 |
-|------|------|
-| `get()` | 读整机配置，返回 `RobotConfig` |
-| `apply(patch)` | 提交改动。`patch` 带有读到的 `revision` 且与当前不一致时失败 |
-| `motion().plan` / `settings` / `stage` / `apply` | 运控设置，转到 `services().host()` 的 `motion_plan` / `motion_settings` / `motion_stage` / `motion_apply` |
-| `camera().orbbec_launch_files` | 查询 Orbbec launch 文件，转到 `services().host().orbbec_launch_files` |
-
-先 `get()`，改完再 `apply(patch)`。`RobotConfig` 自带 `revision`。各域的强类型写法见 [配置管理](../examples/configuration.md)。
-
-`motion()` 与 `camera()` 把参数原样转到主机服务，调用哪一边都是同一次主机调用：
-
-| 配置入口 | 转到 |
-|----------|------|
-| `configuration().motion().plan(...)` | `services().host().motion_plan(...)` |
-| `configuration().motion().settings(...)` | `services().host().motion_settings(...)` |
-| `configuration().motion().stage(...)` | `services().host().motion_stage(...)` |
-| `configuration().motion().apply(...)` | `services().host().motion_apply(...)` |
-| `configuration().camera().orbbec_launch_files(...)` | `services().host().orbbec_launch_files(...)` |
-
-运控侧停着时也可以经这里准备并提交运控设置。相机入口用来在绑定相机槽位之前列出 Orbbec launch 文件。签名、默认超时和 `HostMotion*` 字段见 [主机服务](./services/host.md)。常用重载：
-
-```cpp
-auto plan = robot.configuration().motion().plan();          // HostMotionPlan，默认 5000 ms
-auto settings = robot.configuration().motion().settings();  // HostMotionSettings，默认 5000 ms
-auto applied = robot.configuration().motion().apply(
-    manager_instance_id, revision, stage_id);               // HostMotionApplied，默认 20000 ms
-auto files = robot.configuration().camera().orbbec_launch_files();
-```
-
-`stage` 的字段重载是 `stage(manager_instance_id, revision, fields, stage_id = "", profile_json = "", timeout = 10000ms)`，返回 `HostMotionSettings`。`orbbec_launch_files()` 的便捷重载返回 `std::vector<std::unique_ptr<fabot::host_service::HostOrbbecLaunchFile>>`，默认超时 5000 ms；每项有 `path` 与 `camera_name`。主机服务上还有接受请求对象的重载，这里同样转过去。
+`configuration()` 返回 `Robot::Configuration`，提供基于 `revision` 乐观锁（CAS）的 `get()` / `apply(patch)`（`RobotConfig` / `SlotBinding` 及技能/服务/策略开关），以及直接转发至主机服务的 `configuration().motion()`（`plan` / `settings` / `stage` / `apply`）与 `configuration().camera()`（`orbbec_launch_files`）。完整接口与类型定义见 [整机配置 Configuration](./configuration.md)。
 
 ### connection
 
@@ -302,7 +229,7 @@ auto files = robot.configuration().camera().orbbec_launch_files();
 
 `slots` 是 `SlotStatuses`：`generation` / `revision`，以及可空的 `power_1` / `power_2` / `head_camera` / `chest_camera` / `waist_camera` / `left_wrist_camera` / `right_wrist_camera` / `screen` / `voice` / `lift`。`entries` 是 `std::vector<fabot::client::RobotStatusEntry>`，每行有 `slot_id` / `capability_id` / `status`。运行态的 `revision` 在 `RobotStatus` 自身上，状态袋文档的修订号在 `slots.revision`。
 
-`RobotInfo::capabilities` 的值是 `CapabilityInfo`（`type` 与 `identity`）。`Nameplate` 必有 `version` / `id` / `manufacturer` / `model` / `serial`，其余铭牌字段为 `std::optional`。`UrdfInfo` 是 `path`（可空）与 `hash`；`XacroInfo` 是 `path`；`MeshInfo` 是 `dirs`。
+`RobotInfo::capabilities` 的值是 `CapabilityInfo`（`type` 与 `identity`）。`Nameplate` 必有 `version` / `id` / `manufacturer` / `model` / `serial`，其余铭牌字段为 `std::optional`。`UrdfInfo` 含 `path`（可空）、`hash`、`snapshot`、`model_id`、`source`、`execution_mode`、`consistency`、`config_digest`、`complete`；`XacroInfo` 是 `path`；`MeshInfo` 是 `dirs`。
 
 ```cpp
 const auto status = robot.status();
@@ -324,7 +251,10 @@ std::cout << robot.info().system_version << ' '
 
 ## 相关
 
+- [整机配置 Configuration](./configuration.md)：`RobotConfig` / `SlotBinding` 与运控/相机转发入口
+- [场景管理 Scenarios](./scenarios.md)：版本化场景库与两阶段确认部署
+- [监督与部署 Manager](./manager.md)：监督摘要、在线会话与单单元/整机启停
 - [核心类型](../usage/basics/commands-operations.md)：`Result`、Operation、Channel 与超时
 - [核心类型与枚举](./types.md)：`RobotState`、`RobotStatus`、`RobotFaults` 的字段
 - [坐标系](./frames.md)：`frames()` 的方法
-- [技能、服务与类型化配置](../usage/configuration/services.md)：`services()` / `skills()` / `strategies()`
+- [平台服务管理](../usage/configuration/services.md)：`services()` / `skills()` / `strategies()`

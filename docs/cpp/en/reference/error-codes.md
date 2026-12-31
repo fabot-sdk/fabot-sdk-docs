@@ -1,14 +1,14 @@
 ---
 title: Diagnostic Codes
 status: draft
-description: C++ SDK diagnostic codes — the 32-bit FabotError.code layout, ErrorCategory classification, how to look up text, and what replaces Python's Catalogs on the C++ side.
+description: C++ SDK diagnostic codes — the 32-bit FabotError.code layout, ErrorCategory classification, reading codes in C++, and rendering text with fabot::Catalogs and format_diagnostic.
 owner: fabot-core
-updated: 2026-12-17
+updated: 2026-12-30
 ---
 
 # Diagnostic Codes
 
-C++ and Python share one set of 32-bit diagnostic codes. C++ has no localized text catalog like `Catalogs`, but the codes themselves, their bit layout and the way you look up text are the same.
+C++ and Python share one set of 32-bit diagnostic codes. C++ also ships `fabot::Catalogs` and `fabot::format_diagnostic` for localized rendering; the bit layout and handling rules are identical on both sides.
 
 ## Code layout
 
@@ -70,7 +70,9 @@ On the application side, log `code` verbatim — it is the stable identifier —
 | `Canceled` | Canceled by the caller; not a fault |
 | `Internal` | Capture the full code and context, report to support |
 
-## See also
+`0x010E0005` identifies an unsupported operation. The code alone cannot identify the arm model. For [arm enable](./arm.md#get_enable) queries and changes, the remote condition `rokae_arm_enable_unsupported` identifies a Rokae driver restriction. Retrying will not help.
+
+## See Also
 
 - [Error Handling](../usage/diagnostics/errors.md): the full error model and retry patterns
 - [Python Diagnostic Codes](../../python/reference/error-codes.md): the code table and text

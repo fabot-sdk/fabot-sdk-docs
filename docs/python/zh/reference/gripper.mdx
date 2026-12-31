@@ -1,9 +1,9 @@
 ---
 title: 夹爪 Gripper
 status: draft
-description: 夹爪能力参考：归一化开合度、关节采样、速度与力上限、加速度/jerk/缺省时长、伺服与两段运动 Operation。槽位 robot.left_gripper 与 robot.right_gripper 共用一套 API。运动占用资源 gripper（queue），没有默认服务端时限。
+description: 夹爪能力参考：归一化开合度、关节采样、速度与力上限、加速度/jerk/缺省时长、伺服与三种运动 Operation。槽位 robot.left_gripper 与 robot.right_gripper 共用一套 API。运动占用资源 gripper（queue），没有默认服务端时限。
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,13 +14,13 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="gripper"
   slots={['robot.left_gripper', 'robot.right_gripper']}
   domain="motion"
-  version="1.1.0"
+  version="1.2.0"
   resource="gripper (queue)"
   importPath="from fabot.capabilities.gripper import JointMove, OpeningMove"
   summary="单自由度二指夹爪：读取开合度与关节，设置速度、力、加速度、jerk 与缺省时长，伺服或按开合度/关节做长时运动。左右夹爪 API 相同、资源锁各自独立。"
   traits={[
-    { label: '14 Commands', kind: 'command' },
-    { label: '2 Operations', kind: 'operation' },
+    { label: '15 Commands', kind: 'command' },
+    { label: '3 Operations', kind: 'operation' },
     { label: '2 Channels', kind: 'channel' },
     { label: '无 status()', kind: 'neutral' },
   ]}
@@ -28,13 +28,13 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
 
 ## 核心概念与工作模型
 
-左右夹爪（`robot.left_gripper` / `robot.right_gripper`）各有一把 `gripper` 锁，可以同时动；同一只夹爪上的运动按提交顺序排队。读命令、限值命令和伺服不进这把锁。
+左右夹爪（`robot.left_gripper` / `robot.right_gripper`）各有一把 `gripper` 锁，可以同时动；同一只夹爪上的运动按提交顺序排队。伺服需要对应夹爪资源，读取和限值命令不占锁。
 
 ```mermaid
 flowchart LR
     Read["开合度、关节与限值\nCommand · 无锁"] --> Act["夹爪执行器"]
-    Servo["servo_opening / servo_joint\nCommand · 无锁"] --> Act
-    Motion["move_opening / move_joint\nOperation"] --> Queue["资源锁 gripper（queue）"]
+    Servo["servo_opening / servo_joint / servo_position\nCommand · gripper"] --> Act
+    Motion["move_opening / move_joint / move_position\nOperation"] --> Queue["资源锁 gripper（queue）"]
     Queue --> Act
     Act --> Streams["opening / joint 通道"]
 ```
@@ -74,23 +74,25 @@ with Robot.connect() as robot:
 
 ### 开合、关节与限值
 
-| 入口 | 类型 | 默认超时 | 说明 |
-|------|------|----------|------|
-| [`get_opening`](#get_opening) | <ApiBadge kind="command" /> | `1000 ms` | 当前开合度，`Float64` 解包为 `float` |
-| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | 关节采样 [`JointState`](./types.md) |
-| [速度与力上限](#限值读写) | <ApiBadge kind="command" /> | `8000 ms` | `get`/`set` `_velocity_limit` 与 `_force_limit` |
-| [加速度、jerk 与缺省时长](#限值读写) | <ApiBadge kind="command" /> | `1000 ms` | 其余三对标量读写 |
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`get_opening`](#get_opening) | <ApiBadge kind="command" /> | `1000 ms` | — | 当前开合度，`Float64` 解包为 `float` |
+| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | — | 关节采样 [`JointState`](./types.md) |
+| [速度与力上限](#限值读写) | <ApiBadge kind="command" /> | `8000 ms` | — | `get`/`set` `_velocity_limit` 与 `_force_limit` |
+| [加速度、jerk 与缺省时长](#限值读写) | <ApiBadge kind="command" /> | `1000 ms` | — | 其余三对标量读写 |
 
 ### 伺服、运动、通道与事件
 
-| 入口 | 类型 | 超时 / 时限 | 资源锁 | 说明 |
-|------|------|-------------|--------|------|
-| [`servo_opening`](#servo_opening) | <ApiBadge kind="command" /> | `timeout_ms=1000` | — | 一次开合度目标，返回生效值 |
-| [`servo_joint`](#servo_joint) | <ApiBadge kind="command" /> | `timeout_ms=1000` | — | 一次关节目标，返回 `list[float]` |
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`servo_opening`](#servo_opening) | <ApiBadge kind="command" /> | `timeout_ms=1000` | `gripper` | 一次开合度目标，返回生效值 |
+| [`servo_joint`](#servo_joint) | <ApiBadge kind="command" /> | `timeout_ms=1000` | `gripper` | 一次关节目标，返回 `list[float]` |
 | [`move_opening`](#move_opening) | <ApiBadge kind="operation" /> | 无 `default_timeout_ms` | `gripper` | 归一化开合度运动 |
 | [`move_joint`](#move_joint) | <ApiBadge kind="operation" /> | 无 `default_timeout_ms` | `gripper` | 单关节目标，长度必须为 1 |
 | [`opening`](#opening) / [`joint`](#joint) | <ApiBadge kind="channel" /> | — | — | 开合度流与关节流 |
 | [`fault_changed`](#事件) / [`lifecycle_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 无模块专属事件 |
+| [`servo_position`](#servo_position) | <ApiBadge kind="command" /> | `1000 ms` | `gripper` | 按实际关节单位发送夹爪位置 |
+| [`move_position`](#move_position) | <ApiBadge kind="operation" /> | — | gripper | 按实际关节单位移动夹爪并等待到达 |
 
 ## 代理属性
 
@@ -100,7 +102,7 @@ with Robot.connect() as robot:
 |------|------|------|
 | `side` | `str` | 侧别，`"left"` 或 `"right"` |
 
-## 方法与操作
+## 方法
 
 > `*` 之后只能按关键字传入。写命令返回控制器裁剪后的生效值。
 
@@ -126,7 +128,7 @@ get_opening(*, timeout_ms: int = 1000) -> float
 get_joint(*, timeout_ms: int = 1000) -> JointState
 ```
 
-**返回**：[`JointState`](./types.md)（`positions` / `velocities` / `efforts` / `stamp_ns`）
+**返回**：[`JointState`](./types.md)（`names` / `positions` / `velocities` / `efforts` / `stamp_ns`）
 
 ### 限值读写
 
@@ -156,7 +158,7 @@ force = robot.left_gripper.get_force_limit()
 
 <ApiMetaBar kind="command" timeout="1000 ms" />
 
-下发一次开合度目标，返回生效值。不占用 `gripper` 锁，也不建立持续会话。
+下发一次开合度目标，返回生效值。本次调用占用 `gripper` 资源，不建立持续会话。
 
 ```python
 servo_opening(value: float, *, timeout_ms: int = 1000) -> float
@@ -199,6 +201,8 @@ servo_joint(values: list[float], *, timeout_ms: int = 1000) -> list[float]
 :::
 
 #### move_opening
+
+取消、急停或停用后，旧目标失效。到位和堵转判定均需要本侧两次独立的新反馈。
 
 <ApiMetaBar kind="operation" resource="gripper · queue" cancellable />
 
@@ -249,6 +253,24 @@ move_joint(
 | `target` | `Doubles` | <ApiBadge kind="required" /> | `values` 长度必须为 1；也可直接传 `list[float]` |
 
 **返回**：`MoveJointOperation`。请求体见 [`JointMove`](#jointmove)。
+
+### 控制器目标与运动接口
+
+#### servo_position
+
+1.2.0-alpha.5 之后的开发版本 · 按实际关节单位发送夹爪位置。可写回 `get_joint()` 的实测位置，须在模型行程内。`servo_joint` 仍使用归一化值。
+
+```python
+servo_position(value: float, *, timeout_ms: int = 1000) -> float
+```
+
+#### move_position
+
+1.2.0-alpha.5 之后的开发版本 · 按实际关节单位移动夹爪并等待到达。容差与目标同单位。`move_joint` 仍使用归一化值。
+
+```python
+move_position(target: float, *, tolerance: float = 0.0, wait_timeout: float = 0.0) -> MovePositionOperation
+```
 
 ## 数据通道
 
@@ -333,7 +355,7 @@ with robot.left_gripper.opening(qos_profile="latest") as ch:
 
 | 资源 | 策略 | 占用成员 | 不占资源 |
 |------|------|----------|----------|
-| `gripper` | `queue` | `move_opening`、`move_joint` | 全部 Command，含两次伺服和全部限值读写 |
+| `gripper` | `queue` | `move_*` / `servo_opening` / `servo_joint` / `servo_position` | 其他命令与通道 |
 
 左右夹爪各持有自己的 `gripper` 锁。同一只夹爪上后到的运动排队，可用 `cancel()` 取消。
 

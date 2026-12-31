@@ -1,0 +1,350 @@
+---
+title: Manager
+status: draft
+description: Python supervisor control reference — all 13 robot.manager methods covering supervisor snapshot, online SDK sessions, single-unit control (status / start / stop / restart / reload / reprobe), and whole-deployment lifecycle (runtime / result).
+owner: fabot-core
+updated: 2026-12-31
+---
+
+import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
+
+# Manager
+
+<ApiHeader
+  id="manager"
+  slots={['robot.manager']}
+  domain="core"
+  version="1.2.0"
+  importPath="from fabot import ManagerUnitState; from fabot.core import SdkSessions, SdkSession"
+  summary="Inspect supervisor state and online sessions, control units or the entire deployment, and retrieve receipts by request ID."
+  traits={[
+    { label: '13 Methods', kind: 'command' },
+    { label: 'Unit / Deployment Overloads', kind: 'overload' },
+    { label: 'Session Audit', kind: 'neutral' },
+    { label: 'No Channels', kind: 'neutral' },
+  ]}
+/>
+
+## Core Concepts & Working Model
+
+`robot.manager` exposes the robot supervisor control surface. Integrations typically read status first (`snapshot()`, `status(unit_id)`, `runtime()`, `sdk_sessions()`) before issuing lifecycle actions.
+
+```mermaid
+flowchart LR
+    Diag["snapshot() / sdk_sessions()\\nCheck e-stop latch, node counts & active clients"] --> Scope{"Control scope"}
+    Scope -->|"Single supervised unit"| Unit["status / start / stop / restart\\nreload / reprobe(unit_id)"]
+    Scope -->|"Whole deployment"| Whole["runtime() / start() / stop() / restart()"]
+    Whole --> Receipt["result(request_id)\\nIdempotent receipt lookup"]
+```
+
+- **Single-Unit vs. Whole-Deployment Overloads**: `start`, `stop`, and `restart` select scope based on whether a positional `unit_id: str` is provided. Passing `unit_id` controls one supervised unit and returns `None` (`request_id` and `timeout_ms` are disallowed in that form). Omitting `unit_id` (keyword-only form) controls the whole deployment and returns a receipt `ScenarioReceipt`.
+- **Unit Validation & Timeouts**: `unit_id` must match `[A-Za-z0-9_.:-]{1,128}` (otherwise `ValueError`). Missing units raise `LookupError`; unauthorized calls raise `PermissionError`. `status` / `start` / `reprobe` default to `5000 ms`, while `stop` / `restart` / `reload` default to `25000 ms`.
+- **Blocking & Thread Safety**: All calls block on RPC and must not be invoked from an event or channel callback thread (doing so raises `ClientThreadError`).
+
+## Quick Start
+
+```python
+from fabot import Robot
+
+with Robot.connect("127.0.0.1", 7557) as robot:
+    # 1. Inspect supervisor summary and active SDK sessions
+    snap = robot.manager.snapshot()
+    print("manager:", snap.manager_instance_id, "nodes:", snap.registered_nodes)
+
+    sessions = robot.manager.sdk_sessions()
+    print("online clients:", len(sessions.sessions), "self:", sessions.self_session_id)
+
+    # 2. Read whole-deployment runtime state
+    rt = robot.manager.runtime()
+    print("phase:", rt.phase, "ready:", rt.ready, "/", rt.required)
+
+    # 3. Query an individual supervised unit
+    st = robot.manager.status("fabot_host")
+    print("fabot_host:", st.observed, "pid:", st.pid)
+```
+
+## API Quick Index
+
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`workload`](#workload) / [`modules`](#modules) | <ApiBadge kind="property" /> | — | — | Workload and slot controls |
+| [`unit_status`](#unit_status) | <ApiBadge kind="command" /> | Client default | — | Inspect unit state |
+| [`restart_unit`](#restart_unit) | <ApiBadge kind="command" /> | Client default | — | Restart the entire unit |
+| [`reload_unit`](#reload_unit) | <ApiBadge kind="command" /> | Client default | — | Reload the unit |
+| [`snapshot`](#snapshot) | <ApiBadge kind="command" /> | Client default (`0`) | — | Read manager instance, e-stop latch, and node/instance counts |
+| [`sdk_sessions`](#sdk_sessions) | <ApiBadge kind="command" /> | `resolve_timeout_ms` (`0`) | — | List online SDK sessions and identify this client's session |
+| [`status`](#status) | <ApiBadge kind="command" /> | `5000 ms` | — | Read observed phase, desired state, and PID of one unit |
+| [`start`](#start) | <ApiBadge kind="command" /> | `5000 ms` / Client default | — | Start one supervised unit (`unit_id`) or the whole deployment |
+| [`stop`](#stop) | <ApiBadge kind="command" /> | `25000 ms` / Client default | — | Stop one supervised unit (`unit_id`) or the whole deployment |
+| [`restart`](#restart) | <ApiBadge kind="command" /> | `25000 ms` / Client default | — | Restart one supervised unit (`unit_id`) or the whole deployment |
+| [`reload`](#reload) | <ApiBadge kind="command" /> | `25000 ms` | — | Reload configuration of one supervised unit |
+| [`reprobe`](#reprobe) | <ApiBadge kind="command" /> | `5000 ms` | — | Re-probe one unit and return whether it is ready (`bool`) |
+| [`runtime`](#runtime) | <ApiBadge kind="command" /> | Client default (`0`) | — | Read whole-deployment runtime state (phase, ready counts, waiters) |
+| [`result`](#result) | <ApiBadge kind="command" /> | Client default (`0`) | — | Fetch the receipt for a prior whole-deployment `request_id` |
+
+## Methods
+
+### workload
+
+Use `robot.workload` for the deployment and `robot.modules` for individual slots. Mutations accept `operation_id`, `wait` and `timeout_ms`.
+
+```python
+status(*, timeout_ms: int = 0) -> dict
+operation(operation_id: str, *, timeout_ms: int = 0) -> dict
+wait(operation_id: str, *, timeout_ms: int = 0) -> dict
+start(*, reset_overrides: bool = False, **options) -> dict
+stop(**options) -> dict
+restart(**options) -> dict
+apply_pending(expected_committed_rev: int | None = None, **options) -> dict
+discard_pending(expected_committed_rev: int | None = None, **options) -> dict
+```
+
+Use `workload` for the entire deployment. `status()` reports intent (`workload_mode`), actual phase (`workload_phase`) and pending changes (`pending_sync`). `start` fills missing modules. Set `reset_overrides` to clear workload overrides. Both `stop` and `restart` clear workload overrides while management stays online. Use `apply_pending` or `discard_pending` for all pending changes.
+
+```python
+state = robot.workload.status()
+print(state["workload_phase"], state["pending_modules"])
+```
+
+### modules
+
+```python
+start(slot_id: str, *, with_deps: bool = False, **options) -> dict
+stop(slot_id: str, *, cascade: bool = False, **options) -> dict
+clear_override(slot_id: str, **options) -> dict
+```
+
+`modules` changes runtime intent for the current instance only. Enable `with_deps` on start to include missing dependencies, or `cascade` on stop after reviewing dependents. Use `clear_override` to restore the slot baseline. This entry also avoids collisions with device commands. Track both workload and module requests using `workload.operation` or `workload.wait`. Inspect the final `state`. After timeout query the same ID before retrying.
+
+```python
+op = robot.modules.start(slot_id, with_deps=True)
+result = robot.workload.wait(op["operation_id"])
+print(result["state"])
+```
+
+The following process operations affect an entire unit and may affect multiple slots. Legacy Manager lifecycle methods remain available.
+
+### Process control
+
+#### unit_status
+
+`robot.manager.unit_status("fabot_inex")` returns optional `inex` diagnostics. Use `result.get("inex")` for systems that omit the field. Discard readings if the monitor instance differs or the report is over five seconds old. Treat missing power or communication feedback as unknown. See [INEX monitoring](./services/inex.md).
+
+Inspect unit state.
+
+```python
+unit_status(unit_id: str, *, timeout_ms: int = 0) -> dict
+```
+
+#### restart_unit
+
+Restart the entire unit.
+
+```python
+restart_unit(unit_id: str, **options) -> dict
+```
+
+#### reload_unit
+
+Reload the unit.
+
+```python
+reload_unit(unit_id: str, **options) -> dict
+```
+
+### Supervisor Diagnostics & Sessions
+
+#### snapshot
+
+<ApiMetaBar kind="command" timeout="Client default (0)" />
+
+```python
+robot.manager.snapshot(*, timeout_ms: int = 0) -> ManagerSnapshot
+```
+
+Returns [`ManagerSnapshot`](#managersnapshot) with manager instance id, e-stop latch summary, and registered/pending node counts.
+
+#### sdk_sessions
+
+<ApiMetaBar kind="command" timeout="resolve_timeout_ms (1000 ms)" />
+
+```python
+robot.manager.sdk_sessions(*, timeout_ms: int = 0) -> SdkSessions
+```
+
+Reads currently connected SDK sessions as [`SdkSessions`](#sdksessions). Passing `timeout_ms=0` uses `ClientOptions.resolve_timeout_ms` (1000 ms by default). Calling from an event callback thread raises `ClientThreadError`; if the robot system does not support session queries, raises `FabotError`.
+
+### Lifecycle Control (Unit & Whole Deployment)
+
+#### status
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+```python
+robot.manager.status(unit_id: str) -> ManagerUnitState
+```
+
+Reads the observed state of one supervised unit, returning [`ManagerUnitState`](#managerunitstate).
+
+#### start
+
+<ApiMetaBar kind="command" timeout="5000 ms / Client default" overloads="Unit / Whole Deployment" />
+
+```python
+# Control one supervised unit
+robot.manager.start(unit_id: str) -> None
+
+# Start the whole deployment
+robot.manager.start(*, request_id: str = "", timeout_ms: int = 0) -> ScenarioReceipt
+```
+
+Passing `unit_id` starts that single unit and returns `None`. Omitting `unit_id` starts the whole deployment (auto-generating a UUID when `request_id` is empty), invalidates local slot bindings, and returns a receipt `ScenarioReceipt`.
+
+#### stop
+
+<ApiMetaBar kind="command" timeout="25000 ms / Client default" overloads="Unit / Whole Deployment" />
+
+```python
+# Control one supervised unit
+robot.manager.stop(unit_id: str) -> None
+
+# Stop the whole deployment
+robot.manager.stop(*, request_id: str = "", timeout_ms: int = 0) -> ScenarioReceipt
+```
+
+Passing `unit_id` stops that single unit and returns `None`. Omitting `unit_id` stops the whole deployment and returns a receipt `ScenarioReceipt`.
+
+#### restart
+
+<ApiMetaBar kind="command" timeout="25000 ms / Client default" overloads="Unit / Whole Deployment" />
+
+```python
+# Control one supervised unit
+robot.manager.restart(unit_id: str) -> None
+
+# Restart the whole deployment
+robot.manager.restart(*, request_id: str = "", timeout_ms: int = 0) -> ScenarioReceipt
+```
+
+Passing `unit_id` restarts that single unit and returns `None`. Omitting `unit_id` restarts the whole deployment and returns a receipt `ScenarioReceipt`.
+
+#### reload
+
+<ApiMetaBar kind="command" timeout="25000 ms" />
+
+```python
+robot.manager.reload(unit_id: str) -> None
+```
+
+Asks the supervisor to reload configuration for `unit_id`.
+
+#### reprobe
+
+<ApiMetaBar kind="command" timeout="5000 ms" />
+
+```python
+robot.manager.reprobe(unit_id: str) -> bool
+```
+
+Re-probes `unit_id` and returns whether the unit is currently ready (`bool`).
+
+### Deployment Runtime
+
+#### runtime
+
+<ApiMetaBar kind="command" timeout="Client default (0)" />
+
+```python
+robot.manager.runtime(*, timeout_ms: int = 0) -> ScenarioRuntime
+```
+
+Returns the current whole-deployment `ScenarioRuntime` (`phase`, `desired_running`, `ready`, `required`, `waiting`, `operation_id`, `action`, `blocker`, `elapsed_ms`).
+
+#### result
+
+<ApiMetaBar kind="command" timeout="Client default (0)" />
+
+```python
+robot.manager.result(request_id: str, *, timeout_ms: int = 0) -> ScenarioReceipt
+```
+
+Idempotently retrieves the receipt for a prior whole-deployment control or `scenarios.activate` request.
+
+## Channels
+
+This entry exposes no data channels.
+
+## Events
+
+Supervisor and session changes are broadcast on the robot-wide event bus (see [Robot Entry · events](./robot.md#events)):
+
+| Event | Description |
+|-------|-------------|
+| `robot.events.sdk_connected` / `sdk_disconnected` | Emitted when an SDK client connects or disconnects |
+| `robot.events.estop_changed` | Emitted when the manager e-stop latch changes |
+| `robot.events.robot_state_changed` | Emitted when robot mode, health, or domain root causes change |
+| `robot.events.service_state_changed` | Emitted when a platform service process changes state |
+
+## Types & Enums
+
+### ManagerSnapshot
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `manager_instance_id` | `str` | Manager instance id |
+| `estop_asserted` | `bool` | Whether the soft e-stop latch is currently asserted |
+| `estop_revision` | `int` | E-stop latch revision |
+| `active_estop_sources` | `int` | Count of active sources holding the e-stop latch |
+| `registered_nodes` | `int` | Count of registered nodes |
+| `registered_instances` | `int` | Count of registered capability instances |
+| `pending_nodes` | `int` | Count of pending nodes |
+
+### ManagerUnitState
+
+Imported from `fabot`:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `observed` | `str` | Observed unit phase (e.g., `"ready"`, `"stopped"`, `"starting"`, `"failed"`) |
+| `desired_running` | `bool` | Whether the supervisor wants the unit running |
+| `pid` | `int` | Process PID (`-1` or `0` when not running) |
+
+### SdkSessions
+
+Imported from `fabot.core`:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `manager_instance_id` | `str` | Manager instance id |
+| `revision` | `int` | Session-table revision |
+| `sampled_at_us` | `int` | Sample timestamp in microseconds |
+| `capacity` | `int` | Maximum session-table capacity |
+| `sessions` | `list[SdkSession]` | Currently online sessions |
+| `self_session_id` | `str \| None` | This client's `session_id` (matched by `client_instance_id`), or `None` if absent |
+
+### SdkSession
+
+Imported from `fabot.core`:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `session_id` / `client_instance_id` / `client_id` | `str` | Session id, client instance id, and client id |
+| `sdk_version` / `sdk_language` / `runtime` | `str` | SDK version, language, and runtime (lowercase names) |
+| `client_type` / `app_name` / `app_version` | `str` / `str \| None` | Client type and optional application name/version |
+| `transport` / `ip_source` / `endpoint` | `str` | Transport, IP source, and endpoint (lowercase names) |
+| `client_ip` | `str \| None` | Client IP when available |
+| `connected_at_us` / `last_seen_at_us` | `int` | Connection and last-seen timestamps (microseconds) |
+| `lease_remaining_ms` | `int` | Remaining session lease time in milliseconds |
+
+## Status, Faults & Resources
+
+- **Thread Safety**: All `robot.manager` methods block on RPC; never call them inside an event or channel callback thread (`ClientThreadError`).
+- **Versus Platform Service Handles**: For routine start/stop of the five managed platform services (`host`, `ros2`, `obs_collector`, `ocs2`, `xrt`), prefer `robot.services.<name>.start()` / `stop()` / `restart()` in [Platform Services Overview](./services/index.md); use `robot.manager` for whole-robot deployment orchestration and arbitrary supervised-unit diagnostics.
+
+## See Also
+
+- [Robot Entry](./robot.md): connection lifecycle, e-stop, events, and whole-robot queries
+- [Activate a scene](./scenarios.md#activate) with the start option to launch the deployment.
+- [Robot Configuration (Configuration)](./configuration.md): direct slot bindings and switches
+- [Platform Services Overview](./services/index.md): platform service handles and lifecycle semantics
+- [C++ Manager](../../cpp/reference/manager.md)

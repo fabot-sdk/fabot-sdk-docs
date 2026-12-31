@@ -1,20 +1,20 @@
 ---
-title: Motion Service Ocs2
+title: Motion Service (Ocs2)
 status: draft
 description: Start, stop, and launch configuration for the motion service. Entry robot.services.ocs2. The launch domain takes effect on the next start.
 owner: fabot-core
-updated: 2026-12-16
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
 
-# Motion Service Ocs2
+# Motion Service (Ocs2)
 
 <ApiHeader
   id="fabot_ocs2"
   slots={['robot.services.ocs2']}
   domain="—"
-  version="0.1.0"
+  version="1.2.0"
   importPath="from fabot.services.ocs2 import Ocs2Config, LaunchConfig"
   summary="Ocs2ServiceHandle only starts and stops the process and reads or writes the launch config. It has no graph or motion commands."
   traits={[
@@ -23,9 +23,16 @@ import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
   ]}
 />
 
-## Concepts
+## Core Concepts & Working Model
 
 `robot.services.ocs2` is an `Ocs2ServiceHandle`. The service id is `fabot_ocs2`. The handle only offers process control, `status()`, and config access. It does not extend a capability proxy and has no `events`.
+
+```mermaid
+flowchart LR
+    Cfg["launch Domain\nget_config / set_config / edit_config"] --> Next["Applied on Next Start"]
+    Proc["Process Lifecycle\nstart / stop / restart / status"] --> Next
+    Next --> Ctrl["OCS2 Motion Process"]
+```
 
 The only config domain is `launch`. It describes the next motion start: version, who launches it, control mode, robot, hardware, graphics, and end effectors. A successful `set_config()` only saves the config. The new process after `restart()` is what launches with it.
 
@@ -45,14 +52,14 @@ with Robot.connect() as robot:
     ocs2.restart()
 ```
 
-## API Index
+## API Quick Index
 
-| Entry | Kind | Description |
-|------|------|------|
-| [`start`](#start) / [`stop`](#stop) / [`restart`](#restart) | <ApiBadge kind="command" /> | Process control |
-| [`status`](#status) | <ApiBadge kind="command" /> | `ServiceState` |
-| [`is_running`](#is_running) | <ApiBadge kind="command" /> | Whether it is running |
-| [`get_config`](#get_config) / [`set_config`](#set_config) / [`edit_config`](#edit_config) | <ApiBadge kind="command" /> | `Ocs2Config` |
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`start`](#start) / [`stop`](#stop) / [`restart`](#restart) | <ApiBadge kind="command" /> | — | — | Process control |
+| [`status`](#status) | <ApiBadge kind="command" /> | — | — | `ServiceState` |
+| [`is_running`](#is_running) | <ApiBadge kind="command" /> | — | — | Whether it is running |
+| [`get_config`](#get_config) / [`set_config`](#set_config) / [`edit_config`](#edit_config) | <ApiBadge kind="command" /> | — | — | `Ocs2Config` |
 
 ## Methods
 
@@ -133,7 +140,15 @@ with robot.services.ocs2.edit_config() as cfg:
     cfg.launch.entry = "full"
 ```
 
-## Types
+## Channels
+
+This service exposes no data channels.
+
+## Events
+
+This service does not inherit a capability proxy and has no service-level `events`. Process state transitions are reported via `robot.events.service_state_changed`; see [Platform Services Overview](./index.md).
+
+## Types & Enums
 
 ### Ocs2Config
 
@@ -145,7 +160,7 @@ with robot.services.ocs2.edit_config() as cfg:
 |------|------|------|------|
 | `version` | `LaunchVersion` | `latest` | Which generation of launch arguments to run. `latest` is currently `v1_6_37`. `v1_6_37`, `v1_6_26`, and `v1_vg` are also valid. An unknown token fails the launch |
 | `spawn` | `LaunchSpawn` | `managed` | `managed`: this service launches the stack. `external`: valid only when an external workspace is linked. This process does not launch controllers |
-| `vr_route` | `LaunchVrRoute` | `disabled` | `disabled` turns the route off. `remapped` is only for a managed `v1_6_37` split or full launch. Restart motion after changing it |
+| `vr_route` | `LaunchVrRoute` | `auto` | `auto` enables VR for supported built-in split or full-body launches. `enabled` requires support and `disabled` disables VR routing |
 | `entry` | `LaunchEntry` | `split` | `split` for a split body, `dual` for arms only, `full` for the whole machine |
 | `robot` | `LaunchRobot` | `auto` | Machine key. `auto` follows the selected model and `entry`. `dual` uses the bare arm; `split` and `full` use the whole machine. Set an explicit key only for a one-off override |
 | `hardware` | `LaunchHardware` | `mock_components` | `real` uses the hardware plugins. `mock_components` and `isaac` are for hardware-free bring-up. End-effector buses are not this field |
@@ -159,6 +174,12 @@ with robot.services.ocs2.edit_config() as cfg:
 `eef_left` and `eef_right` values: `none`, `rg75`, `epgi180`, `ag2f90_c`, `ag2f90_c_soft`, `ag2f90_d`, `ag2f120s`, `ag2f120s_d`, `erg32`, `linkerhand_o6`, `linkerhand_l6`, `linkerhand_o7`, `freedom_v1`, `freedom_v2`, `inspire_e2`, `inspire_f2`, `xhand1`, `theohand_std16a`, `wuji_hand2`, `dh_3_7`, `ruiyan_h2`.
 
 Quote `none` in YAML. Unquoted, it is read as null.
+
+## Status, Faults & Resources
+
+- **Status**: Exposes process-level `status()` (`ServiceState`) and `is_running()`. It does not inherit a capability proxy and has no `events` or `faults()`.
+- **Concurrency & resources**: Start/stop and configuration calls hold no capability resource lock; `set_config` only persists settings and takes effect after `restart()`.
+- **Common failures**: Invalid launch fields or missing external workspace (`spawn=external`) cause startup failure, observable through `status()` and `robot.events.service_state_changed`.
 
 ## See Also
 

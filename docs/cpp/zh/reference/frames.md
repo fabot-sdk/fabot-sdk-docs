@@ -167,6 +167,28 @@ for (const auto& name : graph.frames()) {
 跨机时每次 `lookup` 是一跳 LAN RPC，`merged()` 拉一次整树。批量场景先取一次变换在本地复用，不要逐点查询。
 :::
 
+## 矩阵与位姿双向转换
+
+`<fabot/frames.hpp>` 提供与 Python `fabot.frames.matrix_to_pose` / `pose_to_matrix` 一致的本地转换函数（不需连接机器人），也可直接通过 `fabot::FrameSystem::matrix_to_pose` / `pose_to_matrix` 或 `robot.frames()` 调用：
+
+```cpp
+#include <fabot/frames.hpp>
+#include <iostream>
+
+const auto pose = fabot::frames::matrix_to_pose({
+    {1, 0, 0, 1.5}, {0, 1, 0, -2.0}, {0, 0, 1, 0.5}, {0, 0, 0, 1}});
+if (!pose) {
+    std::cerr << std::hex << pose.status.code << ' ' << pose.status.detail << '\n';
+} else {
+    const auto& [translation, rotation] = pose.value; // Vec3 + Quat (x, y, z, w)
+    const auto matrix = fabot::frames::pose_to_matrix(translation, rotation);
+    // matrix.value 为 fabot::frames::Matrix4 (4x4 行主序)
+}
+```
+
+- 矩阵按行传入，支持嵌套 `std::array`、`std::vector` 和原生数组；3×3 旋转矩阵平移为零，4×4 齐次矩阵平移取自最后一列，底行须为 `[0, 0, 0, 1]` 且旋转块正交（行列式为 `+1`）。
+- `pose_to_matrix` 会归一化四元数并返回 `fabot::tf::Result<fabot::frames::Matrix4>`；`matrix_to_pose` 返回 `fabot::tf::Result<fabot::frames::Pose>`。使用前请检查 `Result` 是否成功。
+
 ## 失败码
 
 TF 查询的失败码在 `fabot::tf` 命名空间下，与诊断码体系分开：

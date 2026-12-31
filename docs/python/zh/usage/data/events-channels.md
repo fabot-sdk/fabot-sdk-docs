@@ -2,7 +2,7 @@
 title: 事件与数据通道
 status: draft
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
 # 事件与数据通道
@@ -87,6 +87,8 @@ robot.events.emit(
 | `robot.events.robot_state_changed` | `RobotStateChangedEvent` | `robot_state`：`RobotState` |
 | `robot.events.registry_changed` | `RegistryChangedEvent` | `registry`：`RegistryEvent`（`registry_revision` / `capability_id`） |
 | `robot.events.config_changed` | `ConfigChangedEvent` | `config`：`ConfigState` |
+| `robot.events.operation_changed` | `OperationChangedEvent` | `operation` (dict) |
+| `robot.events.workload_changed` | `WorkloadChangedEvent` | `workload` (dict) |
 | `robot.events.service_state_changed` | `ServiceStateChangedEvent` | `service_state`：`ServiceState` |
 | `robot.events.faults_changed` | `FaultsChangedEvent` | `faults`：`RobotFaults`（按槽位组织的故障袋） |
 | `robot.events.reset_pressed` | `ResetPressedEvent` | `reset_pressed`：`ResetPressed`（`chip` / `line`）。整机复位按钮长按，事件名 `fabot.reset.pressed` |
@@ -161,9 +163,10 @@ finally:
 | camera（5 个相机槽位） | `frameset()` / `color()` / `depth()` / `registered_depth()` / `infrared()` / `infrared_left()` / `infrared_right()` / `confidence()` / `points()` / `imu()` / `rtsp()` / `webrtc()` |
 | lift（`lift`） | `height()` |
 | voice（`voice`） | `wake()` / `capture()` / `playback()` |
-| skills.camera_sync | `sync_groups()` / `synced_frames()` |
 
 逐通道的 payload 类型与说明见各模块参考页（[Python API 参考](../../index.md)）。注意相机的 `rtsp()` / `webrtc()` 通道推送的是媒体端点描述（`MediaEndpoint`），不走帧迭代。
+
+多相机或跨传感器取帧用 [FrameAlign](../../reference/skills/frame_align.md) 的 `bundles()`。保持相机出流。需要逐帧处理时选择 `reliable`，消费过慢可能产生背压。使用结束后及时释放通道。
 
 ### QoS 档位
 

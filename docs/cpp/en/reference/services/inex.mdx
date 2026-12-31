@@ -1,0 +1,127 @@
+---
+title: INEX Monitoring Service
+status: draft
+description: robot.services().inex() — Check monitoring status and edit local runtime settings. Process control is available.
+owner: fabot-core
+updated: 2026-12-31
+---
+
+import { ApiBadge, ApiHeader } from '@theme';
+
+# INEX Monitoring Service
+
+<ApiHeader
+  id="fabot_inex"
+  slots={['robot.services().inex()']}
+  domain="service"
+  version="1.2.0"
+  importPath="#include <fabot/services.hpp>"
+  summary="Check monitoring status and edit local runtime settings. Process control is available."
+  traits={[{ label: 'runtime', kind: 'property' }]}
+/>
+
+## Core Concepts & Working Model
+
+> Since 1.2.0-alpha.4 · All service handles expose `start()`, `stop()`, `restart()`, `status()` and `is_running()`. Dependency and interlock checks still apply. To start dependencies too, use `start(true)`. After checking downstream impact, use `stop(true)` to stop dependents. Check the final result using the operation receipt.
+
+`robot.services().inex()` (`InexServiceHandle`) is for dual-arm robots with iNexus preinstalled. Settings stay on this robot across scenario switches.
+
+```mermaid
+flowchart LR
+    A["get_config"] --> B["InexConfig.runtime"]
+    B --> C["set_config / edit_config"]
+    C --> D["Save locally"]
+    D --> E["Read at next monitor startup"]
+```
+
+## Quick Start
+
+```cpp
+auto& monitor = robot.services().inex();
+const auto config = monitor.get_config();
+const bool running = monitor.is_running();
+```
+
+## API Quick Index
+
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`status`](#status) | <ApiBadge kind="command" /> | — | — | Read monitor service state. |
+| [`is_running`](#is_running) | <ApiBadge kind="command" /> | — | — | Check whether monitoring is running |
+| [`get_config`](#get_config) | <ApiBadge kind="command" /> | — | — | Read local settings and keep the returned object for edits. |
+| [`set_config`](#set_config) | <ApiBadge kind="command" /> | — | — | Submit the `runtime` domain alone |
+| [`edit_config`](#edit_config) | <ApiBadge kind="command" /> | — | — | Edit settings in a callback. |
+
+## Methods
+
+### status
+
+```cpp
+fabot::client::ServiceState status() const;
+```
+
+Read monitor service state.
+
+### is_running
+
+```cpp
+bool is_running() const;
+```
+
+Check whether monitoring is running. This does not indicate arm power.
+
+### get_config
+
+```cpp
+InexConfig get_config() const;
+```
+
+Read local settings and keep the returned object for edits.
+
+### set_config
+
+```cpp
+void set_config(const InexConfig& config) const;
+```
+
+Submit the `runtime` domain alone. Saving neither migrates nor starts the container.
+
+### edit_config
+
+```cpp
+void edit_config(const std::function<void(InexConfig&)>& change) const;
+```
+
+Edit settings in a callback.
+
+## Channels
+
+No data channels.
+
+## Events
+
+No events.
+
+## Types & Enums
+
+### InexConfig
+
+`fabot::services::inex::InexConfig.runtime` → `RuntimeConfig`
+
+| Field | Default | Meaning and limits |
+| --- | --- | --- |
+| `mode` | `external` | Monitor an already running container. `managed` can start a preinstalled stopped container and stops only the instance it started. |
+| `startup_timeout_ms` | 90000 | Wait for bus and telemetry, 1000–110000 ms |
+| `stable_ms` | 2000 | Continuous readiness, at least 500 ms and below the startup timeout |
+| `telemetry_timeout_ms` | 3000 | Telemetry timeout, 500–10000 ms |
+
+Mode values are `RuntimeMode::External` / `RuntimeMode::Managed`.
+
+## Status, Faults & Resources
+
+Save only with an idle workload, motion and monitoring stopped, and no pending configuration. On conflict, reread and review before resubmitting. Verify headless container prerequisites before selecting managed mode. Starting the container or activating motion may energize the arms.
+
+## See Also
+
+- [Manager · unit_status](../manager.md#unit_status)
+- [Platform services](./index.md)

@@ -3,12 +3,17 @@ title: Differences from Python
 status: draft
 description: A field-by-field comparison of the fabot C++ and Python SDKs — calling forms, errors and diagnostic codes, frames gaps, mock channels, naming aliases, distribution and install channels, with a Python-to-C++ mapping table.
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
 # Differences from Python
 
 The two SDKs share one version line and largely the same type and method names, so the Python pages read as valid reference material. But a handful of differences are **deliberate**, and you must know them when porting from Python.
+
+## Since 1.2.0-alpha.4
+
+- Remove `fabot_camera_sync` from deployments and scenarios. Keep cameras streaming and switch to [FrameAlign](../../reference/skills/frame_align.md) `capture` or `bundles`. Remove old views and recording profiles. Use `list_sources()` and `sources_json`.
+- Upgrade SDK, console and robot system together. Module state drops `controllable`. Preview membership changes before applying an old scenario and add services you want to keep.
 
 ## At a glance
 
@@ -16,10 +21,10 @@ The two SDKs share one version line and largely the same type and method names, 
 |--------|--------|-----|
 | Slot access | Attribute `robot.left_arm` | Method `robot.left_arm()` |
 | Connect | `Robot.connect(...)` returns `Robot` | Returns `Future<Robot>`; call `.get()` for a `Result` |
-| Failure | Raises a `FabotError` subclass carrying `code` | Sync layer throws `std::runtime_error` (**code lost**); transport layer returns `Result` |
+| Failure | Raises a `FabotError` subclass carrying `code` | Sync layer throws `fabot::client::SdkError` (`std::runtime_error` subclass with `code` and diagnostics); transport layer returns `Result` |
 | Motion calls | Expanded into keyword arguments | Request object only |
 | State enums | `IntEnum` with `.name` | `enum class`; convert to a name yourself |
-| Frames | `wait_for_transform` / `list_frames` / `tree` | Not available; use `merged()` and polling |
+| Frames | `FrameSystem` + `matrix_to_pose` / `pose_to_matrix` | Same method names (`tree` / `list_frames` / `wait_for_transform` / `set_default_tool` / `<fabot/frames.hpp>`); returns `fabot::tf::Result` |
 | Mock channels | Frame-push entry available | Inject through `MockBackend` |
 | Install | `pip install` / `fabot sdk` | Unpack a zip, run `fabot_sdk_install.sh` |
 | Distribution | Wheel shipped with the robot system | Standalone zip, not in the robot system |
@@ -27,6 +32,8 @@ The two SDKs share one version line and largely the same type and method names, 
 ## Calling forms
 
 ### Slots are methods
+
+This example requires a driver that supports enable control. Both Rokae arms reject `get_enable` and `set_enable`. Do not run this enable sequence on those models.
 
 ```python
 robot.left_arm.set_enable(True)
@@ -91,19 +98,10 @@ Python raises `FabotError` subclasses carrying `code`, `category` and `trace_id`
 
 C++ splits into two layers:
 
-- The product layer (`Robot` and the slot proxies) is synchronous and throws `std::runtime_error{message}` on failure. **The diagnostic code is lost here.**
+- The product layer (`Robot` and the slot proxies) is synchronous and throws `fabot::client::SdkError` (a `std::runtime_error` subclass) preserving `code`, `category`, and `diagnostics.description` / `advice`, paired with `fabot::Catalogs` and `fabot::format_diagnostic`.
 - The transport layer (`SystemClient` / `SlotHandle`) returns `Future<Result<T>>`, where `Result::error()` keeps `code` and `category` intact.
 
-To get the diagnostic code from C++, go through the transport layer:
-
-```cpp
-auto resolved = robot._client().resolve("arm").get();
-if (!resolved) {
-    const auto code = resolved.error().code;       // the full diagnostic code
-}
-```
-
-Code semantics and text are shared across both SDKs — see [Diagnostic Codes](../../../python/reference/error-codes.md).
+Code semantics and text are shared across both SDKs — see [Diagnostic Codes](../../reference/error-codes.md) and [Catalogs](../../reference/catalogs.md).
 
 ## Enums have no names
 
@@ -115,14 +113,15 @@ const char* mode_name(fabot::client::RobotMode mode);
 
 See the enum value tables in [Core Types and Enums](../../reference/types.md).
 
-## Three frames gaps
+## Frames comparison
 
-| Capability | Python | C++ alternative |
-|------------|--------|-----------------|
-| Whole tree | `frames.tree()` | `robot.frames().merged()` |
-| Frame names | `frames.list_frames()` | `robot.frames().merged().frames()` |
-| Wait for a transform | `frames.wait_for_transform(...)` | Poll `can_transform` / `lookup` |
-| Default tool switch | `set_default_tool(side, tool, persist)` | No equivalent; write an edge with `set_frame` |
+C++ frames now provide `tree()`, `list_frames()`, `wait_for_transform(...)`, `set_default_tool(...)`, `scoped_frame(...)`, and `<fabot/frames.hpp>` `matrix_to_pose` / `pose_to_matrix`. Differences are only in return and parameter types:
+
+| Aspect | Python | C++ |
+|--------|--------|-----|
+| Return type | Returns `Transform3d` or raises | `fabot::tf::Result<T>` (check status before `.value`) |
+| Write edge input | `(parent, child, transform)` | `fabot::tf::EdgeRecord` |
+| Matrix ↔ pose | `fabot.frames.matrix_to_pose` / `pose_to_matrix` | `fabot::frames::matrix_to_pose` / `pose_to_matrix` (also on `robot.frames()`) |
 
 Details in [Frames](../../reference/frames.md).
 
@@ -153,7 +152,7 @@ The public headers no longer emit these old names. Only the real method remains:
 
 ## From the 1.1.0 docs to the current development line
 
-These renames are the same on Python and C++; only the call syntax is member functions. Additions such as `info`, `urdf`, `align`, `frame_align`, `host` and `tf` are in the [changelog](../../changelog.md).
+These renames are the same on Python and C++; only the call syntax is member functions. Additions such as `info`, `urdf`, `frame_align`, `host` and `tf` are in the [changelog](../../changelog.md).
 
 | 1.1.0 docs | Current development line |
 |------------|--------------------------|
@@ -169,15 +168,13 @@ These renames are the same on Python and C++; only the call syntax is member fun
 | Screen `get_state()` | Removed; only `get_status()` remains |
 | Lift `get_enable()` / `set_enable()` | Removed |
 | `robot.teleop()` | Removed. Use [`robot.skills().joystick_teleop()`](../../reference/skills/joystick_teleop.md) / [`robot.skills().vr_teleop()`](../../reference/skills/vr_teleop.md). See [teleop](../../reference/teleop.md) |
-| `frame_align` `get_views()` | `list_views()` |
-| `frame_align` `capture_aligned()` | `capture()` |
-| `frame_align` `get_snapshot()` | Removed. Preview with `robot.align().snapshot()` |
-| `robot.align().capture_aligned()` | `robot.align().capture()` |
+| `frame_align` `get_views()` | `list_sources()` |
+| `robot.align()` / `get_snapshot` | `robot.skills().frame_align().capture("", false)` |
 | Lift `set_height_zero()` | Removed |
 
 ## Skill projection
 
-The Python product layer hydrates a skill's `client_projection` into friendly shapes; C++ returns the wire types directly (for example `SyncedFrameSetWire`). Only the shape of `robot.skills()` return values is affected, not capability slots.
+Frame alignment returns `AlignedBundle` in both SDKs.
 
 ## Install and distribution
 

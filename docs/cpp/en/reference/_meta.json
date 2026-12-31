@@ -1,26 +1,48 @@
 [
   "index",
+  {
+    "type": "section-header",
+    "label": "Core & Common"
+  },
   "robot",
-  "catalogs",
-  "error-codes",
-  "frames",
+  "configuration",
+  "scenarios",
+  "manager",
   "types",
-  "io",
-  "screen",
-  "chassis",
+  "frames",
+  "error-codes",
+  "catalogs",
+  {
+    "type": "section-header",
+    "label": "Motion & Actuation"
+  },
   "motion",
+  "chassis",
+  "lift",
   "arm",
   "arms",
   "body",
+  "head",
   "gripper",
   "hand",
-  "head",
+  {
+    "type": "section-header",
+    "label": "Perception"
+  },
+  "camera",
+  {
+    "type": "section-header",
+    "label": "Interaction & Hardware"
+  },
+  "voice",
+  "screen",
   "light",
   "power",
-  "teleop",
-  "voice",
-  "lift",
-  "camera",
+  "io",
+  {
+    "type": "section-header",
+    "label": "Skills & Platform"
+  },
   {
     "type": "dir",
     "name": "skills",
@@ -32,5 +54,10 @@
     "name": "services",
     "label": "Platform Services",
     "collapsed": true
-  }
+  },
+  {
+    "type": "section-header",
+    "label": "Migration Redirects"
+  },
+  "teleop"
 ]

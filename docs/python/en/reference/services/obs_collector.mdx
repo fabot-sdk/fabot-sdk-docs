@@ -1,20 +1,20 @@
 ---
-title: Observability Collector ObsCollector
+title: Observability Collector (ObsCollector)
 status: draft
 description: "Observability collector reference. Quota, rotation, and retention for logs, metrics, events, and freeze snapshots. Entry point robot.services.obs_collector. The process reads config only at start, so stop() and start() after saving."
 owner: fabot-core
-updated: 2026-12-17
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
 
-# Observability Collector ObsCollector
+# Observability Collector (ObsCollector)
 
 <ApiHeader
   id="fabot_obs_collector"
   slots={['robot.services.obs_collector']}
   domain="—"
-  version="0.1.0"
+  version="1.2.0"
   importPath="from fabot.services.obs_collector import ObsCollectorConfig"
   summary="Managed process that writes logs, metrics, events, and freeze snapshots to disk. query_logs reads log history. query_metrics and query_metrics_page read metric history. get_store reads the storage snapshot. There is no data channel or resource lock."
   traits={[
@@ -23,7 +23,7 @@ import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
   ]}
 />
 
-## Core Concepts & Storage Model
+## Core Concepts & Working Model
 
 `robot.services.obs_collector` is an `ObsCollectorServiceHandle` and inherits `FabotObsCollectorProxy`. Start and stop plus `ObsCollectorConfig` control what lands on disk. `query_logs()` reads log history. `query_metrics()` and `query_metrics_page()` read metric history. `get_store()` reads disk usage and the freeze list. Attributes on those return objects are camelCase.
 
@@ -56,8 +56,8 @@ with Robot.connect() as robot:
 
 ## API Quick Index
 
-| Entry | Kind | Default timeout | Resource | Description |
-|------|------|----------|--------|------|
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
 | [`start`](#start) | <ApiBadge kind="command" /> | — | — | Start the process and read config |
 | [`stop`](#stop) | <ApiBadge kind="command" /> | — | — | Stop the process |
 | [`restart`](#restart) | <ApiBadge kind="command" /> | — | — | Restart the process |
@@ -291,7 +291,7 @@ Config domain `obs`. `SERVICE_ID` is `fabot_obs_collector`.
 
 `field_options()`, `field_help()`, and `field_labels()` supply allowed values and descriptions. Some limits can be overridden by environment variables named in `field_help()`.
 
-## Status, Faults & Concurrency
+## Status, Faults & Resources
 
 There is no business resource lock and no service-specific fault catalog. `stop()` and `restart()` pause writes to disk.
 

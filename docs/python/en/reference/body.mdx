@@ -3,7 +3,7 @@ title: Body
 status: draft
 description: Torso reference. Four-DoF joint targets, a degenerate waist pose (x reach / z lift / phi pitch), waist velocity servo, and BodyMode constraints. Slot robot.body. Motion Operations take resource body (queue) with a 60-second default deadline.
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,12 +14,12 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="body"
   slots={['robot.body']}
   domain="motion"
-  version="1.1.0"
+  version="1.2.0"
   resource="body (queue)"
   importPath="from fabot.capabilities.body import BodyMode, WaistPose, WaistTwist, ArrivalThresholds"
   summary="Torso (waist) control: joint targets, a degenerate planar pose, velocity servo, and the constraint mode used under whole-body control. Six motion Operations take resource body (queue) with a 60-second default deadline."
   traits={[
-    { label: '25 Commands', kind: 'command' },
+    { label: '27 Commands', kind: 'command' },
     { label: '6 Operations', kind: 'operation' },
     { label: '2 Channels', kind: 'channel' },
     { label: '1 Frame Property', kind: 'property' },
@@ -33,7 +33,7 @@ The torso slot is `robot.body`. Joint targets are the waist's four degrees of fr
 ```mermaid
 flowchart LR
     Read["State, mode, and limits\nCommand · no lock"] --> Ctrl["Torso controller"]
-    Servo["Waist servo\nservo_pose / servo_twist / servo_waist_twist\nCommand · no lock"] --> Ctrl
+    Servo["Waist servo\nservo_pose / servo_twist / servo_waist_twist\nCommand · body"] --> Ctrl
     Motion["Joint and waist motion\nmove_joint / move_waist / move_pose\nOperation"] --> Queue["Resource body (queue, 60 s)"]
     Queue --> Ctrl
     Ctrl --> Streams["Channels\njoint / pose"]
@@ -47,7 +47,7 @@ flowchart LR
   - Position is **metres**, joint angles and `phi` are **radians**, linear speed is **m/s**, angular speed is **rad/s**, and durations are **seconds** (`timeout_ms` is milliseconds).
 - **`TimingMode`**: `DEFAULT` uses slot limits and `get_default_duration()`. `DURATION` requires `duration > 0`. `VELOCITY` requires `velocity > 0`.
 - **Arrival thresholds**: the readable [`ArrivalThresholds`](#arrivalthresholds) stores only `joint_tolerance` and `wait_timeout`. Pose motions can still pass `position_tolerance` / `orientation_tolerance` on that call. `0` keeps the default.
-- **Resource**: the six `move_*` calls take `body` with policy `queue`. `default_timeout_ms` is **60000** (60 seconds). They accept `cancel()`. Queries, mode, limits, and both servos do not take the lock. A servo sends one target and does not build a trajectory.
+- Servo commands acquire `body` for each frame. The response acknowledges dispatch. Queries do not take this resource.
 
 ## Quick Start
 
@@ -72,39 +72,41 @@ with Robot.connect() as robot:
 
 ### State & Mode
 
-| Entry | Kind | Default timeout | Description |
-|-------|------|-----------------|-------------|
-| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | Read the torso joint sample |
-| [`get_pose`](#get_pose) | <ApiBadge kind="command" /> | `1000 ms` | Read the torso pose as `Pose3d` |
-| [`get_mode`](#get_mode) / [`set_mode`](#set_mode) | <ApiBadge kind="command" /> | `1000 ms` | Read or switch `BodyMode` |
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | — | Read the torso joint sample |
+| [`get_pose`](#get_pose) | <ApiBadge kind="command" /> | `1000 ms` | — | Read the torso pose as `Pose3d` |
+| [`get_mode`](#get_mode) / [`set_mode`](#set_mode) | <ApiBadge kind="command" /> | `1000 ms` | — | Read or switch `BodyMode` |
 
 ### Limits & Arrival Thresholds
 
-| Entry | Kind | Default timeout | Description |
-|-------|------|-----------------|-------------|
-| [Motion limits and default duration (16 commands)](#motion-limits--default-duration) | <ApiBadge kind="command" /> | `1000 ms` | Joint / linear / angular velocity and acceleration, joint jerk, and the default duration |
-| [`get_arrival_thresholds`](#get_arrival_thresholds) / [`set_arrival_thresholds`](#set_arrival_thresholds) | <ApiBadge kind="command" /> | `1000 ms` | Read or replace joint tolerance and extra wait (memory only) |
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [Motion limits and default duration (16 commands)](#motion-limits--default-duration) | <ApiBadge kind="command" /> | `1000 ms` | — | Joint / linear / angular velocity and acceleration, joint jerk, and the default duration |
+| [`get_arrival_thresholds`](#get_arrival_thresholds) / [`set_arrival_thresholds`](#set_arrival_thresholds) | <ApiBadge kind="command" /> | `1000 ms` | — | Read or replace joint tolerance and extra wait (memory only) |
 
 ### Real-time Servo
 
-| Entry | Kind | Default timeout | Description |
-|-------|------|-----------------|-------------|
-| [`servo_waist_twist`](#servo_waist_twist) | <ApiBadge kind="command" /> | `1000 ms` | Waist speed servo. Each ratio is in [-1, 1] |
-| [`servo_pose`](#servo_pose) | <ApiBadge kind="command" /> | `1000 ms` | Send one pose target and read back the applied pose |
-| [`servo_twist`](#servo_twist) | <ApiBadge kind="command" /> | `1000 ms` | Send one end-effector velocity servo target |
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`servo_waist_twist`](#servo_waist_twist) | <ApiBadge kind="command" /> | `1000 ms` | `body` | Waist speed servo. Each ratio is in [-1, 1] |
+| [`servo_pose`](#servo_pose) | <ApiBadge kind="command" /> | `1000 ms` | `body` | Send one pose target and read back the applied pose |
+| [`servo_twist`](#servo_twist) | <ApiBadge kind="command" /> | `1000 ms` | `body` | Send one end-effector velocity servo target |
 
 ### Motion, Channels & Events
 
-| Entry | Kind | Resource | Description |
-|-------|------|----------|-------------|
-| [`move_joint`](#move_joint) | <ApiBadge kind="operation" /> | `body` | Joint-space motion. Default deadline 60 s |
-| [`move_joint_path`](#move_joint_path) | <ApiBadge kind="operation" /> | `body` | Joint waypoints (at least 2). Default deadline 60 s |
-| [`move_waist`](#move_waist) | <ApiBadge kind="operation" /> | `body` | Absolute waist planar pose. Default deadline 60 s |
-| [`move_waist_relative`](#move_waist_relative) | <ApiBadge kind="operation" /> | `body` | Waist planar increment. Default deadline 60 s |
-| [`move_pose`](#move_pose) | <ApiBadge kind="operation" /> | `body` | Absolute end pose. Default deadline 60 s |
-| [`move_pose_relative`](#move_pose_relative) | <ApiBadge kind="operation" /> | `body` | End-pose increment. Default deadline 60 s |
-| [`joint`](#joint) / [`pose`](#pose) | <ApiBadge kind="channel" /> | — | `JointState` / `Pose3d` streams |
-| [`fault_changed`](#events) / [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | Fault set and lifecycle changes |
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`move_joint`](#move_joint) | <ApiBadge kind="operation" /> | — | `body` | Joint-space motion. Default deadline 60 s |
+| [`move_joint_path`](#move_joint_path) | <ApiBadge kind="operation" /> | — | `body` | Joint waypoints (at least 2). Default deadline 60 s |
+| [`move_waist`](#move_waist) | <ApiBadge kind="operation" /> | — | `body` | Absolute waist planar pose. Default deadline 60 s |
+| [`move_waist_relative`](#move_waist_relative) | <ApiBadge kind="operation" /> | — | `body` | Waist planar increment. Default deadline 60 s |
+| [`move_pose`](#move_pose) | <ApiBadge kind="operation" /> | — | `body` | Absolute end pose. Default deadline 60 s |
+| [`move_pose_relative`](#move_pose_relative) | <ApiBadge kind="operation" /> | — | `body` | End-pose increment. Default deadline 60 s |
+| [`joint`](#joint) / [`pose`](#pose) | <ApiBadge kind="channel" /> | — | — | `JointState` / `Pose3d` streams |
+| [`fault_changed`](#events) / [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | — | Fault set and lifecycle changes |
+| [`servo_joint`](#servo_joint) | <ApiBadge kind="command" /> | `3000 ms` | `body` | Send one joint target |
+| [`get_target_pose`](#get_target_pose) | <ApiBadge kind="command" /> | `1000 ms` | — | Read the latest pose target published by the controller |
 
 ## Proxy Properties
 
@@ -112,7 +114,7 @@ with Robot.connect() as robot:
 |----------|------|---------|-------------|
 | `base_frame` | `str` | `base_link` | Torso slot base frame |
 
-## Methods & Operations
+## Methods
 
 > Parameters before `*` may be positional or keyword. Parameters after `*` are keyword-only. Documented field names are snake_case (`frame_id`, `wait_timeout`, `end_frame`). Generated objects also accept the camelCase aliases (`frameId`, `waitTimeout`, `endFrame`). Later sections use snake_case only.
 
@@ -230,7 +232,7 @@ set_arrival_thresholds(
 
 ### Real-time Servo
 
-Both servos are short-period commands. They do not create an Operation and they do not take the `body` lock.
+Servo commands acquire `body` for each frame. The response acknowledges dispatch. Queries do not take this resource.
 
 :::warning Servo safety
 Stop tracking by sending zero speed or switching back to a trajectory. Do not rely on client disconnect to stop the waist. See [Concurrency and Safety](../usage/basics/concurrency-and-safety.md).
@@ -495,6 +497,26 @@ move_pose_relative(
 
 **Returns**: `MovePoseRelativeOperation`
 
+### Controller targets and motion
+
+#### servo_joint
+
+1.2.0-alpha.5 · Send one joint target. The first frame checks mode and servo settings. Subsequent frames reuse the mode. When updates stop, the system requests HOLD and restores interpolation settings. Verify arrival separately from the command acknowledgment.
+
+```python
+servo_joint(positions: list[float], *, timeout_ms: int = 3000) -> list[float]
+```
+
+Pair `names` with `positions` from the same `get_joint()` sample for each chain. Older systems may omit names. Velocity or effort arrays can be empty.
+
+#### get_target_pose
+
+Development builds after 1.2.0-alpha.5 · Read the latest pose target published by the controller. Use `get_pose()` for measurements. The target carries no request ID and cannot establish who sent it or confirm arrival.
+
+```python
+get_target_pose(*, timeout_ms: int = 1000) -> Pose3d
+```
+
 ## Channels
 
 The default is `qos_profile="latest"`. Frame fields live on the linked types. See [Events and Channels](../usage/data/events-channels.md).
@@ -589,7 +611,7 @@ Fields are in [Shared Types & Enums](./types.md).
 
 </ApiDetails>
 
-## Status, Faults & Concurrency
+## Status, Faults & Resources
 
 ### Status
 
@@ -599,7 +621,7 @@ This module has no `status()` bag. Read joints and pose with `get_joint()` / `ge
 
 | Resource | Policy | Default deadline | Holders | Unlocked |
 |----------|--------|------------------|---------|----------|
-| `body` | `queue` | `60000 ms` | All 6 `move_*` Operations | Queries, mode, limits, arrival thresholds, `servo_pose`, `servo_twist`, `servo_waist_twist` |
+| `body` | `queue` | `60000 ms` | `move_*` / `servo_waist_twist` / `servo_pose` / `servo_twist` / `servo_joint` | Other commands and channels |
 
 Motions on the lock run in submission order. Each handle accepts `cancel()`.
 

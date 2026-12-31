@@ -2,7 +2,7 @@
 title: Mock 测试
 status: draft
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
 # Mock 测试
@@ -23,7 +23,7 @@ robot.connection.is_connected()          # True：创建即"已连接"，无需 
 ```
 
 - `MockRobot` 与 `Robot` 的 23 个槽位属性同名，应用代码无需区分；只是每个 proxy 是对应的 Mock proxy（如 `ChassisMockProxy`，继承 `ChassisProxy`），额外暴露一组 `on_<command>` 钩子。
-- 技能也有 Mock proxy：`robot.skills.camera_sync` / `robot.skills.frame_align` / `robot.skills.voice_aiui` / `robot.skills.joystick_teleop` / `robot.skills.vr_teleop` / `robot.skills.dataset_record` 的 `is_available` 为 `True`。
+- 技能也有 Mock proxy：`robot.skills.frame_align` / `robot.skills.voice_aiui` / `robot.skills.joystick_teleop` / `robot.skills.vr_teleop` / `robot.skills.dataset_record` 的 `is_available` 为 `True`。
 - `robot.services`、`robot.metrics`、`robot.logs`、`robot.frames` 与真实连接同样可用（服务控制只返回成功、状态保持原值）。
 - `robot.scenarios` 在 Mock 连接上会失败：调用公开方法抛 `ValueError`（`scenarios require a non-mock connection`）。
 
@@ -105,7 +105,7 @@ assert snap.state == OperationState.Succeeded and snap.terminal
 | 整机状态 | `status()` / `faults()` 返回空快照；`info().system_version` 默认为 `"0.0.0"` |
 | 自检 | 槽位 `self_check()` 返回 `overall=Pass`、`type=Ibit`、`items=[]` 的空报告；槽位默认未绑定 adapter，所以整机 `self_check()` 不跑任何槽位，返回 `overall=Skip`、`slots=[]` |
 | 急停 / 配置 / 服务 | 急停 `engage` / `release` 更新内存中的 `EstopState`，读取用 `estop.status()`；`configuration` 的 `get` / `apply` 维护内存配置与 revision；`services` 控制操作返回成功，`status()` 保持 `Unknown` |
-| 技能 | 六个技能 Proxy 可用，`is_available` 为 `True` |
+| 技能 | 五个技能 Proxy 可用，`is_available` 为 `True` |
 | 场景库 | `robot.scenarios` 的公开方法抛 `ValueError`（`scenarios require a non-mock connection`） |
 
 :::note 状态袋与配置在 Mock 里的表现

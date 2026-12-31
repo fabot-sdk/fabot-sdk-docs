@@ -2,7 +2,7 @@
 title: 配置管理
 status: draft
 owner: fabot-core
-updated: 2026-12-09
+updated: 2026-12-31
 ---
 
 # 配置管理
@@ -44,7 +44,7 @@ const auto applied = robot.typed_configuration().apply(config);
 
 ```cpp
 auto config = robot.typed_configuration().get();
-config.set_skill_enabled("camera_sync", false);
+config.set_skill_enabled("frame_align", false);
 config.set_service_enabled("obs_collector", true);
 config.set_strategy_enabled("recovery_strategy", true);
 robot.typed_configuration().apply(config);

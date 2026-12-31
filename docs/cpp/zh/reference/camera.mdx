@@ -3,7 +3,7 @@ title: 相机 Camera
 status: draft
 description: "C++ 相机能力参考：CameraProxy 上会话、抓帧、标定与成像命令的双重载，15 路通道，以及状态袋、故障和 camera_device 队列。"
 owner: fabot-core
-updated: 2026-12-17
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,7 +14,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="camera"
   slots={['robot.head_camera()', 'robot.chest_camera()', 'robot.waist_camera()', 'robot.left_wrist_camera()', 'robot.right_wrist_camera()']}
   domain="perception"
-  version="1.1.0"
+  version="1.2.0"
   resource="camera_device (queue)"
   importPath="#include <fabot/capabilities/camera/camera_proxy.hpp>"
   summary="fabot::camera::CameraProxy 提供彩色、深度、配准深度、红外、置信度、点云与 IMU，以及标定、成像和一次多流抓帧。五个槽位同一套 API，各自独立。命令都有便捷重载和 request 结构体重载。"
@@ -121,15 +121,15 @@ int main() {
 
 ### 通道与事件
 
-| 入口 | 类型 | 说明 |
-|------|------|------|
-| [`frameset`](#frameset) | <ApiBadge kind="channel" /> | 多流成帧，payload 为 `FrameSet` |
-| [`color`](#color) / [`depth`](#depth) / [`registered_depth`](#registered_depth) | <ApiBadge kind="channel" /> | 彩色、原始深度、配准深度 |
-| [`color_compressed`](#color_compressed) / [`depth_compressed`](#depth_compressed) / [`registered_depth_compressed`](#registered_depth_compressed) | <ApiBadge kind="channel" /> | 彩色、深度、配准深度的 JPEG，payload 为 `CompressedImage` |
-| [`infrared`](#infrared) / [`infrared_left`](#infrared_left) / [`infrared_right`](#infrared_right) / [`confidence`](#confidence) | <ApiBadge kind="channel" /> | 红外与置信度 |
-| [`points`](#points) / [`imu`](#imu) | <ApiBadge kind="channel" /> | 点云与 IMU |
-| [`rtsp`](#rtsp) / [`webrtc`](#webrtc) | <ApiBadge kind="channel" /> | 预览端点，`info()` 返回 `MediaEndpoint` |
-| [`camera_session_changed`](#事件) / [`camera_calibration_changed`](#事件) / [`camera_device_connection_changed`](#事件) | <ApiBadge kind="event" /> | 会话、标定、设备连断 |
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`frameset`](#frameset) | <ApiBadge kind="channel" /> | — | — | 多流成帧，payload 为 `FrameSet` |
+| [`color`](#color) / [`depth`](#depth) / [`registered_depth`](#registered_depth) | <ApiBadge kind="channel" /> | — | — | 彩色、原始深度、配准深度 |
+| [`color_compressed`](#color_compressed) / [`depth_compressed`](#depth_compressed) / [`registered_depth_compressed`](#registered_depth_compressed) | <ApiBadge kind="channel" /> | — | — | 彩色、深度、配准深度的 JPEG，payload 为 `CompressedImage` |
+| [`infrared`](#infrared) / [`infrared_left`](#infrared_left) / [`infrared_right`](#infrared_right) / [`confidence`](#confidence) | <ApiBadge kind="channel" /> | — | — | 红外与置信度 |
+| [`points`](#points) / [`imu`](#imu) | <ApiBadge kind="channel" /> | — | — | 点云与 IMU |
+| [`rtsp`](#rtsp) / [`webrtc`](#webrtc) | <ApiBadge kind="channel" /> | — | — | 预览端点，`info()` 返回 `MediaEndpoint` |
+| [`camera_session_changed`](#事件) / [`camera_calibration_changed`](#事件) / [`camera_device_connection_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 会话、标定、设备连断 |
 
 ## 方法
 

@@ -2,7 +2,7 @@
 title: Example Index
 status: draft
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-29
 ---
 
 # Example Index
@@ -30,7 +30,7 @@ Every example connects through the loopback address, `Robot.connect("127.0.0.1",
 | Lift height, homing and servo | [Lift](./lift.md) |
 | Capture, calibration and image streams | [Camera](./camera.md) |
 | Audio capture, playback and wake word | [Voice](./voice.md) |
-| Joystick teleop sessions | [Teleop](./teleop.md). The old capability slot is gone; the current entries are [joystick_teleop](../reference/skills/joystick_teleop.md) / [vr_teleop](../reference/skills/vr_teleop.md) |
+| Joystick status and VR preview | [Teleop](./teleop.md). The old capability slot is gone; the current entries are [joystick_teleop](../reference/skills/joystick_teleop.md) / [vr_teleop](../reference/skills/vr_teleop.md) |
 | GPIO line acquire and level I/O | [IO Lines](./io.md) |
 | Frame lookups, pose transforms and deprojection | [Frames](./frames.md) |
 | Offline development | [Mock](./mock.md) |

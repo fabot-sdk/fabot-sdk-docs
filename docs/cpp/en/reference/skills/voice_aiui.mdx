@@ -1,20 +1,20 @@
 ---
-title: VoiceAiui
+title: Voice AIUI (VoiceAiui)
 status: draft
 description: "C++ VoiceAiui reference: transcript, intent, and speak. speak holds speaker with policy reject, a 30000 ms deadline, and cancellation."
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
 
-# VoiceAiui
+# Voice AIUI (VoiceAiui)
 
 <ApiHeader
   id="fabot_voice_aiui"
   slots={['robot.skills().voice_aiui()']}
   domain="interaction"
-  version="1.0.0"
+  version="1.2.0"
   resource="speaker (reject)"
   importPath="#include <fabot/skills.hpp>"
   summary="fabot::skills_impl::VoiceAiui extends FabotVoiceAiuiProxy and adds transcript, intent, and spoken replies on top of the voice hardware. Each Command has a convenience overload and a request overload."
@@ -26,7 +26,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   ]}
 />
 
-## Core Concepts & Speech Model
+## Core Concepts & Working Model
 
 `robot.skills().voice_aiui()` uses `kSkillId` `fabot_voice_aiui`. Recognition leaves through channels. Playback is a long-running operation.
 
@@ -69,8 +69,8 @@ int main() {
 
 ## API Quick Index
 
-| Entry | Kind | Default timeout | Resource | Description |
-|------|------|----------|--------|------|
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
 | [`speak`](#speak) | <ApiBadge kind="operation" /> | `30000 ms` | `speaker` | Playback; `reject`; cancellable |
 | [`stop`](#stop) | <ApiBadge kind="command" /> | `1000 ms` | — | Interrupt playback |
 | [`set_speaker`](#set_speaker) | <ApiBadge kind="command" /> | `1000 ms` | — | Select a speaker |
@@ -318,7 +318,7 @@ Bag produced by `fabot::fabot_voice_aiui::parse_status`. It has no `last_error`.
 
 `UNKNOWN = 0`, `IDLE = 1`, `LISTENING = 2`, `SPEAKING = 3`. The wire snapshot defaults to `UNKNOWN`.
 
-## Status, Faults & Concurrency
+## Status, Faults & Resources
 
 ### Resource Locking
 

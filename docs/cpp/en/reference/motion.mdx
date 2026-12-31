@@ -1,9 +1,9 @@
 ---
 title: Motion
 status: draft
-description: "C++ whole-body motion reference: 18 Commands with convenience and request overloads, 5 request-only motion Operations, and 3 Channels. Resource motion_controller uses queue with a 60-second default limit."
+description: "C++ whole-body motion reference: 22 Commands with convenience and request overloads, 5 request-only motion Operations, and 3 Channels. Resource motion_controller uses queue with a 60-second default limit."
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,25 +14,25 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="motion"
   slots={['robot.motion()']}
   domain="motion"
-  version="1.1.0"
+  version="1.2.0"
   resource="motion_controller (queue)"
   importPath="#include <fabot/capabilities/motion/motion_proxy.hpp>"
   summary="fabot::motion::MotionProxy controls whole-body motion. Commands have convenience and request overloads. The five motion Operations accept only a request struct. Channels push frames through on_frame."
   traits={[
-    { label: '18 Commands · dual overloads', kind: 'command' },
-    { label: '5 Operations · request only', kind: 'operation' },
+    { label: '22 Commands · dual overloads', kind: 'command' },
+    { label: '6 Operations · request only', kind: 'operation' },
     { label: '3 Channels', kind: 'channel' },
   ]}
 />
 
 ## Core Concepts & Working Model
 
-`MotionMode` is the whole-body control regime. It is not the run state (`mode` / `health`) on the whole-robot `robot.status()` snapshot. State reads and limit changes are synchronous Commands and do not take the lock. The five `move_*` calls are long-running Operations. They share `motion_controller` with policy `queue` and a default limit of **60 seconds** (60000 ms).
+`MotionMode` is the whole-body control regime. It is not the run state (`mode` / `health`) on the whole-robot `robot.status()` snapshot. State reads and limit changes are synchronous Commands and do not take the lock. The six `move_*` calls are long-running Operations. They share `motion_controller` with policy `queue` and a default limit of **60 seconds** (60000 ms).
 
 ```mermaid
 flowchart LR
     Read["Joint and regime reads\nCommand dual overloads · no lock"] --> Ctrl["Whole-body controller"]
-    Servo["Pose servo\nservo_pose\nCommand · no lock"] --> Ctrl
+    Servo["Pose servo\nservo_pose\nCommand · motion_controller"] --> Ctrl
     Motion["Trajectory motion\nmove_home / move_joint / move_pose\nOperation · request"] --> Queue["Resource lock motion_controller · queue"]
     Queue --> Ctrl
     Ctrl --> Streams["Channels\njoint / wbc_state / center_of_mass"]
@@ -84,28 +84,28 @@ int main() {
 
 ### State & Mode
 
-| Entry | Kind | Default timeout | Summary |
-|-------|------|-----------------|---------|
-| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | Whole-body joints; no `get_joints` alias |
-| [`get_wbc_state`](#get_wbc_state) | <ApiBadge kind="command" /> | `1000 ms` | Per-part modes, arm enables, and chassis lock |
-| [`get_center_of_mass`](#get_center_of_mass) | <ApiBadge kind="command" /> | `1000 ms` | Center-of-mass projection and support margin |
-| [`get_mode`](#get_mode) / [`set_mode`](#set_mode) | <ApiBadge kind="command" /> | `1000 / 7000 ms` | `MotionMode` |
-| [`get_control_owner`](#get_control_owner) | <ApiBadge kind="command" /> | `1000 ms` | Current control owner |
-| [`get_active_stack`](#get_active_stack) | <ApiBadge kind="command" /> | `1000 ms` | Bound motion stack |
-| [`get_wbc_capabilities`](#get_wbc_capabilities) | <ApiBadge kind="command" /> | `1000 ms` | Whole-body capability snapshot |
-| [`set_home_joint_reference`](#set_home_joint_reference) | <ApiBadge kind="command" /> | `2000 ms` | Enable or disable the Home joint reference |
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | — | Whole-body joints; no `get_joints` alias |
+| [`get_wbc_state`](#get_wbc_state) | <ApiBadge kind="command" /> | `1000 ms` | — | Per-part modes, arm enables, and chassis lock |
+| [`get_center_of_mass`](#get_center_of_mass) | <ApiBadge kind="command" /> | `1000 ms` | — | Center-of-mass projection and support margin |
+| [`get_mode`](#get_mode) / [`set_mode`](#set_mode) | <ApiBadge kind="command" /> | `1000 / 7000 ms` | — | `MotionMode` |
+| [`get_control_owner`](#get_control_owner) | <ApiBadge kind="command" /> | `1000 ms` | — | Current control owner |
+| [`get_active_stack`](#get_active_stack) | <ApiBadge kind="command" /> | `1000 ms` | — | Bound motion stack |
+| [`get_wbc_capabilities`](#get_wbc_capabilities) | <ApiBadge kind="command" /> | `1000 ms` | — | Whole-body capability snapshot |
+| [`set_home_joint_reference`](#set_home_joint_reference) | <ApiBadge kind="command" /> | `2000 ms` | `motion_controller` | Enable or disable the Home joint reference |
 
 ### Joint Limits & Duration
 
-| Entry | Kind | Default timeout | Summary |
-|-------|------|-----------------|---------|
-| [Joint limits & default duration (8 accessors)](#joint-limits--default-duration) | <ApiBadge kind="command" /> | `1000 ms` | Joint velocity, acceleration, jerk, and default duration |
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [Joint limits & default duration (8 accessors)](#joint-limits--default-duration) | <ApiBadge kind="command" /> | `1000 ms` | — | Joint velocity, acceleration, jerk, and default duration |
 
 ### Servo & Motion
 
-| Entry | Kind | Default timeout / limit | Resource | Summary |
-|-------|------|-------------------------|----------|---------|
-| [`servo_pose`](#servo_pose) | <ApiBadge kind="command" /> | `1000 ms` | — | One pose servo for left arm, right arm, and body |
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`servo_pose`](#servo_pose) | <ApiBadge kind="command" /> | `1000 ms` | `motion_controller` | One pose servo for left arm, right arm, and body |
 | [`move_home`](#move_home) | <ApiBadge kind="operation" /> | `60 s` | `motion_controller` | Request type `Home` |
 | [`move_preset`](#move_preset) | <ApiBadge kind="operation" /> | `60 s` | `motion_controller` | Request type `Preset` |
 | [`move_joint`](#move_joint) | <ApiBadge kind="operation" /> | `60 s` | `motion_controller` | Request type `JointMove` |
@@ -113,8 +113,13 @@ int main() {
 | [`move_pose`](#move_pose) | <ApiBadge kind="operation" /> | `60 s` | `motion_controller` | Request type `PoseMove` |
 | [`joint`](#joint) / [`wbc_state`](#wbc_state) / [`center_of_mass`](#center_of_mass) | <ApiBadge kind="channel" /> | — | — | Joint, control-state, and center-of-mass streams |
 | [`fault_changed`](#events) / [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | — | Fault set and lifecycle |
+| [`servo_joint`](#servo_joint) | <ApiBadge kind="command" /> | `3000 ms` | `motion_controller` | Send one joint target |
+| [`get_base_target_pose`](#get_base_target_pose) | <ApiBadge kind="command" /> | `1000 ms` | — | Read the whole-body controller’s base pose target |
+| [`set_base_mode`](#set_base_mode) | <ApiBadge kind="command" /> | `2000 ms` | `motion_controller` | Set the whole-body controller base mode |
+| [`servo_base_pose`](#servo_base_pose) | <ApiBadge kind="command" /> | `1000 ms` | `motion_controller` | Send a base pose to the whole-body controller |
+| [`move_joint_trajectory`](#move_joint_trajectory) | <ApiBadge kind="operation" /> | `60000 ms` | motion_controller | Execute a named joint trajectory |
 
-## Methods & Operations
+## Methods
 
 > Namespace `fabot::motion`, proxy `MotionProxy`. Each Command lists the convenience overload and the request overload. Operations list only the request overload. Nested objects are `std::unique_ptr`; test them before dereference.
 
@@ -178,6 +183,8 @@ The convenience overload returns `MotionMode`. The request overload returns the 
 
 #### set_mode
 
+`HOME` is read only. Call `move_home` to begin homing.
+
 <ApiMetaBar kind="command" timeout="7000 ms" overloads="2 overloads" />
 
 Switch the regime and return the applied value. `HOLD`, `OCS2`, `MOVEJ`, and `COMPLIANCE` are accepted.
@@ -204,6 +211,8 @@ Switch the regime and return the applied value. `HOLD`, `OCS2`, `MOVEJ`, and `CO
 ```
 
 #### get_active_stack
+
+Check the active stack for named trajectory, direct head pose and preset support before use.
 
 <ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
 
@@ -276,7 +285,7 @@ Eight scalar accessors share one dual-overload pattern. The default timeout is *
 
 <ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
 
-One whole-body pose servo. All three `Pose3d` arguments are required. The call does not create an Operation and does not take `motion_controller`. Every overload returns [`WholeBodyPoseTarget`](#wholebodyposetarget).
+Servo commands acquire `motion_controller` for each frame. The response acknowledges dispatch. Queries do not take this resource.
 
 ```cpp
 [[nodiscard]] ::fabot::motion::WholeBodyPoseTarget servo_pose(
@@ -317,6 +326,8 @@ std::unique_ptr<OperationSubscription> on_event(std::function<void(<Op>Event)> c
 All five request structs share timing fields: `mode` (`fabot::types::TimingMode`, default `DEFAULT`) and `duration` / `velocity` / `acceleration` / `jerk` / `wait_timeout` (`double`, default `0.0`). `DURATION` requires `duration > 0`. `VELOCITY` requires `velocity > 0`.
 
 #### move_home
+
+Homing checks the target in controller joint order against two fresh samples. Repeated or stalled feedback cannot confirm arrival.
 
 <ApiMetaBar kind="operation" timeout="60 s" resource="motion_controller · queue" cancellable />
 
@@ -367,6 +378,57 @@ Whole-body end-effector motion. The request is [`PoseMove`](#posemove). An empty
 [[nodiscard]] MovePoseOperation move_pose(const ::fabot::motion::PoseMove& request) const;
 ```
 
+### Controller targets and motion
+
+#### servo_joint
+
+1.2.0-alpha.5 · Send one joint target. The first frame checks mode and servo settings. Subsequent frames reuse the mode. When updates stop, the system requests HOLD and restores interpolation settings. Verify arrival separately from the command acknowledgment.
+
+```cpp
+[[nodiscard]] ::fabot::motion::WholeBodyJointTarget servo_joint(
+    const ::fabot::types::JointPositions& body, const ::fabot::types::JointPositions& left_arm, const ::fabot::types::JointPositions& right_arm, const ::fabot::types::JointPositions& head, std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+Pair `names` with `positions` from the same `get_joint()` sample for each chain. Older systems may omit names. Velocity or effort arrays can be empty.
+
+#### get_base_target_pose
+
+Development builds after 1.2.0-alpha.5 · Read the whole-body controller’s base pose target. Use feedback for the measured position.
+
+```cpp
+[[nodiscard]] ::fabot::types::Pose3d get_base_target_pose(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### set_base_mode
+
+Development builds after 1.2.0-alpha.5 · Set the whole-body controller base mode. `BaseState` distinguishes `LOCKED`, `UNLOCKED` and `TRACKING`. `UNKNOWN` indicates missing state information.
+
+```cpp
+[[nodiscard]] ::fabot::motion::BaseState set_base_mode(
+    ::fabot::motion::BaseState mode, std::chrono::milliseconds timeout = std::chrono::milliseconds{2000}) const;
+```
+
+#### servo_base_pose
+
+Development builds after 1.2.0-alpha.5 · Send a base pose to the whole-body controller. Chassis velocity commands use a separate interface.
+
+```cpp
+[[nodiscard]] ::fabot::types::Pose3d servo_base_pose(
+    double x = 0.0, double y = 0.0, double z = 0.0, double qx = 0.0, double qy = 0.0, double qz = 0.0, double qw = 1.0, const std::string& frame_id = "", std::uint64_t stamp_ns = 0, std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### move_joint_trajectory
+
+Development builds after 1.2.0-alpha.5 · Execute a named joint trajectory. Motion runtime 1.6.37 requires one controller and at least two `JointWaypoint` entries. Names must be unique. Order positions and per-axis limits by those names. Completion requires execution success and two fresh samples within endpoint tolerance.
+
+```cpp
+[[nodiscard]] MoveJointTrajectoryOperation move_joint_trajectory(
+    const ::fabot::motion::JointTrajectory& request) const;
+```
+
+Use strictly increasing cumulative seconds in `time_from_start`, starting at zero or later. With `constrained=true`, set every time to zero and supply positive per-axis `max_velocity`, `max_acceleration` and `max_jerk`. Only enable nonzero `blend_ratio` values (0–1) with `use_waypoint_blend_ratio`.
+
 ## Channels
 
 Opening a channel returns a typed handle: `id()`, `descriptor()`, `on_frame(cb)`, `renew()`, `close()`. The default is `qos = fabot::client::QosProfile::Latest`. The callback argument is `std::variant<Frame, OperationError>`. Frame fields are defined once under Types & Enums.
@@ -396,6 +458,8 @@ Opening a channel returns a typed handle: `id()`, `descriptor()`, `on_frame(cb)`
 ```
 
 #### center_of_mass
+
+Center-of-mass calculation matches positions by joint name within one frame. A frame missing end joint positions is skipped. If updates are intermittent, check joint feedback for missing positions.
 
 <ApiMetaBar kind="channel" />
 
@@ -443,6 +507,7 @@ Structs live in `fabot::motion` (`<fabot/generated/motion_generated.h>`). Fields
 | `OCS2` | `1` | Whole-body control |
 | `MOVEJ` | `2` | Joint servo |
 | `COMPLIANCE` | `3` | Force-position hybrid control |
+| `HOME` | `4` | Read only. Use `move_home` for homing |
 
 ### HomePose
 
@@ -488,6 +553,7 @@ Classifies the projected center of mass against the support rectangle. Numeric b
 | `SAFE` | `0` | Margin is on the safe side |
 | `WARNING` | `1` | Margin is low |
 | `VIOLATION` | `2` | Projection is outside the support rectangle |
+| `UNKNOWN` | `3` | Support margin unavailable |
 
 ### WholeBodyJointState
 
@@ -524,6 +590,8 @@ A null pointer keeps that part's current joint angles during the motion.
 
 ### ControlOwner
 
+When `available=false`, `idle` cannot rule out other control sources.
+
 | Field | Type | Default | Summary |
 |-------|------|---------|---------|
 | `source` | `std::string` | `""` | Current control source; empty when idle |
@@ -559,6 +627,8 @@ A null pointer keeps that part's current joint angles during the motion.
 | `head_midpoint_gaze_enabled` | `bool` | `false` | Whether head midpoint gaze is available |
 
 ### CenterOfMass
+
+When `margin_available` is false, support status is `UNKNOWN`. The numeric default cannot establish stability.
 
 | Field | Type | Default | Summary |
 |-------|------|---------|---------|
@@ -629,7 +699,7 @@ The `get_mode` / `set_mode` request overloads use `Mode`. Convenience overloads 
 |------|-------|---------|
 | `Mode` | `mode: MotionMode` | `HOLD` |
 
-## Status, Faults & Concurrency
+## Status, Faults & Resources
 
 ### Status Notes
 
@@ -639,9 +709,9 @@ This module has no status bag. Read joints and regime with `get_joint()` / `get_
 
 | Resource | Policy | Holders | Not locked |
 |----------|--------|---------|------------|
-| `motion_controller` | `queue` | The five `move_*` Operations | Every Command and all three Channels |
+| `motion_controller` | `queue` | `move_*` / `servo_pose` / `set_home_joint_reference` / `servo_joint` / `set_base_mode` / `servo_base_pose` | Other commands and channels |
 
-A member takes the lock only when its resource list is non-empty. Motions queue in submission order and support `op.cancel()`. `servo_pose`, queries, limits, and `set_mode` do not take the lock.
+Servo commands acquire `motion_controller` for each frame. The response acknowledges dispatch. Queries do not take this resource.
 
 ### Common Errors & Faults
 

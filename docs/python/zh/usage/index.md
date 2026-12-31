@@ -2,7 +2,7 @@
 title: 常规操作总览
 status: draft
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
 # 常规操作总览
@@ -44,14 +44,14 @@ updated: 2026-12-24
 ### 配置、技能与服务
 
 12. [配置管理](./configuration/configuration.md) — 整机绑定与能力 / 技能配置域的读写、CAS 冲突处理。
-13. [技能与扩展](./configuration/skills.md) — `robot.skills` 的六个技能：多相机同步、[帧对齐](../reference/skills/frame_align.md)、语音语义、[手柄遥操作](../reference/skills/joystick_teleop.md)、[VR 遥操作](../reference/skills/vr_teleop.md) 与 [数据集录制](../reference/skills/dataset_record.md)。
-14. [平台服务管理](./configuration/services.md) — `ros2`、`obs_collector`、[host](../reference/services/host.md)、[tf](../reference/services/tf.md)、[urdf](../reference/services/urdf.md)、`ocs2`、[`xrt`](../reference/services/xrt.md)，以及运行环境 `environments.ros2`。
+13. [技能与扩展](./configuration/skills.md) — `robot.skills` 的五个技能：[帧对齐](../reference/skills/frame_align.md)、语音语义、[手柄遥操作](../reference/skills/joystick_teleop.md)、[VR 遥操作](../reference/skills/vr_teleop.md) 与 [数据集录制](../reference/skills/dataset_record.md)。
+14. [平台服务管理](./configuration/services.md) — [全部 14 个服务句柄](../reference/services/index.md)，以及运行环境 `environments.ros2`。
 
 ### 测试、迁移与背景
 
 15. [Mock 测试](./testing/mock.md) — `Robot.mock()` 的离线开发与测试能力及限制。
 16. [从 1.0.x 迁移到 1.1.0](./testing/migration.md) — 从旧版本升级时的符号对照与检查清单。
-17. [机器人系统运维与本地控制台](../../robot-system/operations.md) — `fabot` 命令、`fabot console` 界面与服务启停；安装、升级与配置见入门章节。
+17. [机器人系统运维与本地控制台](../../robot-system/operations.md) — `fabot` 命令、`fabot open` 界面与服务启停；安装、升级与配置见入门章节。
 
 ## 常见操作速查
 
@@ -65,4 +65,4 @@ updated: 2026-12-24
 - **捕获并分类错误**：按 `FabotError` 层次捕获，判断 `retryable` 后用 `trace_id` 排查，见[错误处理](./diagnostics/errors.md)。
 - **展示本地化文本**：`Catalogs.load()` 后 `format_error` / `format_log` / `format_fault` / `format_metric`，见[文本目录 Catalogs](./diagnostics/catalogs.md)。
 - **无真机开发联调**：`Robot.mock()`，见[Mock 测试](./testing/mock.md)。
-- **在现场启停机器人系统或看浏览器界面**：`fabot start` / `stop` / `status` / `enable` / `disable` 与 `fabot console`，见[机器人系统运维与本地控制台](../../robot-system/operations.md)；安装、升级与配置见[机器人系统安装与升级](../../robot-system/install.md)与[机器人系统配置](../../robot-system/config.md)。
+- **在现场启停机器人系统或看浏览器界面**：`fabot start` / `stop` / `status` / `fabot daemon enable` / `fabot daemon disable` 与 `fabot open`，见[机器人系统运维与本地控制台](../../robot-system/operations.md)；安装、升级与配置见[机器人系统安装与升级](../../robot-system/install.md)与[机器人系统配置](../../robot-system/config.md)。

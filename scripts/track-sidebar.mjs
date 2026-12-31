@@ -61,12 +61,15 @@ function toSidebarItem(curDir, entry, routeBase, trackRoot) {
     };
   }
 
+  if (entry.type === 'section-header') {
+    return { sectionHeaderText: entry.label ?? '' };
+  }
+
   if (entry.type === 'dir') {
     const subDir = path.join(curDir, entry.name);
     const subMeta = readMeta(subDir);
     const items = subMeta
       ? subMeta
-          .filter((e) => !(typeof e === 'object' && e.type === 'section-header'))
           .map((e) => toSidebarItem(subDir, e, routeBase, trackRoot))
           .filter(Boolean)
       : [];

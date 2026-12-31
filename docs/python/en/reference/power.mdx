@@ -3,7 +3,7 @@ title: Power
 status: draft
 description: "Power reference: battery level, voltage, current, temperature, and charging state. Slots robot.power_1 and robot.power_2 share one read-only status bag and stay independent. No Commands, Operations, or data channels. id is the rail index."
 owner: fabot-core
-updated: 2026-12-14
+updated: 2026-12-30
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,7 +14,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="power"
   slots={['robot.power_1', 'robot.power_2']}
   domain="power"
-  version="1.1.0"
+  version="1.2.0"
   resource="none"
   importPath="from fabot.capabilities.power import Status"
   summary="Reads battery level, voltage, current, temperature, and charging state for two power rails. The rails share one API and are independent slots. There are no commands and no data channels."
@@ -66,8 +66,8 @@ with Robot.connect() as robot:
 
 ## API Quick Index
 
-| Entry | Kind | Default timeout | Resource | Summary |
-|-------|------|-----------------|----------|---------|
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
 | [`id`](#proxy-properties) | <ApiBadge kind="property" /> | — | — | Read-only rail index: `"1"` on `power_1`, `"2"` on `power_2` |
 | [`status()`](#status) | <ApiBadge kind="property" /> | — | — | Read this rail's [`Status`](#status) bag |
 | [`fault_changed`](#events) | <ApiBadge kind="event" /> | — | — | Fault set changed; payload is `Faults` |
@@ -119,7 +119,7 @@ Read-only bag returned by `robot.power_1.status()` and `robot.power_2.status()`.
 | `temperature` | `int` | `0` | Temperature in degrees Celsius |
 | `is_charging` | `bool` | `False` | Whether the rail is charging |
 
-## Status, Faults & Concurrency
+## Status, Faults & Resources
 
 ### Resource Locking
 

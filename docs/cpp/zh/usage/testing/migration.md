@@ -3,12 +3,17 @@ title: 与 Python 的差异
 status: draft
 description: fabot C++ SDK 与 Python SDK 的逐项差异：调用形态、错误与诊断码、坐标系缺口、Mock 通道、命名别名、发布与安装通道，附 Python 写法到 C++ 写法的对照表。
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
 # 与 Python 的差异
 
 两套 SDK 同源同版本，类型名与方法名大体一致，可以直接把 Python 的页面当参照读。但有几处是**有意不同**的，从 Python 迁过来时必须知道。
+
+## 自 1.2.0-alpha.4 起
+
+- 从旧部署和场景删除 `fabot_camera_sync`，保持相机出流，改用 [FrameAlign](../../reference/skills/frame_align.md) 的 `capture` 或 `bundles`。删除旧视图与录制配方，改用 `list_sources()` 和 `sources_json`。
+- 同步升级 SDK、控制台与机器人系统。模块状态移除 `controllable`。应用旧场景前先预览成员差异，补入需保留的服务。
 
 ## 一句话对照
 
@@ -16,10 +21,10 @@ updated: 2026-12-24
 |------|--------|-----|
 | 槽位访问 | 属性 `robot.left_arm` | 方法 `robot.left_arm()` |
 | 连接 | `Robot.connect(...)` 返回 `Robot` | 返回 `Future<Robot>`，要 `.get()` 取 `Result` |
-| 失败 | 抛 `FabotError` 子类，带 `code` | 同步层抛 `std::runtime_error`（**丢码**）；传输层返回 `Result` |
+| 失败 | 抛 `FabotError` 子类，带 `code` | 同步层抛 `fabot::client::SdkError`（`std::runtime_error` 子类，含 `code` 与诊断建议）；传输层返回 `Result` |
 | 运动接口 | 展开为关键字参数 | 只收 request 对象 |
 | 状态枚举 | `IntEnum`，可 `.name` | `enum class`，需自己转名字 |
-| 坐标系 | 有 `wait_for_transform` / `list_frames` / `tree` | 无，用 `merged()` 与轮询 |
+| 坐标系 | `FrameSystem` + `matrix_to_pose` / `pose_to_matrix` | 同名方法已对齐（`tree` / `list_frames` / `wait_for_transform` / `set_default_tool` / `<fabot/frames.hpp>`），结果用 `fabot::tf::Result` |
 | Mock 通道 | 有帧推送接口 | 需 `MockBackend` 注入 |
 | 安装 | `pip install` / `fabot sdk` | 解压 zip + `fabot_sdk_install.sh` |
 | 发布 | 随机器人系统带 wheel | 独立 zip，不进机器人系统 |
@@ -27,6 +32,8 @@ updated: 2026-12-24
 ## 调用形态
 
 ### 槽位是方法
+
+示例要求驱动支持使能控制。络石左右臂均不支持 `get_enable` 和 `set_enable`，请勿在这些机型上运行此使能示例。
 
 ```python
 robot.left_arm.set_enable(True)
@@ -91,19 +98,10 @@ Python 抛 `FabotError` 子类，`code` / `category` / `trace_id` 都在异常�
 
 C++ 分两层：
 
-- 产品层（`Robot` 与槽位 Proxy）同步调用，失败抛 `std::runtime_error{message}`。**诊断码在这一层丢失**。
+- 产品层（`Robot` 与槽位 Proxy）同步调用，失败抛 `fabot::client::SdkError`（`std::runtime_error` 子类），完整保留 `code`、`category` 以及 `diagnostics.description` / `advice`，并可配合 `fabot::Catalogs` 与 `fabot::format_diagnostic` 渲染本地化报告。
 - 传输层（`SystemClient` / `SlotHandle`）返回 `Future<Result<T>>`，`Result::error()` 上的 `code` / `category` 完整。
 
-要从 C++ 拿到诊断码，只能走传输层：
-
-```cpp
-auto resolved = robot._client().resolve("arm").get();
-if (!resolved) {
-    const auto code = resolved.error().code;       // 完整诊断码
-}
-```
-
-诊断码的语义与文本两套 SDK 共用，查 [诊断码参考](../../../python/reference/error-codes.md)。
+诊断码的语义与文本两套 SDK 共用，查 [诊断码参考](../../reference/error-codes.md) 与 [文本目录 Catalogs](../../reference/catalogs.md)。
 
 ## 枚举没有名字
 
@@ -115,14 +113,15 @@ const char* mode_name(fabot::client::RobotMode mode);
 
 参见 [核心类型与枚举](../../reference/types.md) 里的枚举取值表。
 
-## 坐标系的三个缺口
+## 坐标系对照
 
-| 能力 | Python | C++ 替代写法 |
-|------|--------|-------------|
-| 取整棵树 | `frames.tree()` | `robot.frames().merged()` |
-| 列出帧名 | `frames.list_frames()` | `robot.frames().merged().frames()` |
-| 等变换出现 | `frames.wait_for_transform(...)` | 轮询 `can_transform` / `lookup` |
-| 默认工具切换 | `set_default_tool(side, tool, persist)` | 无同名方法；用 `set_frame` 写边 |
+C++ 坐标系已补齐 `tree()`、`list_frames()`、`wait_for_transform(...)`、`set_default_tool(...)`、`scoped_frame(...)` 以及 `<fabot/frames.hpp>` 的 `matrix_to_pose` / `pose_to_matrix`，主要差别仅在返回与入参类型：
+
+| 方面 | Python | C++ |
+|------|--------|-----|
+| 返回类型 | 直接返回 `Transform3d` 或抛异常 | `fabot::tf::Result<T>`（检查布尔值再读 `.value`） |
+| 写边入参 | `(parent, child, transform)` | `fabot::tf::EdgeRecord` |
+| 矩阵与位姿互转 | `fabot.frames.matrix_to_pose` / `pose_to_matrix` | `fabot::frames::matrix_to_pose` / `pose_to_matrix`（也可经 `robot.frames()` 调用） |
 
 细节见 [坐标系](../../reference/frames.md)。
 
@@ -153,7 +152,7 @@ C++ 的通道默认不 stub，开通道会失败，这是最容易踩的一处�
 
 ## 从 1.1.0 文档迁到当前开发线
 
-下面这些改名 Python 与 C++ 相同，只是调用写成成员函数。新增的 `info` / `urdf` / `align` / `frame_align` / `host` / `tf` 见 [更新日志](../../changelog.md)。
+下面这些改名 Python 与 C++ 相同，只是调用写成成员函数。新增的 `info` / `urdf` / `frame_align` / `host` / `tf` 见 [更新日志](../../changelog.md)。
 
 | 1.1.0 文档 | 当前开发线 |
 |------------|------------|
@@ -169,15 +168,13 @@ C++ 的通道默认不 stub，开通道会失败，这是最容易踩的一处�
 | 面屏 `get_state()` | 已删除，只用 `get_status()` |
 | 升降柱 `get_enable()` / `set_enable()` | 已删除 |
 | `robot.teleop()` | 已删除。改用 [`robot.skills().joystick_teleop()`](../../reference/skills/joystick_teleop.md) / [`robot.skills().vr_teleop()`](../../reference/skills/vr_teleop.md)。说明见 [teleop](../../reference/teleop.md) |
-| `frame_align` 的 `get_views()` | `list_views()` |
-| `frame_align` 的 `capture_aligned()` | `capture()` |
-| `frame_align` 的 `get_snapshot()` | 已删除。预览用 `robot.align().snapshot()` |
-| `robot.align().capture_aligned()` | `robot.align().capture()` |
+| `frame_align` 的 `get_views()` | `list_sources()` |
+| `robot.align()` / `get_snapshot` | `robot.skills().frame_align().capture("", false)` |
 | 升降柱 `set_height_zero()` | 已删除 |
 
 ## 技能投影
 
-Python 的产品层会把 skill 的 `client_projection` 水合成友好的结构；C++ 直接返回线协议类型（例如 `SyncedFrameSetWire`）。只影响 `robot.skills()` 的返回值形态，不影响能力槽位。
+两套 SDK 的帧对齐均返回 `AlignedBundle`。
 
 ## 安装与发布
 

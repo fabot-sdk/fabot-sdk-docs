@@ -1,0 +1,176 @@
+---
+title: 媒体流服务
+status: draft
+description: robot.services().media() — 注册视频源，申请和释放视频流租约。
+owner: fabot-core
+updated: 2026-12-31
+---
+
+import { ApiBadge, ApiHeader } from '@theme';
+
+# 媒体流服务
+
+<ApiHeader
+  id="fabot_media"
+  slots={['robot.services().media()']}
+  domain="service"
+  version="1.2.0"
+  importPath="#include <fabot/services.hpp>"
+  summary="注册视频源，申请和释放视频流租约。"
+  traits={[{ label: 'MediaServiceHandle', kind: 'property' }]}
+/>
+
+## 核心概念与工作模型
+
+> 自 1.2.0-alpha.4 起
+
+`robot.services().media()` — 注册视频源，申请和释放视频流租约。
+
+```mermaid
+flowchart LR
+    S["robot.services().media()"] --> A["status / is_running"]
+    S --> B["start / stop / restart"]
+    S --> C["MediaConfig"]
+```
+
+## 快速上手
+
+```cpp
+auto& svc = robot.services().media();
+const auto state = svc.status();
+```
+
+## API 速查索引
+
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`ensure_source`](#ensure_source) | <ApiBadge kind="command" /> | 3000 ms | — | 注册视频源和可用规格 |
+| [`unregister_source`](#unregister_source) | <ApiBadge kind="command" /> | 3000 ms | — | 注销视频源 |
+| [`acquire_stream`](#acquire_stream) | <ApiBadge kind="command" /> | 5000 ms | — | 按协议、编码和规格申请视频流 |
+| [`release_stream`](#release_stream) | <ApiBadge kind="command" /> | 3000 ms | — | 按租约 ID 释放视频流 |
+| [`get_stream_state`](#get_stream_state) | <ApiBadge kind="command" /> | 3000 ms | — | 按视频源查询流状态 |
+| [`start`](#start) / [`stop`](#stop) / [`restart`](#restart) | <ApiBadge kind="command" /> | — | — | 启停与重启 |
+| [`status`](#status) / [`is_running`](#is_running) | <ApiBadge kind="command" /> | — | — | 进程状态 |
+| [`get_config`](#get_config) / [`set_config`](#set_config) / [`edit_config`](#edit_config) | <ApiBadge kind="command" /> | — | — | MediaConfig |
+
+## 方法
+
+需要连同依赖启动时用 `start(true)`。确认下游影响后可用 `stop(true)` 级联停止。返回操作回执后检查最终结果。
+
+### ensure_source
+
+注册视频源和可用规格
+
+```cpp
+[[nodiscard]] ::fabot::media::EnsureSource ensure_source(
+    const std::string& source_id, const std::string& friendly_name, std::vector<std::unique_ptr<::fabot::camera::StreamProfile>> profiles, std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+### unregister_source
+
+注销视频源
+
+```cpp
+[[nodiscard]] ::fabot::types::Outcome unregister_source(
+    const std::string& source_id, std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+### acquire_stream
+
+按协议、编码和规格申请视频流
+
+```cpp
+[[nodiscard]] ::fabot::media::AcquireStream acquire_stream(
+    const std::string& source_id, ::fabot::camera::StreamKind stream, ::fabot::camera::MediaProtocol protocol, ::fabot::camera::VideoCodec codec, const ::fabot::camera::StreamProfile& profile, std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+```
+
+### release_stream
+
+按租约 ID 释放视频流
+
+```cpp
+[[nodiscard]] ::fabot::types::Outcome release_stream(
+    const std::string& lease_id, std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+### get_stream_state
+
+按视频源查询流状态
+
+```cpp
+[[nodiscard]] ::fabot::media::StreamStatus get_stream_state(
+    const std::string& source_id, std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+保存申请结果中的租约 ID，使用结束后调用 `release_stream`。释放租约与注销整个源是两项独立操作。
+
+### start
+
+```cpp
+void start();
+```
+
+### stop
+
+```cpp
+void stop();
+```
+
+### restart
+
+```cpp
+void restart();
+```
+
+### status
+
+```cpp
+fabot::client::ServiceState status() const;
+```
+
+### is_running
+
+```cpp
+bool is_running() const;
+```
+
+### get_config
+
+```cpp
+MediaConfig get_config() const;
+```
+
+### set_config
+
+```cpp
+void set_config(const MediaConfig& config) const;
+```
+
+### edit_config
+
+```cpp
+void edit_config(const std::function<void(MediaConfig&)>& change) const;
+```
+
+## 数据通道
+
+无 SDK 数据通道。
+
+## 事件
+
+无专用业务事件。
+
+## 数据类型与枚举
+
+### MediaConfig
+
+`media` → `publish_host, rtsp_port, webrtc_port, encoder, bitrate_bps, gop_frames`
+
+## 状态、故障与资源并发
+
+所有服务句柄均提供 `start()`、`stop()`、`restart()`、`status()` 和 `is_running()`。启停仍受依赖和联锁检查约束。
+
+## 相关
+
+- [平台服务](./index.md)
+- [Manager](../manager.md)

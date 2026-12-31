@@ -2,7 +2,7 @@
 title: Troubleshooting
 status: draft
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-30
 ---
 
 # Troubleshooting
@@ -97,7 +97,7 @@ The e-stop is a robot-wide latch: after engaging, `robot.status().mode` becomes 
 1. Confirm the latch and its source: `robot.estop.status()` returns `EstopState` (`asserted` / `reason` / `source_id`) and `robot.status().is_estopped` is `True`. Changes can also be watched through `robot.events.estop_changed`.
 2. Clear the latch: after confirming safety, call `robot.estop.release(reason="...")`.
 3. Confirm it cleared: check `robot.status()` again and verify `mode` is no longer `Estopped`. If it still is, use `EstopState.reason` / `source_id` to find the source still holding the latch.
-4. Inspect leftover faults: `robot.faults()` lists faults recorded while stopped (each `FaultState` has `code` / `severity`); check `lifecycle()` / `health()` on the slots you use and continue only once they are `Active` and healthy.
+4. Inspect leftover faults: `robot.faults()` lists faults recorded while stopped (each `FaultState` has `code` / `severity`); check `lifecycle()` / `health()` on the slots you use and continue only once they are `Active` and healthy. If `fabot start` continues waiting on `fabot_motion` / `fabot_ocs2` after release, inspect `fabot obs logs --unit fabot_recovery_strategy` for `waist_power_timeout` and verify waist power and CAN wiring rather than skipping the probe or restarting Manager.
 
 ```python
 from fabot import Robot

@@ -3,7 +3,7 @@ title: 概述与架构
 status: draft
 description: C++ SDK 在系统中的位置、能力与槽位、两层 API、错误模型与线程约束。
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
 # 概述与架构
@@ -23,7 +23,7 @@ flowchart LR
     Manager -.->|"共享内存坐标树"| App
 ```
 
-能力（Capability）是机器人上的领域功能单元，装在槽位（Slot）上；SDK 为每个槽位提供强类型 proxy。技能（Skill）有 6 个，经 `robot.skills()` 访问：`camera_sync`、`frame_align`、`voice_aiui`、`joystick_teleop`、`vr_teleop`、`dataset_record`。策略有 1 个，`robot.strategies().recovery_strategy()`。平台服务公开 `ros2`、`obs_collector`、`host`、`tf`、`urdf`、`ocs2`、`xrt`；运行环境是 `robot.environments().ros2()`。
+能力（Capability）是机器人上的领域功能单元，装在槽位（Slot）上；SDK 为每个槽位提供强类型 proxy。技能（Skill）有 5 个，经 `robot.skills()` 访问：`frame_align`、`voice_aiui`、`joystick_teleop`、`vr_teleop`、`dataset_record`。策略有 1 个，`robot.strategies().recovery_strategy()`。平台服务公开 `ros2`、`obs_collector`、`host`、`tf`、`urdf`、`kinematics`、`inex`、`media`、`mediamtx`、`rmw_zenohd`、`time_sync`、`vr_video`、`ocs2`、`xrt`；运行环境是 `robot.environments().ros2()`。
 
 ## 能力、槽位与 Proxy
 
@@ -66,12 +66,14 @@ if (robot.has_adapter("left_arm")) {
 | `fabot::Robot::sdk_version()` | 本机 SDK 版本（静态方法） |
 | `robot.estop().status()` | 急停闩锁 |
 | `robot.urdf().load()` | 按需加载当前 URDF，见 [模型资源 Urdf](../reference/services/urdf.md) |
-| `robot.align()` | 帧对齐会话，见 [帧对齐 FrameAlign](../reference/skills/frame_align.md) |
+| `robot.workload()` / `robot.modules()` | [业务与模块控制](../reference/manager.md#workload) |
 | `robot.frames()` | 客户端坐标系，仍在 |
-| `robot.skills()` | `camera_sync`、`frame_align`、`voice_aiui`、[`joystick_teleop`](../reference/skills/joystick_teleop.md)、[`vr_teleop`](../reference/skills/vr_teleop.md)、[`dataset_record`](../reference/skills/dataset_record.md) |
+| `robot.skills()` | `frame_align`、`voice_aiui`、[`joystick_teleop`](../reference/skills/joystick_teleop.md)、[`vr_teleop`](../reference/skills/vr_teleop.md)、[`dataset_record`](../reference/skills/dataset_record.md) |
 | `robot.strategies().recovery_strategy()` | 急停恢复相关配置 |
-| `robot.scenarios()` | 场景库与部署预览，见 [Robot 门面](../reference/robot.md#scenarios) |
-| `robot.services()` | `ros2`、`obs_collector`、[host](../reference/services/host.md)、[tf](../reference/services/tf.md)、[urdf](../reference/services/urdf.md)、`ocs2`、[`xrt`](../reference/services/xrt.md)。历史日志是 `obs_collector().query_logs(...)`，观测存储是 `get_store()`，句柄状态是 `status()` |
+| `robot.scenarios()` | 版本化场景库与受确认部署，见 [场景管理 Scenarios](../reference/scenarios.md) |
+| `robot.manager()` | 监督摘要、在线会话、单单元与整机部署控制，见 [监督与部署 Manager](../reference/manager.md) |
+| `robot.configuration()` | 整机类型化配置（`RobotConfig` / `SlotBinding`）与运控/相机转发，见 [整机配置 Configuration](../reference/configuration.md) |
+| `robot.services()` | `ros2`、`obs_collector`、[host](../reference/services/host.md)、[tf](../reference/services/tf.md)、[urdf](../reference/services/urdf.md)、[kinematics](../reference/services/kinematics.md)、`ocs2`、[`xrt`](../reference/services/xrt.md)、[`inex`](../reference/services/inex.md)、[`media`](../reference/services/media.md)、[`mediamtx`](../reference/services/mediamtx.md)、[`rmw_zenohd`](../reference/services/rmw_zenohd.md)、[`time_sync`](../reference/services/time_sync.md)、[`vr_video`](../reference/services/vr_video.md)。历史日志是 `obs_collector().query_logs(...)`，观测存储是 `get_store()`，句柄状态是 `status()` |
 | `robot.environments().ros2()` | 运行环境，只读写配置 |
 | `robot.events().reset_pressed()` | 复位按钮长按 |
 

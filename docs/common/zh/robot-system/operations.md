@@ -2,99 +2,68 @@
 title: 机器人系统运维与本地控制台
 status: draft
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
 # 机器人系统运维与本地控制台
 
-本页是现场运维入口：机器人主机上运行的那套软件（下称**机器人系统**）提供控制面，SDK 只是连到它的客户端。日常启停、查版本、看日志、打开浏览器控制台都在这里；安装、升级与卸载见 [机器人系统安装与升级](../python/getting-started/install.md)，参数配置与首次开机配置见 [机器人系统配置](./config.md)。
+本页是现场运维入口：机器人主机上运行的那套软件（下称**机器人系统**）提供控制面，SDK 只是连到它的客户端。日常启停、查版本、看日志、打开浏览器控制台都在这里；安装、升级与卸载见 [机器人系统安装与升级](./install.md)，参数配置与首次开机配置见 [机器人系统配置](./config.md)。
 
-## 与 SDK 的关系
+## 先检查状态
 
-- SDK（`fabot-sdk`，导入名 `fabot`）跑在**你的应用进程**里；机器人系统跑在**机器人主机**上，提供控制面（默认端口 7557）。
-- `Robot.connect(...)` 建立的就是到机器人系统的连接。能力、技能与平台服务都由机器人系统侧提供，SDK 在应用侧给出强类型代理。
-- 两者按**同一产品版本号**配套发布，见 [版本配套](./compatibility.md)。
+在机器人主机执行 `fabot status` 查看版本、活动槽、业务阶段和控制台地址。用 `fabot doctor` 诊断安装和运行环境。远端控制命令可用 `fabot -t HOST workload status`。守护进程、系统安装、运控工作区和离线数据集维护只支持本机。
 
-```mermaid
-flowchart LR
-    App["你的应用<br/>(fabot-sdk)"] -->|"Zenoh 控制面 7557"| System["机器人系统<br/>(机器人主机)"]
-    Console["fabot console<br/>(浏览器页面)"] -->|"同一条 SDK 通路"| System
+## 业务、模块与进程
+
+| 目标 | 命令 | 影响 |
+|---|---|---|
+| 整机业务 | `fabot workload status`、`fabot start`、`fabot stop`、`fabot restart` | 启停业务，保留管理服务和控制台 |
+| 临时调整模块 | `fabot module list`、`fabot module start ID`、`fabot module stop ID` | 仅当前实例有效，`fabot module clear-override ID` 恢复基线 |
+| 监督单元 | `fabot unit status UNIT`、`fabot unit restart UNIT` | 可能影响同一进程的多个模块 |
+| 系统服务 | `fabot daemon status`、`fabot daemon restart` | 作用于 `fabot.service`，可能恢复上次业务运行意图 |
+| 开机自启 | `fabot daemon enable`、`fabot daemon disable` | 不清除业务运行意图 |
+
+启动可能使设备上电。缺少上游依赖时先用 `fabot module deps ID` 检查，再决定是否追加 `--with-deps`。停止时如有依赖方，核对影响后才使用 `--cascade`。等待超时（退出码 5）不代表操作已取消，用 `fabot workload operation get ID` 查看结果。
+
+## 场景和配置
+
+> 1.2.0-alpha.5 之后的开发版本 · 首次安装会保存并关联「默认场景」v1，不会自动启动业务。升级沿用原有关联。新建场景默认提取已保存的当前配置，也可选择空白场景。临时场景按实例增加需求，机载 VR 采集关闭后释放绑定的需求，其他实例或手动启动的模块保留。
+
+用 `fabot scenario current` 和 `fabot scenario stack` 核对当前场景与切换历史。`fabot config pending` 列出已提交但尚未应用的修改。`fabot config apply-pending` 和 `fabot config discard-pending` 分别整体应用和放弃暂存。立即应用其他修改也可能使暂存生效。
+
+## 内嵌控制台
+
+> 1.2.0-alpha.5 之后的开发版本 · 从「整机总览」或「运动控制」顶部打开「硬件配置」，选择设备后核对运控硬件、相机序列号和通信参数。按各设备的提示保存。设备角标和标题栏可查看故障与警告，点击带下划线的故障来源可定位配置。整机配置导入导出在「全局设置」。
+
+控制台随管理服务启动。执行 `fabot open` 打开浏览器，或用 `fabot open --no-open` 只打印地址。默认监听 `0.0.0.0:8787`，端口被占用时顺延，以实际地址为准。可在服务环境中设置 `FABOT_CONSOLE_BIND`，或用 `FABOT_CONSOLE_ENABLED=0` 关闭页面。
+
+控制台实时录制和回放的 3D 视图在仅有机械臂反馈时也显示头部。同帧缺失的头部关节以零位示意，右下角会提示。示意值不会写入录制数据。
+
+### INEX 本机设置与运行诊断
+
+在当前场景的「服务」中找到 `fabot_inex`。启停规则随场景保存。先处理场景草稿，再打开「配置」，选择外部管理或自动管理并设置各项超时。业务空闲、运控和监测都已停止且没有待生效配置时，点击「保存到本机」。设置独立于场景，下次启动监测时读取。保存不会迁移或启动容器。
+
+运行中或启动失败时，点击波形按钮打开「运行诊断」，检查容器、无图形环境、总线、遥测、控制器通信和双臂上电反馈。没有有效报告时读数为未知。就绪或通过准入检查不代表伺服指令已送达。
+
+## 日志与故障
+
+用 `fabot obs logs --daemon -f` 跟踪服务日志，`fabot obs logs --unit fabot_ocs2` 查看运控日志。用 `fabot obs faults` 和 `fabot safety status` 检查故障与安全状态。iNexus 环境检查使用 `fabot motion doctor`，已有容器迁移见 `fabot motion inex prepare -h`。
+
+## 遥操和录制
+
+数据录制工作台左侧资源树列出数据集和录制段。用标签页在实时录制和回放间切换。默认四路监看，可进入专注模式、缩放面板或联动查看关节曲线。开录前勾选数据源并核对就绪状态。命令行可用 `fabot dataset record cups --source head_camera/color --source left_arm/joints`。
+
+`fabot teleop status` 查询遥操状态，`fabot teleop vr preview` 只预览。`fabot teleop vr follow` 会发送运动指令。普通手柄使用 `fabot teleop joystick status`。切换来源前退出 UPDATE，回到 STORAGE，按现场规程确认实体停稳。停止发布或关闭浏览器不能保证设备停稳。禁止其他来源并行发令。
+
+录制跟随帧对齐的 `alignment.fps`。用重复的 `--source` 选择数据流。实机和隔离模拟分别使用以下命令。
+
+```bash
+fabot dataset record feedback --source chassis/odom
+fabot dataset record follow --source chassis/vr_twist_target --source chassis/odom --vr-trigger stock
+fabot dataset record demo --source chassis/sim_twist_target --source chassis/sim_odom
 ```
 
-## 通常随机器人预装
-
-机器人系统一般随机器人一起交付：出厂或交付时已安装，并已按机型配好。因此：
-
-- 应用侧一般**不需要自己安装**机器人系统，拿到机器人后直接连接即可。
-- 需要重装、升级或换机时，按 [机器人系统安装与升级](../python/getting-started/install.md) 操作；装完或换机后的参数配置见 [机器人系统配置](./config.md)。
-- 系统由 systemd 单元 `fabot.service` 托管。新装会启用该服务，业务保持空闲。出厂交付是否已拉起业务取决于交付配置，用 `fabot status` 可以看到管理服务与业务阶段。
-
-## `fabot` 命令
-
-机器人系统装好后提供统一命令 `fabot`，在机器人主机上执行。它只做运维，不替代 SDK；每个命令都有说明页（`fabot help <命令>` 或 `fabot <命令> -h`）。
-
-| 命令 | 作用 |
-|------|------|
-| `fabot start` / `stop` / `restart` | 通过 Manager 启动 / 停止 / 重启当前整机业务。Manager 与独立控制台保持在线。`stop` 等待遥操和采集释放，再排空并停止全部受管业务 |
-| `fabot status` | 汇总当前状态：版本、活动槽、管理服务 `fabot.service` 的 active / enabled、业务阶段与就绪数量、已应用场景、阻塞原因、配置覆盖、各端口是否监听。只读，系统没起来也退出 0 |
-| `fabot enable` / `disable` | 打开 / 关闭 `fabot.service` 的开机自启。新装默认开启 |
-| `fabot doctor` | 逐项检查安装与运行状态，任一项 fail 时退出码为 1，并给出修复命令。业务空闲时跳过业务端口与坐标系共享内存检查 |
-| `fabot logs [-f]` | 读 `fabot.service` 的 journal |
-| `fabot version` | 打印产品根、架构、活动槽位、版本与各命令实际使用的程序路径 |
-| `fabot console ...` | 本地控制台，见下节 |
-
-`start` / `stop` / `restart` 通过本机 Manager 提交，最多等待 60 秒。超时返回 1，Manager 继续执行，用 `fabot status` 看阻塞原因。仅 `start` 在 Manager 离线时会尝试拉起其 systemd 单元。`enable` / `disable` 只改开机自启，不启动或停止单元。当前用户不是 root 且需要提权时，命令会先说明要做什么，再让 `sudo` 询问密码。
-
-维护 Manager 进程本身（启停 `fabot.service`）用 `fabot-admin start` / `stop` / `restart`，与上面的业务启停不是同一件事。
-
-一个典型的开箱检查：
-
-```console
-$ fabot status          # 管理服务、业务阶段、端口监听
-$ fabot doctor          # 逐项体检，fail 时给出修复命令
-$ fabot start           # 新装后业务空闲时，按当前配置启动业务
-$ fabot logs -f         # 跟随 journal 看启动过程
-```
-
-输出里的值随现场变化，这里不贴固定样例。
-
-## `fabot console`
-
-`fabot console` 是机器人系统自带的**本地 Web 控制台**，用浏览器打开机器人地址即可，不需要额外安装客户端。
-
-- 默认监听 `0.0.0.0:8787`，访问 `http://<机器人地址>:8787/`。端口被占用时自动顺延到下一个空闲端口，并在启动输出里说明。
-- 顶栏分成整机、坐标系、模块、功能检测、故障排查、演练（Playground）六个页面。整机页看版本、运行模式、连接状态、相机绑定与故障汇总；模块页把能力、技能、服务、环境排在同一页；演练页把 SDK 调用连成流程，可选 mock 或连真机运行。
-- 控制台自己也是一个 SDK 应用：它通过 `Robot.from_config()` 连接本机控制面。所以机器人系统没起来时页面仍能打开，只是显示未连接。
-
-![fabot console 整机页：顶栏是功能分区，工具条是运控、设置与急停，下方三张卡是整机状态、运控配置与相机状态](/images/robot-console-zh.png)
-
-*截图取自开发环境；机型、版本、相机绑定等字段随现场变化。*
-
-### 启停控制台
-
-| 命令 | 作用 |
-|------|------|
-| `fabot console start` / `stop` / `restart` | 启动 / 停止 / 重启 `fabot-console.service`；`start` 与 `restart` 在端口进入监听后打印可访问 URL |
-| `fabot console status` | 打印单元的 active / enabled、端口号与监听状态；监听中时列出 URL |
-| `fabot console enable` / `disable` | 打开 / 关闭控制台的开机自启（安装后默认关闭） |
-| `fabot console` | 不经单元，前台直接提供页面 |
-| `fabot console --bind HOST:PORT` | 指定前台监听地址，默认 `0.0.0.0:8787` |
-
-几个容易混的点：
-
-- `fabot console stop` 只停 `fabot-console.service`；用 `fabot console` 前台起的进程不受影响，需要 Ctrl-C 结束。
-- 控制台单元不依赖业务启停：`fabot stop` 不会带走控制台或 Manager，控制台先起来也只是显示未连接。
-- 控制台是给人看的运维界面。应用侧要读同样的状态，用 SDK 的 `robot.status()` / `robot.faults()` / `robot.logs` 等接口，见 [状态、故障与生命周期](../python/usage/data/status-faults.md) 与 [日志、指标与可观测性](../python/usage/diagnostics/observability.md)。
-
-## 现场采集与遥操
-
-这些命令在机器人主机上执行，参数以 `fabot <命令> -h` 为准：
-
-| 命令 | 作用 |
-|------|------|
-| `fabot record DATASET --task TASK` | 打开录制会话。可选 `--profile`、`--mode`、`--daily`、`--vr-trigger` |
-| `fabot dataset …` | 本机离线数据集管理：`inspect`、`validate`、`sync`、`export` 等，见 `fabot dataset -h` |
-| `fabot vr start [--robot HOST]` | 预览头显输入。默认预览；真机跟随默认关闭 |
+VR 底盘来源由 `pico.chassis_source` 设置，默认 `disabled`。实机桥接用 `bridge`，自研底盘转发速度还需单独启用 `network.cmd_vel_enabled`。仅在隔离环境使用 `simulation`。快捷键 50 开录、51 停录、53 软删除最近符合条件的段，52 不再标注。离线检查和导出见 `fabot dataset -h`。
 
 ## 相关页面
 

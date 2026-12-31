@@ -1,0 +1,370 @@
+---
+title: Scenarios
+status: draft
+description: Manage local scenario versions, preview deployment changes, activate a scene or restore the previous deployment.
+owner: fabot-core
+updated: 2026-12-31
+---
+
+import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
+
+# Scenarios
+
+<ApiHeader
+  id="scenarios"
+  slots={['robot.scenarios()']}
+  domain="core"
+  version="1.2.0"
+  importPath="#include <fabot/robot.hpp>"
+  summary="Manage local scenario versions, preview deployment changes, activate a scene or restore the previous deployment."
+  traits={[{ label: "10 methods", kind: "command" }]}
+/>
+
+## Core Concepts & Working Model
+
+> Development builds after 1.2.0-alpha.5 · A fresh installation creates and associates the default scenario at v1 without starting the workload. Upgrades preserve existing associations. Deleting the default does not recreate it. Identify scenarios by ID and version and handle an empty association.
+
+> **Version note** — The switch stack and reapplication are available in 1.2.0-alpha.3. Use `update`, `activate` and `restore` for previews previously exposed as separate methods.
+
+`robot.scenarios()` requires Manager v2 with `SCENARIOS` and a non-mock connection. The library stores versions. Read live state with `current()`. Editing a scene only updates the library by default. Use `activate` to deploy it.
+
+```mermaid
+flowchart LR
+    list --> get --> activate
+    create --> update --> activate
+    activate --> current --> restore
+```
+
+## Quick Start
+
+Preview the first saved scene without changing the deployment.
+
+```cpp
+using S = fabot::Robot::Scenarios;
+auto sc = robot.scenarios();
+auto library = sc.list();
+if (!library.scenes.empty()) {
+    S::ActivateOptions opts;
+    opts.dry_run = true;
+    auto preview = sc.activate(library.scenes.front(), opts);
+    if (preview.plan) {
+        const auto& plan = *preview.plan;
+        std::cout << plan.changes.size() << " changes, "
+                  << plan.conflicts.size() << " conflicts, "
+                  << plan.blocked.size() << " blocked" << std::endl;
+    }
+}
+```
+
+## API Quick Index
+
+| Entry | Kind | Default Timeout | Resource | Description |
+|-------|------|-----------------|----------|-------------|
+| [`list`](#list) | <ApiBadge kind="command" /> | Client default | — | List scenes and library generation |
+| [`current`](#current) | <ApiBadge kind="command" /> | Client default | — | Inspect live settings and runtime |
+| [`get`](#get) | <ApiBadge kind="command" /> | Client default | — | Read a scene version |
+| [`create`](#create) | <ApiBadge kind="command" /> | Client default | — | Create a scene |
+| [`update`](#update) | <ApiBadge kind="command" /> | Client default | — | Edit a scene or live settings |
+| [`remove`](#remove) | <ApiBadge kind="command" /> | Client default | — | Delete a scene and return the new generation |
+| [`activate`](#activate) | <ApiBadge kind="command" /> | Client default | — | Switch scenes and optionally start the deployment |
+| [`switch_stack`](#switch_stack) | <ApiBadge kind="command" /> | Client default | — | List effective checkpoints from oldest to newest |
+| [`reapply_current`](#reapply_current) | <ApiBadge kind="command" /> | Client default | — | Reapply the associated version to correct drift without losing the stack |
+| [`restore`](#restore) | <ApiBadge kind="command" /> | Client default | — | Undo the last switch |
+| [`switch_to`](#switch_to) | <ApiBadge kind="command" /> | — | — | Switch the base scenario using replace-style `activate`. |
+| [`history`](#history) | <ApiBadge kind="command" /> | — | — | Read checkpoints as with `switch_stack`. |
+| [`enter`](#enter) | <ApiBadge kind="command" /> | — | — | Add temporary modules and settings to a running workload. This prepares modules without starting capture or following. |
+| [`exit`](#exit) | <ApiBadge kind="command" /> | — | — | Release one session. Base deployment, manually started modules and shared requirements remain. |
+
+## Methods
+
+Types below are nested in `Robot::Scenarios`. A zero millisecond `timeout` uses the client default.
+
+### Inspect and edit
+
+#### list
+
+<ApiMetaBar kind="command" />
+
+```cpp
+struct ListOptions {
+    bool include_activity{false};
+    Timeout timeout{};
+};
+List list() const;
+List list(const ListOptions& options) const;
+```
+
+Enable `include_activity` to include up to 128 recent entries in `activity`.
+
+#### current
+
+<ApiMetaBar kind="command" />
+
+```cpp
+struct CurrentOptions {
+    bool include_meta{false};
+    std::vector<std::pair<std::string, std::string>> module_configs;
+    Timeout timeout{};
+    Names config_for{};
+};
+State current() const;
+State current(const CurrentOptions& options) const;
+```
+
+Set `include_meta` for the catalog and inventory. Pass module key and adapter name pairs in `module_configs` for specific configurations.
+
+#### get
+
+<ApiMetaBar kind="command" />
+
+```cpp
+struct GetOptions {
+    std::optional<std::uint64_t> version;
+    Timeout timeout{};
+};
+Scene get(const Target& target) const;
+Scene get(const Target& target, const GetOptions& options) const;
+```
+
+A name or ID selects the latest version by default. Supply `version` or a versioned reference to pin it.
+
+#### create
+
+Use the same specification to save a scenario or start a temporary session. `Scene create(const Spec& spec, Timeout timeout = {}) const;`
+
+<ApiMetaBar kind="command" />
+
+```cpp
+struct CreateOptions {
+    std::string name;
+    std::optional<Target> base;
+    std::optional<Modules> modules;
+    Values values;
+    std::optional<std::string> description;
+    Timeout timeout{};
+    Config config{};
+};
+Scene create(const CreateOptions& options) const;
+```
+
+Derive from a saved scene with `base`, or supply `modules` and `values` directly.
+
+#### update
+
+Staged and deferred application are equivalent. When both ends support chunking, large scenarios transfer automatically in chunks with a 2 MiB encoded limit. Failed writes are not retried automatically.
+
+<ApiMetaBar kind="command" />
+
+```cpp
+struct UpdateOptions {
+    std::optional<std::string> name;
+    Values values;
+    Names unset_values;
+    std::optional<Modules> modules;
+    Names unset_modules;
+    bool replace{false};
+    std::optional<std::string> description;
+    std::optional<std::string> change_note;
+    ApplyMode apply{ApplyMode::kDefault};
+    std::optional<State> base_state;
+    bool dry_run{false};
+    std::optional<Plan> plan;
+    bool confirm_empty{false};
+    std::string request_id;
+    Timeout timeout{};
+    Config config{};
+};
+Result update(const std::optional<Target>& target, const UpdateOptions& options) const;
+```
+
+Updates merge by default. Remove overrides with `unset_values` / `unset_modules` or use `replace` for full replacement. The modes `ApplyMode::kNone` / `kDeferred` / `kImmediate` save only, defer changes or apply immediately. A scene target defaults to save only, which disallows previews. Pass `std::nullopt` as the target to edit live settings directly with deferred application by default.
+
+#### remove
+
+<ApiMetaBar kind="command" />
+
+```cpp
+struct RemoveOptions {
+    std::optional<std::uint64_t> version;
+    Timeout timeout{};
+};
+std::uint64_t remove(const Target& target) const;
+std::uint64_t remove(const Target& target, const RemoveOptions& options) const;
+```
+
+Check the target version with `get` before deleting. The return value is the library generation.
+
+### Activate and restore
+
+#### activate
+
+The default is `switch_kind="replace"`. Use `"push"` for a temporary switch. Choose `mode="staged"` to defer activation or keep `"immediate"`. Consecutive staged edits create a single checkpoint when applied.
+
+<ApiMetaBar kind="command" />
+
+```cpp
+struct ActivateOptions {
+    std::optional<std::uint64_t> version;
+    bool start{false};
+    bool wait{false};
+    bool dry_run{false};
+    std::optional<Plan> plan;
+    bool confirm_empty{false};
+    std::string request_id;
+    Timeout timeout{};
+    std::string mode{"immediate"}, switch_kind{"replace"};
+};
+Result activate(const Target& target) const;
+Result activate(const Target& target, const ActivateOptions& options) const;
+```
+
+Enable `start` to start the deployment as part of the switch. Enable `wait` to wait for settlement and inspect `runtime`.
+
+#### switch_stack
+
+List effective checkpoints from oldest to newest.
+
+```cpp
+std::vector<SwitchCheckpoint> switch_stack(Timeout timeout = {}) const;
+```
+
+#### reapply_current
+
+Reapply the associated version to correct drift without losing the stack.
+
+```cpp
+Result reapply_current() const;
+Result reapply_current(const ActivateOptions& options) const;
+```
+
+#### restore
+
+Return one level by default. A `checkpoint_id` pops that checkpoint and all newer ones. Review `external_edits` in the preview. The default `exact` restores the snapshot. Use `preserve_external` to retain external changes and recheck dependencies.
+
+<ApiMetaBar kind="command" />
+
+```cpp
+struct RestoreOptions {
+    bool wait{false};
+    bool dry_run{false};
+    std::optional<Plan> plan;
+    bool confirm_empty{false};
+    std::string request_id;
+    Timeout timeout{};
+    std::string mode{"immediate"}, strategy{"exact"}, checkpoint_id;
+};
+Result restore() const;
+Result restore(const RestoreOptions& options) const;
+```
+
+Preview with `dry_run`, then pass the restore plan back to this method.
+
+### Base configuration and temporary sessions
+
+Development builds after 1.2.0-alpha.5
+
+
+#### switch_to
+
+Switch the base scenario using replace-style `activate`.
+
+```cpp
+[[nodiscard]] Result switch_to(const Target& target) const;
+[[nodiscard]] Result switch_to(const Target& target, const ActivateOptions& options) const;
+```
+
+#### history
+
+Read checkpoints as with `switch_stack`.
+
+```cpp
+[[nodiscard]] std::vector<SwitchCheckpoint> history(Timeout timeout = {}) const;
+```
+
+#### enter
+
+Add temporary modules and settings to a running workload. This prepares modules without starting capture or following.
+
+```cpp
+[[nodiscard]] Session enter(const Spec& spec) const;
+[[nodiscard]] Session enter(const Target& target) const;
+[[nodiscard]] Session enter(const Spec& spec, const EnterOptions& options) const;
+[[nodiscard]] Session enter(const Target& target, const EnterOptions& options) const;
+[[nodiscard]] SessionPreview enter(const Spec& spec, const PreviewOptions& options) const;
+[[nodiscard]] SessionPreview enter(const Target& target, const PreviewOptions& options) const;
+[[nodiscard]] Session enter(const SessionPlan& plan) const;
+[[nodiscard]] Session enter(const SessionPlan& plan, const SessionOptions& options) const;
+```
+
+#### exit
+
+Release one session. Base deployment, manually started modules and shared requirements remain.
+
+```cpp
+OperationReceipt exit(const SessionRef& ref) const;
+OperationReceipt exit(const SessionRef& ref, const ExitOptions& options) const;
+OperationReceipt exit(const SessionPlan& plan) const;
+OperationReceipt exit(const SessionPlan& plan, const ExitOptions& options) const;
+[[nodiscard]] SessionPreview exit(const SessionRef& ref, const PreviewOptions& options) const;
+```
+
+Review blockers and configuration changes before submitting the original plan. That plan is mandatory when reconfiguring running modules. Unbound sessions survive SDK disconnects and need explicit release. `restore()` rolls back base settings and does not release sessions.
+
+```cpp
+using Scenarios = fabot::Robot::Scenarios;
+auto scenes = robot.scenarios();
+Scenarios::Spec spec;
+spec.name = "Alignment";
+spec.modules = {"skills/fabot_frame_align"};
+spec.config.set("skills/fabot_frame_align", {"alignment", "fps"}, 60);
+const auto preview = scenes.enter(spec, Scenarios::PreviewOptions{});
+```
+
+After review, use `auto job = scenes.enter(preview.plan);` to enter. When finished, call `scenes.exit(job)`. Inspect sessions via `current().temporary`. Nest `config` by module, domain and field. Avoid specifying the same field in `values`. Check the current catalog for temporarily writable fields. `CurrentOptions::include_meta` → `catalog.temporary_fields`
+
+## Channels
+
+No dedicated channels. Read the latest state with `current()`.
+
+## Events
+
+Use the `include_activity` option of `list` to inspect recent operations.
+
+## Types & Enums
+
+Pass native configuration values in `values`. Use `Scenarios::Value::live()` to retain the live value. Module switches accept booleans or `on`, `off`, `auto`, `keep`.
+
+Supply device serial numbers as strings to preserve leading zeros.
+
+### Scene
+
+The ID and version identify the scene. The `base` reference identifies its parent. Inspect `values` for overrides and `inherited` for inherited values. A module member specifies its `adapter`, whether it is `required`, and whether an inherited member is `removed`.
+
+### State
+
+Check `scene` for the associated version, `drift` for deviations and `pending` for modules awaiting changes. Pass this snapshot as `base_state` to `update` when editing live settings.
+
+### Result
+
+Key fields include `committed`, `saved`, `scene`, `plan`, `request_id`, `runtime`.
+
+### Plan
+
+Key fields include `changes`, `affected`, `added`, `removed`, `rebound`, `conflicts`, `blocked`, `confirm_empty`.
+
+### RuntimeState
+
+Key fields include `phase`, `desired_running`, `ready`, `required`, `waiting`, `blocker`.
+
+### Receipt
+
+Key fields include `manager`, `token`, `request_id`, `revision`, `scene`, `restored`, `immediate`, `runtime`.
+
+## Status, Faults & Resources
+
+Set `dry_run` to preview only. Review changes and affected modules. Resolve conflicts and blockers, then preview again. To confirm, disable `dry_run` and pass the reviewed plan to the same method as `plan`. Enable `confirm_empty` only when intentionally removing all managed modules. Omitting the plan previews and commits in one call. Keep the request ID for [Manager receipt lookup](./manager.md#result).
+
+## See Also
+
+- [Configuration](./configuration.md)
+- [Manager](./manager.md)

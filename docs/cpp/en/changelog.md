@@ -2,18 +2,127 @@
 title: Changelog
 status: draft
 owner: fabot-core
-updated: 2026-12-25
+updated: 2026-12-31
 ---
 
 # Changelog
 
 User-visible C++ SDK changes, newest first. C++ shares one version line with Python, so the substance of each release is the same; this page lists only what is visible on the C++ side. For the complete SDK changelog, see the [Python changelog](../python/changelog.md).
 
-## 1.2.0-dev
+## After 1.2.0-alpha.5 (in development)
 
-2026-12-16 · Current development line (site version 1.2.0-dev.19, not yet frozen)
+2026-12-31
 
-2026-12-17 addendum
+### Added
+
+- [Temporary scenarios](./reference/scenarios.md#enter) acquire and release modules per session. Onboard VR capture can bind to a session. Fresh installations associate a default scenario.
+- [Frame alignment](./reference/skills/frame_align.md#framealignconfig) supports manual sources, anchors and required channels. Recording checks camera bindings and channel selection.
+- [Motion](./reference/motion.md#move_joint_trajectory) adds named trajectories and base control. Other additions include controller targets, driver impedance state and physical gripper positions.
+
+### Fixes
+
+- Homing checks controller joint order and rejects repeated or stale feedback as evidence of arrival.
+
+## 1.2.0-alpha.5
+
+2026-12-31
+
+### Added
+
+- `servo_joint` is available on [single arms](./reference/arm.md#servo_joint), [dual arms](./reference/arms.md#servo_joint), [head](./reference/head.md#servo_joint), [torso](./reference/body.md#servo_joint) and [whole body](./reference/motion.md#servo_joint).
+
+### Fixes
+
+- Completed commands release their resources before returning acknowledgment.
+
+## 1.2.0-alpha.4
+
+2026-12-31
+
+### Added
+
+- [Platform services](./reference/services/index.md) gain consistent lifecycle and configuration controls plus five handles including media and clock sync. The recording workspace combines monitoring, management and replay.
+- [INEX monitoring](./reference/services/inex.md) exposes local settings and service status. [Unit status](./reference/manager.md#unit_status) can include runtime diagnostics.
+
+### Changes and compatibility
+
+- **Breaking changes** · Removed `camera_sync` and alignment views. [Recording 6.0](./reference/skills/dataset_record.md) replaces profiles with `sources_json`. VR uses `pico.chassis_source`. Module state drops `controllable`. See [migration](./usage/testing/migration.md).
+- Neither Rokae arm supports `get_enable` or `set_enable`. Even with enable feedback available, the system rejects queries and both enable and disable requests before reading feedback or issuing a command.
+- **Breaking C++ ABI change.** `Robot::UnitStatus::pid` changed from `std::uint64_t` to `std::int64_t` with a default of `-1` for a missing process. The struct adds `std::optional<fabot::component::ConfigJsonValue> inex`. Recompile clients after upgrading.
+
+### Fixes
+
+- Accepted case variations in Rokae impedance feedback and restored the Python SDK wheel in the full system package.
+- Optimized motion commands and frame delivery. Center-of-mass calculation matches joint names within each frame and skips frames missing end joint positions.
+- Restored the head in recording previews and replay. Zero positions for missing head joints affect only the display.
+
+## 1.2.0-alpha.3
+
+2026-12-30
+
+### Added
+
+- [Workload and module controls](./reference/manager.md#workload) manage dependencies, operations and staged changes. [Scenarios](./reference/scenarios.md) support nested switches, checkpoint restores and reapplication.
+- [Single-arm](./reference/arm.md#move_linear) and [dual-arm](./reference/arms.md#move_linear) split controllers support `move_linear` and `move_circle_ik` in MOVEJ. The in-house chassis routes velocity by current mode.
+- [Robot models](./reference/services/urdf.md) support on-demand lightweight previews.
+
+### Changes and compatibility
+
+- **Breaking change** — [Recording 3.0](./reference/skills/dataset_record.md) starts episodes directly by dataset ID. Sessions, annotations and task descriptions are removed. Upgrade clients, console and recording tools together.
+- [Operations](../robot-system/operations.md) groups commands by function. The console starts with the management service.
+- Mobile frame alignment views are off by default and can be enabled on demand.
+
+## 1.2.0-alpha.2
+
+2026-12-30
+
+### Fixes
+
+- Added missing English and Chinese messages for dual-arm controller link timeouts.
+
+## 1.2.0-alpha.1
+
+2026-12-29
+
+### Added
+
+- VR protocol 3.13 reports available actions.
+
+### Changes and compatibility
+
+- **Breaking change** — [Frame alignment](./reference/skills/frame_align.md) consolidates capture and subscriptions on the skill and removes the standalone session.
+
+### Fixes
+
+- Restored mobile VR recording. Voice sessions now fall back to the NLP answer when synthesized speech is missing.
+
+## 1.2.0-dev.24
+
+2026-12-29
+
+### Changed
+
+- **Breaking change** — [Joystick 2.0](./reference/skills/joystick_teleop.md) replaces session APIs with synchronous `start()`, `stop()` and `status()`. Upgrade the SDK, robot system and console together.
+- **Breaking change** — [VR 3.11](./reference/skills/vr_teleop.md) removes `calibrate` and `acquire_control`. Select following via `execution_path` or call `request_follow` from preview. Session snapshots now report the mobile recording source.
+
+- **Breaking change** — [Scenarios](./reference/scenarios.md) removes built-in templates and exposes eight methods. Request activity through `list` and metadata through `current`. Use `update` to save, `remove` to delete and the `start` option of `activate` in place of `manager.apply_and_start`. Look up receipts with Manager’s `result`.
+- [Dataset recording](./reference/skills/dataset_record.md) adds SDK and VR mobile manipulation profiles. [Frame alignment](./reference/skills/frame_align.md) adds planar velocity samples.
+
+### Added
+
+- Read-only kinematics service: [`robot.kinematics()` / `robot.services().kinematics()`](./reference/services/kinematics.md) with `compute_fk`, `compute_ik`, `get_motion_limits`, `check_collision`, `validate_trajectory`, and L1 / L2 / L3 confidence levels.
+- Model snapshots & change notifications: [`robot.services().urdf()`](./reference/services/urdf.md) v0.2.0 adds `query_manifest` and `model_changed`; `robot.urdf()` adds `info(UrdfOptions)`, role-based `prefetch()`, `joint_positions()`, and disk caching; `robot.events().model_changed(callback)` subscribes to updates; `UrdfInfo` adds `snapshot`, `model_id`, `source`, `execution_mode`, `consistency`, `config_digest`, and `complete`.
+- Local matrix ↔ pose conversions: added `fabot::frames::matrix_to_pose` and `pose_to_matrix` in `<fabot/frames.hpp>` (also static helpers on `robot.frames()`), matching Python validation rules.
+- Dataset recording: [`robot.skills().dataset_record()`](./reference/skills/dataset_record.md) adds `delete_vr_episode`, `discard_current`, `read_frames`, and `read_recording`; `SessionOptions` adds `sources_json`.
+- Joint impedance: `get_impedance` / `set_impedance` on `arm` and `arms` now support iNex dual arms as well as Rokae.
+
+### Changed
+
+- VR teleop timing: preview, simulation, and supervised hardware all use local host arrival time; headset clock probing is removed.
+- Motion launch config: `launch.vr_route` on [`robot.services().ocs2()`](./reference/services/ocs2.md) adds `Auto` as the new default.
+- Chassis navigation preconditions: on the in-house chassis, `move_pose`, `move_pose_relative`, and `move_station` all require `AUTONOMOUS` (otherwise returning `PreconditionFailed`).
+
+### Earlier 1.2.0-dev notes (through 1.2.0-dev.19)
 
 ### Added
 

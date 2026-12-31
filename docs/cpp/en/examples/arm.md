@@ -2,7 +2,7 @@
 title: Arm Example
 status: draft
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-30
 ---
 
 # Arm Example
@@ -12,6 +12,8 @@ Drive the left or right arm through joint and end-effector pose motion, and subs
 > This page pairs with the [Python example](../../python/reference/arm.md). The full API table is in [Arm Example](../reference/arm.md).
 
 ## Enable and move joints
+
+> This example requires a driver that supports enable control. Both Rokae arms reject `get_enable` and `set_enable`. Do not run this enable sequence on those models.
 
 ```cpp
 auto left = robot.left_arm();

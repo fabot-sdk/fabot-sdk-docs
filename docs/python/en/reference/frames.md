@@ -1,13 +1,14 @@
 ---
-title: Frames API
+title: Frames
 status: draft
+description: fabot.frames reference — FrameSystem tree queries and writes, Transform3d SE(3) algebra, TransformBuffer offline buffer, depth deprojection and Euler geometry helpers, Frame constants and exceptions.
 owner: fabot-core
-updated: 2026-12-16
+updated: 2026-12-29
 ---
 
-# Frames API
+# Frames
 
-`fabot.frames` is the public coordinate-frame module: `FrameSystem` (the type behind `robot.frames`), `Transform3d` algebra, `TransformBuffer` (offline buffer) and a set of geometry helpers. Concepts and usage are in [Frames & Transforms](./frames.md).
+`fabot.frames` is the public coordinate-frame module: `FrameSystem` (the type behind `robot.frames`), `Transform3d` algebra, `TransformBuffer` (offline buffer) and a set of geometry helpers. Concepts and usage are in [Frames & Transforms](../usage/data/frames.md).
 
 ## Module overview
 
@@ -270,10 +271,13 @@ matrix_to_pose(matrix)
 | `FrameTimeoutError` | `wait_for_transform` timed out (also `Timeout`) |
 | `FrameExtrapolationError` | Requested time outside the buffered samples |
 
-## Status
+## Status & Resources
 
-`FrameSystem` has no status bag or events; observe tree changes by re-running `lookup` / `list_frames`.
+- **Status**: `FrameSystem` has no status bag or events; observe tree changes by re-running `lookup` / `list_frames`.
+- **Resources**: No exclusive resources. Shared memory is a read-only mapping. `set_frame` with `persist=False` only updates the in-process buffer, and notifies `publisher` when one is set. `persist=True` and `set_default_tool` write to the TF service on the robot.
 
-## Resources
+## See Also
 
-No exclusive resources. Shared memory is a read-only mapping. `set_frame` with `persist=False` only updates the in-process buffer, and notifies `publisher` when one is set. `persist=True` and `set_default_tool` write to the TF service on the robot.
+- [Frames & Transforms](../usage/data/frames.md): coordinate concepts and common transform patterns
+- [Frame Service (Tf)](./services/tf.md): robot-side frame tree and dynamic stream
+- [C++ Frames](../../cpp/reference/frames.md)

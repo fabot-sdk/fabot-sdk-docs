@@ -2,7 +2,7 @@
 title: Arm example
 status: draft
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-30
 ---
 
 # Arm example
@@ -10,6 +10,8 @@ updated: 2026-12-24
 Drive the left (`robot.left_arm`) or right (`robot.right_arm`) arm with joint motion and end-effector pose motion, and subscribe to live state streams. The long-running task model is in [Commands & Operations](../usage/basics/commands-operations.md), channels in [Events & Data Channels](../usage/data/events-channels.md), and the full API in [Arm](../reference/arm.md).
 
 ## Enable and move the joints
+
+> This example requires a driver that supports enable control. Both Rokae arms reject `get_enable` and `set_enable`. Do not run this enable sequence on those models.
 
 Enable the arm with `set_enable` first; `move_joint` returns a long-running Operation — poll progress with `events()` and read the result once terminal. The goal is a `JointPositions` (radians, one per joint); Timing comes from `mode` (`TimingMode`): `DEFAULT` keeps the slot limits and default duration, `DURATION` sets the total time via `duration`, and `VELOCITY` solves a time-optimal duration from the `velocity` / `acceleration` / `jerk` constraints.
 

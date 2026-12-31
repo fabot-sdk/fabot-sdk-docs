@@ -1,9 +1,9 @@
 ---
 title: 运动 Motion
 status: draft
-description: "C++ 全身运动参考：MotionProxy 的 18 个 Command（便捷 / request 双重载）、5 个只收 request 的运动 Operation、3 路通道。资源 motion_controller 策略 queue，默认时限 60 秒。"
+description: "C++ 全身运动参考：MotionProxy 的 22 个 Command（便捷 / request 双重载）、5 个只收 request 的运动 Operation、3 路通道。资源 motion_controller 策略 queue，默认时限 60 秒。"
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
 import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,25 +14,25 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
   id="motion"
   slots={['robot.motion()']}
   domain="motion"
-  version="1.1.0"
+  version="1.2.0"
   resource="motion_controller (queue)"
   importPath="#include <fabot/capabilities/motion/motion_proxy.hpp>"
   summary="fabot::motion::MotionProxy 提供全身运动：Command 为便捷参数与 request 双重载；五个运动 Operation 只接收 request 结构体；三路 Channel 用 on_frame 推送帧。"
   traits={[
-    { label: '18 Commands · 双重载', kind: 'command' },
-    { label: '5 Operations · Request 对象', kind: 'operation' },
+    { label: '22 Commands · 双重载', kind: 'command' },
+    { label: '6 Operations · Request 对象', kind: 'operation' },
     { label: '3 Channels', kind: 'channel' },
   ]}
 />
 
 ## 核心概念与工作模型
 
-`MotionMode` 是全身控制体制，不是 `robot.status()` 整机快照里的运行状态（`mode` / `health`）。读状态和改限值是同步 Command，不占锁。五个 `move_*` 是长时 Operation，共用 `motion_controller`，策略 `queue`，默认时限 **60 秒**（60000 ms）。
+`MotionMode` 是全身控制体制，不是 `robot.status()` 整机快照里的运行状态（`mode` / `health`）。读状态和改限值是同步 Command，不占锁。六个 `move_*` 是长时 Operation，共用 `motion_controller`，策略 `queue`，默认时限 **60 秒**（60000 ms）。
 
 ```mermaid
 flowchart LR
     Read["关节与体制读取\nCommand 双重载 · 无锁"] --> Ctrl["全身控制器"]
-    Servo["位姿伺服\nservo_pose\nCommand · 无锁"] --> Ctrl
+    Servo["位姿伺服\nservo_pose\nCommand · motion_controller"] --> Ctrl
     Motion["轨迹运动\nmove_home / move_joint / move_pose\nOperation · request"] --> Queue["资源锁 motion_controller · queue"]
     Queue --> Ctrl
     Ctrl --> Streams["数据通道\njoint / wbc_state / center_of_mass"]
@@ -84,28 +84,28 @@ int main() {
 
 ### 状态与体制
 
-| 入口 | 类型 | 默认超时 | 说明 |
-|------|------|----------|------|
-| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | 全身关节；无 `get_joints` 别名 |
-| [`get_wbc_state`](#get_wbc_state) | <ApiBadge kind="command" /> | `1000 ms` | 各部位模式、双臂使能与底盘锁止 |
-| [`get_center_of_mass`](#get_center_of_mass) | <ApiBadge kind="command" /> | `1000 ms` | 质心投影与支撑裕度 |
-| [`get_mode`](#get_mode) / [`set_mode`](#set_mode) | <ApiBadge kind="command" /> | `1000 / 7000 ms` | `MotionMode` |
-| [`get_control_owner`](#get_control_owner) | <ApiBadge kind="command" /> | `1000 ms` | 当前控制权归属 |
-| [`get_active_stack`](#get_active_stack) | <ApiBadge kind="command" /> | `1000 ms` | 当前运动栈信息 |
-| [`get_wbc_capabilities`](#get_wbc_capabilities) | <ApiBadge kind="command" /> | `1000 ms` | 全身控制能力快照 |
-| [`set_home_joint_reference`](#set_home_joint_reference) | <ApiBadge kind="command" /> | `2000 ms` | 开关 Home 关节参考 |
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`get_joint`](#get_joint) | <ApiBadge kind="command" /> | `1000 ms` | — | 全身关节；无 `get_joints` 别名 |
+| [`get_wbc_state`](#get_wbc_state) | <ApiBadge kind="command" /> | `1000 ms` | — | 各部位模式、双臂使能与底盘锁止 |
+| [`get_center_of_mass`](#get_center_of_mass) | <ApiBadge kind="command" /> | `1000 ms` | — | 质心投影与支撑裕度 |
+| [`get_mode`](#get_mode) / [`set_mode`](#set_mode) | <ApiBadge kind="command" /> | `1000 / 7000 ms` | — | `MotionMode` |
+| [`get_control_owner`](#get_control_owner) | <ApiBadge kind="command" /> | `1000 ms` | — | 当前控制权归属 |
+| [`get_active_stack`](#get_active_stack) | <ApiBadge kind="command" /> | `1000 ms` | — | 当前运动栈信息 |
+| [`get_wbc_capabilities`](#get_wbc_capabilities) | <ApiBadge kind="command" /> | `1000 ms` | — | 全身控制能力快照 |
+| [`set_home_joint_reference`](#set_home_joint_reference) | <ApiBadge kind="command" /> | `2000 ms` | `motion_controller` | 开关 Home 关节参考 |
 
 ### 关节限值与默认时长
 
-| 入口 | 类型 | 默认超时 | 说明 |
-|------|------|----------|------|
-| [关节限值与默认时长（8 个读写命令）](#关节限值与默认时长) | <ApiBadge kind="command" /> | `1000 ms` | 关节速度、加速度、jerk 与缺省时长 |
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [关节限值与默认时长（8 个读写命令）](#关节限值与默认时长) | <ApiBadge kind="command" /> | `1000 ms` | — | 关节速度、加速度、jerk 与缺省时长 |
 
 ### 伺服与运动
 
-| 入口 | 类型 | 默认超时 / 时限 | 资源锁 | 说明 |
-|------|------|-----------------|--------|------|
-| [`servo_pose`](#servo_pose) | <ApiBadge kind="command" /> | `1000 ms` | — | 左臂、右臂、躯干一次位姿伺服 |
+| 入口 | 类型 | 默认超时 | 资源锁 | 说明 |
+|------|------|----------|--------|------|
+| [`servo_pose`](#servo_pose) | <ApiBadge kind="command" /> | `1000 ms` | `motion_controller` | 左臂、右臂、躯干一次位姿伺服 |
 | [`move_home`](#move_home) | <ApiBadge kind="operation" /> | `60 s` | `motion_controller` | 请求体 `Home` |
 | [`move_preset`](#move_preset) | <ApiBadge kind="operation" /> | `60 s` | `motion_controller` | 请求体 `Preset` |
 | [`move_joint`](#move_joint) | <ApiBadge kind="operation" /> | `60 s` | `motion_controller` | 请求体 `JointMove` |
@@ -113,8 +113,13 @@ int main() {
 | [`move_pose`](#move_pose) | <ApiBadge kind="operation" /> | `60 s` | `motion_controller` | 请求体 `PoseMove` |
 | [`joint`](#joint) / [`wbc_state`](#wbc_state) / [`center_of_mass`](#center_of_mass) | <ApiBadge kind="channel" /> | — | — | 关节、控制状态、质心流 |
 | [`fault_changed`](#事件) / [`lifecycle_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 故障集合与生命周期 |
+| [`servo_joint`](#servo_joint) | <ApiBadge kind="command" /> | `3000 ms` | `motion_controller` | 发送一帧关节目标 |
+| [`get_base_target_pose`](#get_base_target_pose) | <ApiBadge kind="command" /> | `1000 ms` | — | 读取全身控制器的底座目标位姿 |
+| [`set_base_mode`](#set_base_mode) | <ApiBadge kind="command" /> | `2000 ms` | `motion_controller` | 设置全身控制器底座模式 |
+| [`servo_base_pose`](#servo_base_pose) | <ApiBadge kind="command" /> | `1000 ms` | `motion_controller` | 向全身控制器发送底座位姿目标 |
+| [`move_joint_trajectory`](#move_joint_trajectory) | <ApiBadge kind="operation" /> | `60000 ms` | motion_controller | 按名称执行多点关节轨迹 |
 
-## 方法与操作
+## 方法
 
 > 命名空间 `fabot::motion`，代理类 `MotionProxy`。Command 列出便捷重载与 request 重载。Operation 只列出 request 重载。嵌套对象为 `std::unique_ptr`，解引用前判空。
 
@@ -178,6 +183,8 @@ int main() {
 
 #### set_mode
 
+`HOME` 只读。进入回零态请调用 `move_home`。
+
 <ApiMetaBar kind="command" timeout="7000 ms" overloads="双重载" />
 
 切换体制并返回生效值。可请求 `HOLD` / `OCS2` / `MOVEJ` / `COMPLIANCE`。
@@ -204,6 +211,8 @@ int main() {
 ```
 
 #### get_active_stack
+
+使用具名轨迹、头部直发和预设前，先检查当前运控栈报告的支持情况。
 
 <ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
 
@@ -276,7 +285,7 @@ int main() {
 
 <ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
 
-一次全身位姿伺服。三个 `Pose3d` 都要给。不创建 Operation，不占 `motion_controller`。各重载都返回 [`WholeBodyPoseTarget`](#wholebodyposetarget)。
+伺服命令按帧申请 `motion_controller` 资源，回执只表示发令结果。查询不占用该资源。
 
 ```cpp
 [[nodiscard]] ::fabot::motion::WholeBodyPoseTarget servo_pose(
@@ -317,6 +326,8 @@ std::unique_ptr<OperationSubscription> on_event(std::function<void(<Op>Event)> c
 五个请求体共享时序字段：`mode`（`fabot::types::TimingMode`，默认 `DEFAULT`）、`duration` / `velocity` / `acceleration` / `jerk` / `wait_timeout`（`double`，默认 `0.0`）。`DURATION` 时 `duration > 0`；`VELOCITY` 时 `velocity > 0`。
 
 #### move_home
+
+回零按控制器关节顺序核对目标并检查两份新反馈。重复或中断的反馈不能确认到达。
 
 <ApiMetaBar kind="operation" timeout="60 s" resource="motion_controller · queue" cancellable />
 
@@ -367,6 +378,57 @@ std::unique_ptr<OperationSubscription> on_event(std::function<void(<Op>Event)> c
 [[nodiscard]] MovePoseOperation move_pose(const ::fabot::motion::PoseMove& request) const;
 ```
 
+### 控制器目标与运动接口
+
+#### servo_joint
+
+1.2.0-alpha.5 · 发送一帧关节目标。首帧检查模式和伺服参数，连续帧复用当前模式。停发后系统请求 HOLD 并恢复插值参数。返回值只确认已发令，到达情况需另查反馈。
+
+```cpp
+[[nodiscard]] ::fabot::motion::WholeBodyJointTarget servo_joint(
+    const ::fabot::types::JointPositions& body, const ::fabot::types::JointPositions& left_arm, const ::fabot::types::JointPositions& right_arm, const ::fabot::types::JointPositions& head, std::chrono::milliseconds timeout = std::chrono::milliseconds{3000}) const;
+```
+
+按同一次 `get_joint()` 反馈中的 `names` 和 `positions` 核对各链顺序。旧版本可能缺少名称。速度或力矩向量可能为空。
+
+#### get_base_target_pose
+
+1.2.0-alpha.5 之后的开发版本 · 读取全身控制器的底座目标位姿。该值不代表实测位置。
+
+```cpp
+[[nodiscard]] ::fabot::types::Pose3d get_base_target_pose(
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### set_base_mode
+
+1.2.0-alpha.5 之后的开发版本 · 设置全身控制器底座模式。`BaseState` 区分 `LOCKED`、`UNLOCKED` 和 `TRACKING`。`UNKNOWN` 表示状态未知。
+
+```cpp
+[[nodiscard]] ::fabot::motion::BaseState set_base_mode(
+    ::fabot::motion::BaseState mode, std::chrono::milliseconds timeout = std::chrono::milliseconds{2000}) const;
+```
+
+#### servo_base_pose
+
+1.2.0-alpha.5 之后的开发版本 · 向全身控制器发送底座位姿目标。与移动底盘的速度控制分开使用。
+
+```cpp
+[[nodiscard]] ::fabot::types::Pose3d servo_base_pose(
+    double x = 0.0, double y = 0.0, double z = 0.0, double qx = 0.0, double qy = 0.0, double qz = 0.0, double qw = 1.0, const std::string& frame_id = "", std::uint64_t stamp_ns = 0, std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
+
+#### move_joint_trajectory
+
+1.2.0-alpha.5 之后的开发版本 · 按名称执行多点关节轨迹。运控 1.6.37 仅支持单个控制器，至少两个 `JointWaypoint`。关节名不得重复，位置和逐轴约束均按这些名称排列。完成需执行成功且连续两份新反馈满足终点容差。
+
+```cpp
+[[nodiscard]] MoveJointTrajectoryOperation move_joint_trajectory(
+    const ::fabot::motion::JointTrajectory& request) const;
+```
+
+定时模式下 `time_from_start` 为严格递增的累计秒数，首点可为零。`constrained=true` 时各点时间为零，逐轴提供正值 `max_velocity`、`max_acceleration` 和 `max_jerk`。仅开启 `use_waypoint_blend_ratio` 时允许非零 `blend_ratio`，范围 0–1。
+
 ## 数据通道
 
 打开通道返回类型化句柄：`id()`、`descriptor()`、`on_frame(cb)`、`renew()`、`close()`。默认 `qos = fabot::client::QosProfile::Latest`。回调参数是 `std::variant<Frame, OperationError>`。帧字段见类型节。
@@ -396,6 +458,8 @@ std::unique_ptr<OperationSubscription> on_event(std::function<void(<Op>Event)> c
 ```
 
 #### center_of_mass
+
+质心计算按同一帧的关节名匹配位置。缺少末端关节位置时跳过该帧。若更新间断，请先检查关节反馈是否完整。
 
 <ApiMetaBar kind="channel" />
 
@@ -443,6 +507,7 @@ ch.close();
 | `OCS2` | `1` | 全身控制 |
 | `MOVEJ` | `2` | 关节伺服 |
 | `COMPLIANCE` | `3` | 力位混合 |
+| `HOME` | `4` | 只读，回零请使用 `move_home` |
 
 ### HomePose
 
@@ -488,6 +553,7 @@ ch.close();
 | `SAFE` | `0` | 裕度处于安全侧 |
 | `WARNING` | `1` | 裕度偏低 |
 | `VIOLATION` | `2` | 投影越出支撑矩形 |
+| `UNKNOWN` | `3` | 支撑裕量不可用 |
 
 ### WholeBodyJointState
 
@@ -524,6 +590,8 @@ ch.close();
 
 ### ControlOwner
 
+`available=false` 时，`idle` 不能证明没有其他控制源。
+
 | 字段 | 类型 | 默认 | 说明 |
 |------|------|------|------|
 | `source` | `std::string` | `""` | 当前控制来源；空闲时为空 |
@@ -559,6 +627,8 @@ ch.close();
 | `head_midpoint_gaze_enabled` | `bool` | `false` | 是否支持头部中点注视 |
 
 ### CenterOfMass
+
+`margin_available` 为假时，支撑状态为 `UNKNOWN`，不能根据默认数值判断稳定性。
 
 | 字段 | 类型 | 默认 | 说明 |
 |------|------|------|------|
@@ -639,9 +709,9 @@ ch.close();
 
 | 资源 | 策略 | 占用成员 | 不占资源 |
 |------|------|----------|----------|
-| `motion_controller` | `queue` | 五个 `move_*` Operation | 全部 Command 与 3 路 Channel |
+| `motion_controller` | `queue` | `move_*` / `servo_pose` / `set_home_joint_reference` / `servo_joint` / `set_base_mode` / `servo_base_pose` | 其他命令与通道 |
 
-资源列表非空才占锁。运动按提交顺序排队，均可 `op.cancel()`。`servo_pose`、查询、限值和 `set_mode` 不占锁。
+伺服命令按帧申请 `motion_controller` 资源，回执只表示发令结果。查询不占用该资源。
 
 ### 常见错误与故障处理
 

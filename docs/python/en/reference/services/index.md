@@ -3,7 +3,7 @@ title: Platform Services Overview
 status: draft
 description: "Overview of platform services. Entries are robot.services, robot.environments, and robot.strategies.recovery_strategy. Process handles read ServiceState with status()."
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
 # Platform Services Overview
@@ -11,8 +11,10 @@ updated: 2026-12-24
 ## Module Overview
 
 - Entries: `robot.services` (attribute), `robot.environments` (attribute), `robot.strategies.recovery_strategy` (attribute)
-- `host`, `ros2`, `obs_collector`, `ocs2`, and `xrt` are startable processes. `tf` and `urdf` are robot-side services without process control. `environments` is runtime configuration; currently only `ros2`. The standalone Orbbec camera service handle is no longer on the SDK.
-- `ocs2` only starts, stops, and stores config. `xrt` only starts, stops, stores config, and publishes the receiver-exit event. It has no business commands. `host`, `ros2`, `obs_collector`, `tf`, and `urdf` also publish business methods.
+> Since 1.2.0-alpha.4 · All service handles expose `start()`, `stop()`, `restart()`, `status()` and `is_running()`. Dependency and interlock checks still apply.
+
+To start dependencies too, use `start(with_deps=True)`. After checking downstream impact, use `stop(cascade=True)` to stop dependents. Check the final result using the operation receipt.
+- `ocs2` only starts, stops, and stores config. `xrt` only starts, stops, stores config, and publishes the receiver-exit event. It has no business commands. `host`, `ros2`, `obs_collector`, `tf`, `urdf`, and `kinematics` also publish business methods.
 
 | Property | service id | Handle | Config type | Config domains | Chapter |
 |----------|-----------|--------|-------------|----------------|---------|
@@ -21,12 +23,21 @@ updated: 2026-12-24
 | `robot.services.obs_collector` | `fabot_obs_collector` | `ObsCollectorServiceHandle` | `ObsCollectorConfig` | `obs` | [obs_collector.md](./obs_collector.md) |
 | `robot.services.ocs2` | `fabot_ocs2` | `Ocs2ServiceHandle` | `Ocs2Config` | `launch` | [ocs2.md](./ocs2.md) |
 | `robot.services.xrt` | `fabot_xrt` | `XrtServiceHandle` | `XrtConfig` | `capture` | [xrt.md](./xrt.md) |
+| `robot.services.inex` | `fabot_inex` | `InexServiceHandle` | `InexConfig` | `runtime` | [inex.md](./inex.md) |
+| `robot.services.media` | `fabot_media` | `MediaServiceHandle` | `MediaConfig` | `media` | [media.md](./media.md) |
+| `robot.services.mediamtx` | `fabot_mediamtx` | `MediamtxServiceHandle` | `MediamtxConfig` | — | [mediamtx.md](./mediamtx.md) |
+| `robot.services.rmw_zenohd` | `fabot_rmw_zenohd` | `RmwZenohdServiceHandle` | `RmwZenohdConfig` | — | [rmw_zenohd.md](./rmw_zenohd.md) |
+| `robot.services.time_sync` | `fabot_time_sync` | `TimeSyncServiceHandle` | `TimeSyncConfig` | `time_sync` | [time_sync.md](./time_sync.md) |
+| `robot.services.vr_video` | `fabot_vr_video` | `VrVideoServiceHandle` | `VrVideoConfig` | `stream` | [vr_video.md](./vr_video.md) |
 | `robot.services.host.orbbec_launch_files` | — | Host service method | `list[HostOrbbecLaunchFile]` | — | [orbbec_sdk_ros2.md](./orbbec_sdk_ros2.md) |
-| `robot.services.tf` | — | `TfServiceHandle` | — | — | [tf.md](./tf.md) |
-| `robot.services.urdf` | — | `UrdfServiceHandle` | — | — | [urdf.md](./urdf.md) |
+| `robot.services.tf` | `fabot_tf` | `TfServiceHandle` | `TfConfig` | `tf` | [tf.md](./tf.md) |
+| `robot.services.urdf` | `fabot_urdf` | `UrdfServiceHandle` | `UrdfConfig` | `model` | [urdf.md](./urdf.md) |
+| `robot.services.kinematics` | `fabot_kinematics` | `KinematicsServiceHandle` | `KinematicsConfig` | — | [kinematics.md](./kinematics.md) |
 | `robot.environments.ros2` | `fabot_env_ros2` | `Ros2EnvironmentHandle` | `Ros2EnvironmentConfig` | `communication` | [ros2_environment.md](./ros2_environment.md) |
 
-Process handles expose `SERVICE_ID` / `CONFIG`. `host`, `ros2`, `obs_collector`, `xrt`, `tf`, and `urdf` inherit the matching proxy, so they also have `events` / `health()` / `faults()`. `ocs2` does not.
+[`robot.services.inex`](./inex.md) exposes monitoring status and local `runtime` settings. The scenario stores the startup policy. Submit settings separately while the workload is idle, motion and monitoring are stopped, and no configuration is pending.
+
+Process handles expose `SERVICE_ID` / `CONFIG`. `host`, `ros2`, `obs_collector`, `xrt`, `tf`, `urdf`, and `kinematics` inherit the matching proxy, so they also have `events` / `health()` / `faults()`. `ocs2` does not.
 
 `ocs2` launches motion from `launch` on the next start. The default `hardware` is `mock_components`. `xrt` is the on-demand headset receiver used for onboard capture by the VR skill. See [xrt](./xrt.md). Camera launch files come from `robot.services.host.orbbec_launch_files()`. See [Orbbec Camera Launch Files](./orbbec_sdk_ros2.md).
 
@@ -34,7 +45,7 @@ For service semantics see [Platform Services](../../usage/configuration/services
 
 ## API Overview
 
-The platform operations below belong to `host`, `ros2`, `obs_collector`, `ocs2`, and `xrt`. `tf` and `urdf` do not have them.
+All services support configuration reads. Handles with no configuration domains have no writable settings.
 
 | Name | Kind | Description |
 |------|------|-------------|
@@ -129,7 +140,7 @@ All config classes provide `to_yaml()` / `from_yaml(text)` / `field_options()` /
 
 ## Channels
 
-`ros2` has `messages()`, and `tf` has `dynamic_stream()`. The other services have no data channel.
+`ros2` has `messages()`, `tf` has `dynamic_stream()`, and `urdf` has `model_changed()`. The other services have no data channel.
 
 ## Events
 
@@ -143,7 +154,7 @@ def on_service_state(event):
 token = robot.events.service_state_changed.subscribe(on_service_state)
 ```
 
-`host`, `ros2`, `obs_collector`, `xrt`, `tf`, and `urdf` expose `fault_changed` / `lifecycle_changed` on `events`. `xrt` also publishes the receiver-exit event `arm_teleop_launch_exited`. `ocs2` has no `events`.
+`host`, `ros2`, `obs_collector`, `xrt`, `tf`, `urdf`, and `kinematics` expose `fault_changed` / `lifecycle_changed` on `events`. `xrt` also publishes the receiver-exit event `arm_teleop_launch_exited`. `ocs2` has no `events`.
 
 Callbacks run on the SDK I/O thread: keep them short and never call blocking APIs such as `start()`.
 
@@ -188,7 +199,7 @@ Fields under `recovery`:
 | `waist_power.timeout_ms` | `int` | `10000` | How long to wait for power ready, milliseconds |
 | `waist_power.settle_ms` | `int` | `200` | Settle time after power is ready, milliseconds |
 | `ocs2.service_id` | `str` | `fabot_ocs2` | Motion service id to restore |
-| `ocs2.restore_on_release` | `bool` | `True` | After e-stop release and waist power ready, restart a crashed motion service |
+| `ocs2.restore_on_release` | `bool` | `True` | Restore motion after e-stop release and power readiness. A hardware stop permits one managed service restart if joint feedback stays stale |
 | `ocs2.ready_timeout_ms` | `int` | `15000` | How long to wait for that service to become ready |
 | `hardware_estop.enabled` | `bool` | `True` | Sync chassis hardware e-stop into the platform latch |
 | `hardware_estop.chassis_slot` | `str` | `chassis` | Chassis slot that publishes the hardware e-stop |

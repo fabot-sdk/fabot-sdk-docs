@@ -3,7 +3,7 @@ title: Mock
 status: draft
 description: 用 Robot::mock() 离线开发：MockRobot 的类型化访问器、每个模块的 on_<method> 钩子、MockBackend 的命令 / 操作 / 订阅注入，以及通道帧与事件的推送。
 owner: fabot-core
-updated: 2026-12-25
+updated: 2026-12-31
 ---
 
 # Mock
@@ -56,7 +56,7 @@ robot.voice();         // fabot::voice::VoiceMockProxy&
 
 槽位集合与真机一致：`body`、左右 `arm`、`arms`、左右 `hand`、左右 `gripper`、`head`、`chassis`、`power_1` / `power_2`、`io`、`motion`、五路 `camera`、`screen`、`light`、`voice`、`lift`。共 23 个槽位。
 
-技能访问器是 `robot.skills().camera_sync()` / `frame_align()` / `voice_aiui()` / `joystick_teleop()` / `vr_teleop()` / `dataset_record()`。`robot.scenarios()` 在 Mock 连接上会失败（错误信息含 `scenarios unsupported`）。
+技能访问器是 `robot.skills().frame_align()` / `voice_aiui()` / `joystick_teleop()` / `vr_teleop()` / `dataset_record()`。在 Mock 连接上调用 `robot.scenarios().list()` 等方法会抛出 `std::invalid_argument`（`scenarios require a non-mock connection`）。
 
 ## 每个模块的钩子
 
@@ -134,7 +134,7 @@ auto robot = fabot::Robot::from_backend(backend);
 robot._client();                       // 底层 SystemClient
 ```
 
-`MockBackend::set_version("1.2.0-dev.19")` 写入产品版本，之后 `robot.info().system_version` 返回该字符串。未调用时默认为 `"0.0.0"`。
+`MockBackend::set_version("1.2.0-alpha.5")` 写入产品版本，之后 `robot.info().system_version` 返回该字符串。未调用时默认为 `"0.0.0"`。
 
 连接状态用 `connection()`：
 
