@@ -3,7 +3,7 @@ title: 手柄遥操 JoystickTeleop
 status: draft
 description: 手柄遥操 通过两个同步命令启停技能，按键由机器人系统处理。
 owner: fabot-core
-updated: 2026-12-30
+updated: 2026-12-31
 ---
 
 import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,7 +14,7 @@ import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
   id="fabot_joystick_teleop"
   slots={['robot.skills.joystick_teleop']}
   domain="motion"
-  version="1.2.0"
+  version="1.3.0"
   importPath="from fabot.skills.joystick_teleop import JoystickTeleop, JoystickTeleopConfig"
   summary="手柄遥操 通过两个同步命令启停技能，按键由机器人系统处理。"
   traits={[{ label: '2 Commands', kind: 'command' }, { label: 'status()', kind: 'property' }]}
@@ -61,10 +61,12 @@ with Robot.connect() as robot:
 <ApiMetaBar kind="command" timeout="5000 ms" />
 
 ```python
-start(*, timeout_ms: int = 5000) -> Outcome
+start(*, temporary_binding: str = "", timeout_ms: int = 5000) -> Outcome
 ```
 
 无需提供后端或模式。直接检查返回的 `Outcome`，不调用 `wait()`。
+
+1.2.0-beta.1 起（技能版本 1.3.0）· 支持通过[临时场景](../scenarios.md#enter)按需启动：先以 `bind_to="skills/fabot_joystick_teleop"` 进入临时场景，再将 `job.binding` 传给 `temporary_binding`。设备热插拔和驱动切换会保留绑定，调用 `stop()` 后自动回收；已有工作线程运行时不会被重复启动接管。显式构造请求对象时，原 `fabot.types.Empty` 换为 `fabot.joystick_teleop.StartOptions`。
 
 ### stop
 

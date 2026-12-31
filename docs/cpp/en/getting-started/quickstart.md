@@ -66,7 +66,7 @@ $ ./build/hello_fabot
 Expected output looks like:
 
 ```console
-sdk version: 1.2.0-alpha.5
+sdk version: 1.2.0-beta.2
 voice adapter: true
 ```
 
@@ -123,8 +123,8 @@ const char* mode_name(fabot::client::RobotMode mode)
 Expected output (values follow the live state):
 
 ```console
-system: 1.2.0-alpha.5
-sdk: 1.2.0-alpha.5
+system: 1.2.0-beta.2
+sdk: 1.2.0-beta.2
 mode: 1 health: 1
 ```
 

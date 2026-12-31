@@ -86,8 +86,8 @@ target = WholeBodyJointTarget(
 )
 robot.motion.move_joint(target, mode=TimingMode.DURATION, duration=3.0).wait(timeout=60.0)
 
-# Whole-body pose servo (short cycle); an empty end_frame sends the original request
-# robot.motion.servo_pose(left_arm=left_pose, right_arm=right_pose, body=body_pose, end_frame="tool_tip")
+# Whole-body pose servo (short cycle); leaving both end frames empty sends the original request
+# robot.motion.servo_pose(left_arm=left_pose, right_arm=right_pose, body=body_pose, left_end_frame="left_tip", right_end_frame="right_tip")
 ```
 
 ## One shot and streaming

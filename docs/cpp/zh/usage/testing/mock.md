@@ -134,7 +134,7 @@ auto robot = fabot::Robot::from_backend(backend);
 robot._client();                       // 底层 SystemClient
 ```
 
-`MockBackend::set_version("1.2.0-alpha.5")` 写入产品版本，之后 `robot.info().system_version` 返回该字符串。未调用时默认为 `"0.0.0"`。
+`MockBackend::set_version("1.2.0-beta.2")` 写入产品版本，之后 `robot.info().system_version` 返回该字符串。未调用时默认为 `"0.0.0"`。
 
 连接状态用 `connection()`：
 

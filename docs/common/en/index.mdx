@@ -20,7 +20,7 @@ The fabot SDK is a client development kit for integrators. It runs inside your a
 
 Both talk to the robot control plane over Zenoh native plus FlatBuffers and **do not depend on ROS**, so they run on any host that meets the dependencies. The software on the robot host that provides the control plane (the **robot system**) normally ships with the robot; its install, configuration and on-site operations have their own pages.
 
-This site documents SDK **1.2.0-alpha.5**. When it disagrees with your installation, `fabot.__version__` / `Robot::sdk_version()` wins — see [Version Compatibility](./robot-system/compatibility.md).
+This site documents SDK **1.2.0-beta.2**. When it disagrees with your installation, `fabot.__version__` / `Robot::sdk_version()` wins — see [Version Compatibility](./robot-system/compatibility.md).
 
 ## Pick your language
 
@@ -64,7 +64,7 @@ with Robot.connect("127.0.0.1", 7557) as robot:   # on the same host: Robot.conn
 ```
 
 ```console
-1.2.0-alpha.5 1.2.0-alpha.5
+1.2.0-beta.2 1.2.0-beta.2
 ```
 
 The C++ equivalent (`connect` returns `Future<Result<Robot>>`):

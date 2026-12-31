@@ -18,26 +18,29 @@ updated: 2026-12-31
 | 目标 | 命令 | 影响 |
 |---|---|---|
 | 整机业务 | `fabot workload status`、`fabot start`、`fabot stop`、`fabot restart` | 启停业务，保留管理服务和控制台 |
+| 本机运控 | `fabot motion status`、`fabot motion start [--with-deps]`、`fabot motion stop [--cascade]` | 启停 `fabot_ocs2`（仅临时运行目标，不改部署或场景，可用 `--dry-run` 预览） |
 | 临时调整模块 | `fabot module list`、`fabot module start ID`、`fabot module stop ID` | 仅当前实例有效，`fabot module clear-override ID` 恢复基线 |
 | 监督单元 | `fabot unit status UNIT`、`fabot unit restart UNIT` | 可能影响同一进程的多个模块 |
 | 系统服务 | `fabot daemon status`、`fabot daemon restart` | 作用于 `fabot.service`，可能恢复上次业务运行意图 |
 | 开机自启 | `fabot daemon enable`、`fabot daemon disable` | 不清除业务运行意图 |
 
-启动可能使设备上电。缺少上游依赖时先用 `fabot module deps ID` 检查，再决定是否追加 `--with-deps`。停止时如有依赖方，核对影响后才使用 `--cascade`。等待超时（退出码 5）不代表操作已取消，用 `fabot workload operation get ID` 查看结果。
+启动可能使设备上电。缺少上游依赖时先用 `fabot module deps ID` 检查，再决定是否追加 `--with-deps`。停止时如有依赖方，核对影响后才使用 `--cascade`（再次启动运控不会自动恢复已停的下游模块；外部启动模式下 `fabot motion start/stop` 仅影响 Fabot 管理的连接进程）。等待超时（退出码 5）不代表操作已取消，用 `fabot workload operation get ID` 查看结果。
 
 ## 场景和配置
 
-> 1.2.0-alpha.5 之后的开发版本 · 首次安装会保存并关联「默认场景」v1，不会自动启动业务。升级沿用原有关联。新建场景默认提取已保存的当前配置，也可选择空白场景。临时场景按实例增加需求，机载 VR 采集关闭后释放绑定的需求，其他实例或手动启动的模块保留。
+> 1.2.0-beta.1 起 · 首次安装会保存并关联「默认场景」v1，不会自动启动业务。升级沿用原有关联。新建场景默认提取已保存的当前配置，也可选择空白场景。临时场景按实例增加需求：机载 VR（`fabot teleop vr preview`）、普通手柄（`fabot teleop joystick start` / `stop`）与连续录制（`fabot dataset record`）均支持按业务绑定独立自动回收，保留原有部署、手动启动以及其他实例仍在使用的模块。
 
 用 `fabot scenario current` 和 `fabot scenario stack` 核对当前场景与切换历史。`fabot config pending` 列出已提交但尚未应用的修改。`fabot config apply-pending` 和 `fabot config discard-pending` 分别整体应用和放弃暂存。立即应用其他修改也可能使暂存生效。
 
 ## 内嵌控制台
 
-> 1.2.0-alpha.5 之后的开发版本 · 从「整机总览」或「运动控制」顶部打开「硬件配置」，选择设备后核对运控硬件、相机序列号和通信参数。按各设备的提示保存。设备角标和标题栏可查看故障与警告，点击带下划线的故障来源可定位配置。整机配置导入导出在「全局设置」。
+> 1.2.0-beta.1 起 · 从「整机总览」或「运动控制」顶部打开「硬件配置」，选择设备后核对运控硬件、相机序列号和通信参数。按各设备的提示保存。设备角标和标题栏可查看故障与警告，点击带下划线的故障来源可定位配置。整机配置导入导出在「全局设置」。
 
 控制台随管理服务启动。执行 `fabot open` 打开浏览器，或用 `fabot open --no-open` 只打印地址。默认监听 `0.0.0.0:8787`，端口被占用时顺延，以实际地址为准。可在服务环境中设置 `FABOT_CONSOLE_BIND`，或用 `FABOT_CONSOLE_ENABLED=0` 关闭页面。
 
-控制台实时录制和回放的 3D 视图在仅有机械臂反馈时也显示头部。同帧缺失的头部关节以零位示意，右下角会提示。示意值不会写入录制数据。
+- **运控设置与调参**　「双臂参数与标定」固定展开，支持整组 JSON 复制与粘贴校验（1.2.0-beta.2）。可在模块配置中查看本机运控参数来源与差异，按场景版本保存、切换和还原 `fabot_ocs2.tuning` 调参（校验机型并隔离本机连接与标定）。停止存在下游依赖的运控模块时，页面会先列出依赖列表并确认后再级联停止。
+- **弱网与短暂异常保护**　弱网下短暂缺少反馈时，遥操快捷键、故障与状态读数和已开始的相机预览短暂保留上次显示并标为「待核实」或「上次画面」，不延长保留时间；收到明确断开、跟踪丢失或急停时立即撤销。运动控制面板在短暂反馈异常后保留目标草稿并在发令前限时复核，避免误发或持续禁用。
+- **3D 视图**　实时录制和回放的 3D 视图在仅有机械臂反馈时也显示头部。同帧缺失的头部关节以零位示意，右下角会提示。示意值不会写入录制数据。
 
 ### INEX 本机设置与运行诊断
 
@@ -51,9 +54,9 @@ updated: 2026-12-31
 
 ## 遥操和录制
 
-数据录制工作台左侧资源树列出数据集和录制段。用标签页在实时录制和回放间切换。默认四路监看，可进入专注模式、缩放面板或联动查看关节曲线。开录前勾选数据源并核对就绪状态。命令行可用 `fabot dataset record cups --source head_camera/color --source left_arm/joints`。
+数据录制工作台左侧默认展开「录制设置」，下方是「资源管理器」入口。工作台固定手动分段，前台自动监听原版 VR 录制组合键（进入 UPDATE 后右握 + A 开录、右握 + B 停录）。用标签页在实时录制和回放间切换。默认四路监看，可进入专注模式、缩放面板或联动查看关节曲线。若录制与帧对齐已部署但停用，可在页面点击「临时启动录制模块」，写盘排空后自动回收。自动对齐时可额外选录胸部（`chest_camera/color`）和腰部（`waist_camera/color`）彩色相机（默认关闭）；若勾选的动作目标缺失，实时监看会列出缺失目标并支持「取消勾选缺失目标」。命令行可用 `fabot dataset record cups --source head_camera/color --source left_arm/joints`。
 
-`fabot teleop status` 查询遥操状态，`fabot teleop vr preview` 只预览。`fabot teleop vr follow` 会发送运动指令。普通手柄使用 `fabot teleop joystick status`。切换来源前退出 UPDATE，回到 STORAGE，按现场规程确认实体停稳。停止发布或关闭浏览器不能保证设备停稳。禁止其他来源并行发令。
+`fabot teleop status` 查询遥操状态，`fabot teleop vr preview` 只预览，`fabot teleop vr follow` 会发送运动指令；可在场景库的「VR 遥操预设」调整平移/旋转倍率与采样超时。普通手柄使用 `fabot teleop joystick status|start|stop`。切换来源前退出 UPDATE，回到 STORAGE，按现场规程确认实体停稳。停止发布或关闭浏览器不能保证设备停稳。禁止其他来源并行发令。
 
 录制跟随帧对齐的 `alignment.fps`。用重复的 `--source` 选择数据流。实机和隔离模拟分别使用以下命令。
 

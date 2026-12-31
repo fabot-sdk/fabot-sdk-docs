@@ -9,15 +9,50 @@ updated: 2026-12-31
 
 User-visible C++ SDK changes, newest first. C++ shares one version line with Python, so the substance of each release is the same; this page lists only what is visible on the C++ side. For the complete SDK changelog, see the [Python changelog](../python/changelog.md).
 
-## After 1.2.0-alpha.5 (in development)
+## After 1.2.0-beta.2 (in development)
 
 2026-12-31
 
 ### Added
 
-- [Temporary scenarios](./reference/scenarios.md#enter) acquire and release modules per session. Onboard VR capture can bind to a session. Fresh installations associate a default scenario.
-- [Frame alignment](./reference/skills/frame_align.md#framealignconfig) supports manual sources, anchors and required channels. Recording checks camera bindings and channel selection.
+- [Dual arms](./reference/arms.md) and [whole-body motion](./reference/motion.md) now accept independent `left_end_frame` and `right_end_frame` parameters.
+- [Motion service](./reference/services/ocs2.md) adds the `tuning` scenario-tuning domain; [Scenarios](./reference/scenarios.md) adds `State::builtins` (such as `builtins.at("vr_teleop")`), `Spec::bind_to`, and `Session::session_config`, and changes `TemporaryField` bounds to `std::optional<double>` (`min` / `max` / `exclusive_min`); [VR Teleop](./reference/skills/vr_teleop.md) adds the session-scoped `preset` domain.
+- [Dataset recording](./reference/skills/dataset_record.md) lists optional chest and waist color cameras under automatic alignment and reports `NotReady` (`sources_not_ready`) with the missing source after waiting one capture timeout window.
+
+### Changes and compatibility
+
+- **Breaking changes** · Upgrade the server first, then replace shared `end_frame` with `left_end_frame` and `right_end_frame` on `arms` and `motion`. C++ dual-arm pose queries switch to `fabot::arms::DualPoseQuery` (positional overloads `get_pose(frame_id)` or `get_pose(frame_id, left_end_frame, right_end_frame)`), pose motion request structs append `BySide` (such as `fabot::arms::PoseMoveBySide` and `fabot::motion::PoseMoveBySide`), and `servo_pose` takes both strings in left/right order when specifying end frames. `arms().get_pose()` now defaults to each side's active TCP; pass `"left_eef", "right_eef"` for flange readings. Missing feedback on either arm returns `NotReady`. See [differences & migration](./usage/testing/migration.md).
+
+### Fixes
+
+- Restored dual-arm `command_target` capture from controller position commands without backfilling feedback after dropouts (> 100 ms).
+
+## 1.2.0-beta.2
+
+2026-12-31
+
+### Added
+
+- [Robot system operations](../robot-system/operations.md) adds `fabot motion start [--with-deps]` and `fabot motion stop [--cascade]`.
+
+### Fixes
+
+- [Body](./reference/body.md) `move_joint` and `move_joint_path` on whole-body controllers restore the prior body mode in MOVEJ after arrival if switching from OCS2 via HOLD reset it.
+- Motion capability checks now gate features by declared backend capabilities.
+
+## 1.2.0-beta.1
+
+2026-12-31
+
+### Added
+
+- [Temporary scenarios](./reference/scenarios.md#enter) acquire and release modules per session, with independent auto-reclaim bindings (`State::temporary_bindings`) for [onboard VR 3.14](./reference/skills/vr_teleop.md), [joystick teleop 1.3](./reference/skills/joystick_teleop.md), and [dataset recording 6.1](./reference/skills/dataset_record.md). Fresh installations associate a default scenario.
+- [Frame alignment 2.1](./reference/skills/frame_align.md#framealignconfig) supports manual sources, anchors and required channels. Recording checks camera bindings and channel selection.
 - [Motion](./reference/motion.md#move_joint_trajectory) adds named trajectories and base control. Other additions include controller targets, driver impedance state and physical gripper positions.
+
+### Changes and compatibility
+
+- [Joystick teleop 1.3](./reference/skills/joystick_teleop.md#start) keeps zero-argument `start()` alongside `start(*job.binding)` and the `fabot::joystick_teleop::StartOptions` request overload (replacing `fabot::types::Empty`).
 
 ### Fixes
 

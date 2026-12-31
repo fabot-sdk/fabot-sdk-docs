@@ -14,7 +14,7 @@ import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
   id="fabot_frame_align"
   slots={['robot.skills().frame_align()']}
   domain="perception"
-  version="2.0.0"
+  version="2.1.0"
   importPath="#include <fabot/skills.hpp>"
   summary="Discover local sources and align camera and motion data at a shared frame rate."
   traits={[{ label: "3 Commands · 1 Channel", kind: "command" }]}
@@ -120,13 +120,13 @@ Event callbacks run on the SDK I/O thread. Keep them short and do not call block
 
 ### AlignedBundle
 
-`stamp_ns` is the alignment time. Each member’s `source_stamp_ns` is its original timestamp and `delta_ns` is source time minus alignment time. In mobile recording, distinguish measured odometry from planar velocity targets.
+`stamp_ns` is the alignment time. Each member’s `source_stamp_ns` is its original timestamp and `delta_ns` is source time minus alignment time. In mobile recording, distinguish measured odometry from planar velocity targets. Dual-arm `command_target` prefers controller position commands; once a side receives its first valid controller command, it uses controller commands exclusively, stops matching stale commands after a 100 ms dropout, and never backfills gaps with feedback or SDK targets.
 
 Identify frames by `sequence` and `stamp_ns`. Inspect `complete` and `missing_required_count` before using `members`. Spatial alignment provides `transforms` and per-member `transform_in_base`.
 
 ### FrameAlignConfig
 
-Development builds after 1.2.0-alpha.5 · Default `alignment.mode=auto` discovers sources automatically. Recording follows `fps` (default 30, range 1–120). Example manual configuration for the `alignment` domain.
+Since 1.2.0-beta.1 (skill 2.1.0) · Default `alignment.mode=auto` discovers sources automatically. Recording follows `fps` (default 30, range 1–120). Example manual configuration for the `alignment` domain.
 
 ```yaml
 fps: 30

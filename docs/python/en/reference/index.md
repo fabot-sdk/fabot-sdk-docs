@@ -164,6 +164,6 @@ Field names are snake_case (`frame_id`, `group_id`). Generated types also accept
 
 ## Documented SDK baseline
 
-This site documents **fabot-sdk 1.2.0-alpha.5**. When a page and your installed wheel disagree, the installed package wins: check `fabot.__version__` and `robot.sdk_version`, then consult [Version Compatibility](../../robot-system/compatibility.md).
+This site documents **fabot-sdk 1.2.0-beta.2**. When a page and your installed wheel disagree, the installed package wins: check `fabot.__version__` and `robot.sdk_version`, then consult [Version Compatibility](../../robot-system/compatibility.md).
 
 After adding or changing an interface, run `npm run check:api` to verify that every `robot.*` call name in the docs really exists on `Robot.mock()`.

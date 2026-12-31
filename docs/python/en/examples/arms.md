@@ -2,7 +2,7 @@
 title: Arms example
 status: draft
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
 # Arms example
@@ -109,5 +109,10 @@ from fabot.types import Pose3d
 print(robot.arms.get_cartesian_impedance())
 left_pose = Pose3d(x=0.30, y=0.20, z=0.40, qw=1.0, frame_id="arm_base")
 right_pose = Pose3d(x=0.30, y=-0.20, z=0.40, qw=1.0, frame_id="arm_base")
-robot.arms.servo_pose(left=left_pose, right=right_pose, end_frame="tool_tip")
+robot.arms.servo_pose(
+    left=left_pose,
+    right=right_pose,
+    left_end_frame="left_tip",
+    right_end_frame="right_tip",
+)
 ```

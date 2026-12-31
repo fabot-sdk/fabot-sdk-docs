@@ -23,7 +23,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
 
 ## Core Concepts & Working Model
 
-> Development builds after 1.2.0-alpha.5 · Protocol 3.14 adds onboard capture binding. Check the actual protocol version with `get_capabilities()` first.
+> Since 1.2.0-beta.1 · Protocol 3.14 adds onboard capture binding. Check the actual protocol version with `get_capabilities()` first. Builds after 1.2.0-beta.2 add the `preset` session config domain and built-in `vr_teleop` temporary scenario.
 
 Onboard PICO capture requires [XRT](../services/xrt.md). Open a session with `protocol_major=3`. The default `PREVIEW` captures input only. Publishing starts when you explicitly select `ROS_NODE_FOLLOW` or the preview owner calls `request_follow`. Ordinary sessions require no heartbeat. Emergency stop closes the session.
 
@@ -185,7 +185,7 @@ Owner-only observation for visualization in the robot basis (meters). Never use 
 
 ### open_session
 
-Development builds after 1.2.0-alpha.5 · Onboard capture uses protocol 3.14. Request `skills/fabot_vr_teleop` and `services/fabot_xrt` together in a [temporary scenario](../scenarios.md#enter) with `bind_to="skills/fabot_vr_teleop"`. Pass the returned `binding` as `temporary_binding`. Unclaimed sessions expire 60 seconds after readiness. Closing bound capture releases its requirements. Following still requires explicit confirmation.
+Since 1.2.0-beta.1 · Onboard capture uses protocol 3.14. Enter via the built-in spec `robot.scenarios().current().builtins.at("vr_teleop")` (which already includes `bind_to` and `preset` session settings) or call [temporary scenarios](../scenarios.md#enter) with `skills/fabot_vr_teleop`, `services/fabot_xrt`, and `bind_to="skills/fabot_vr_teleop"`. Set `OpenSessionOptions::temporary_binding = *job.binding` along with session settings from `job.session_config`. Unclaimed sessions expire 60 seconds after readiness. Closing bound capture releases its requirements; re-entering follow reuses the same session's scales, and following still requires explicit confirmation.
 
 <ApiMetaBar kind="operation" resource="session_transition" cancellable />
 
@@ -221,7 +221,7 @@ Check pointer members before use.
 
 ### Capabilities
 
-The current skill reports `protocol_major = 3` and `protocol_minor = 13`. Check `onboard_capture` and `supported_paths` before opening a session. Read `max_translation_scale`, `max_controller_range_m` and `grip_threshold` for the current limits.
+The current skill reports `protocol_major = 3` and `protocol_minor = 14`. Check `onboard_capture` and `supported_paths` before opening a session. Read `max_translation_scale`, `max_controller_range_m` and `grip_threshold` for the current limits.
 
 ### OpenSessionOptions
 
@@ -258,6 +258,8 @@ Main fields: `session_ref`, `phase`, `gate_state`, `grant`, `attempt_id`, `gener
 The `pico` defaults are `convention=openxr`, `max_scale=1.0`, `max_controller_range_m=4.0` and `grip_threshold=0.65`. Set the alignment quaternion with `alignment_qx`, `alignment_qy`, `alignment_qz` and `alignment_qw`. The default for `alignment_ready` is false. Optical hands require `optical_model`.
 
 `pico.chassis_source` defaults to `disabled`. Use `bridge` for the physical chassis or `simulation` in isolation. Legacy `mobile_recording` is mapped on read without rewriting the file. The new field wins. Explicitly select `chassis/sim_twist_target` and `chassis/sim_odom` for simulated [recordings](./dataset_record.md).
+
+Builds after 1.2.0-beta.2 add the session-scoped `preset` domain: `translation_scale` (default `1.0`, `(0, 1]` up to the PICO translation limit), `rotation_scale` (default `1.0`, `(0, 1]`), and `sample_timeout_ms` (default `80`, `1–80` ms). The applied preset is captured on connection and retained when returning to preview.
 
 ## Status, Faults & Resources
 

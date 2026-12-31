@@ -41,8 +41,8 @@ flowchart LR
 - **Regime**: `HOLD` keeps the current configuration, `OCS2` is whole-body control, `MOVEJ` is joint servo, and `COMPLIANCE` is force-position hybrid control. `get_mode` returns `COMPLIANCE` when the controller is in that state. `set_mode` accepts all four values and returns the applied regime, which can differ from the request. Its default timeout is 7000 ms.
 - **Timing**: `TimingMode.DEFAULT` uses the slot limits and [`get_default_duration()`](#joint-limits--default-duration). `DURATION` requires `duration > 0`. `VELOCITY` requires `velocity > 0`: rad/s for joint motion, linear m/s for pose motion. `acceleration` and `jerk` are optional. 
 - **Units**: joint angles are radians, pose positions are meters, and durations and `wait_timeout` are seconds. Command `timeout_ms` is milliseconds and is not the 60-second Operation limit. `wait_timeout` is extra arrival wait after the trajectory; `0` keeps the default.
-- **Omitted goals**: a `None` part on `WholeBodyJointTarget` keeps that part's current joint angles. `move_joint_path` needs at least two waypoints and connects the current joints to the first. An empty `end_frame` on `move_pose` selects the active tool TCP, or the flange when no tool is mounted. Each pose uses its own `frame_id`.
-- **Observation**: `WbcState.head_mode` stays `DISABLE` when head mode is not observed. `home_joint_reference_enabled` and `head_midpoint_gaze_active` report the current whole-body switches. Center-of-mass `position` is in `base_footprint`, in meters. An empty `end_frame` on `servo_pose` sends the original request; a non-empty value applies to both arms.
+- **Omitted goals**: a `None` part on `WholeBodyJointTarget` keeps that part's current joint angles. `move_joint_path` needs at least two waypoints and connects the current joints to the first. `move_pose` and `servo_pose` take per-side `left_end_frame` and `right_end_frame` for the arms (split from the former shared `end_frame` after 1.2.0-beta.2; upgrade the server first); an empty side uses that arm's active TCP or flange, while the body always controls `body_link4`. Each pose uses its own `frame_id`.
+- **Observation**: `WbcState.head_mode` stays `DISABLE` when head mode is not observed. `home_joint_reference_enabled` and `head_midpoint_gaze_active` report the current whole-body switches. Center-of-mass `position` is in `base_footprint`, in meters. When both end frames on `servo_pose` are empty, the original request is sent; specifying either side uses the per-side request (rejected by older servers without fallback) and returns the original target.
 
 ## Quick Start
 
@@ -259,16 +259,17 @@ duration = robot.motion.get_default_duration()
 
 <ApiMetaBar kind="command" timeout="1000 ms" />
 
-Servo commands acquire `motion_controller` for each frame. The response acknowledges dispatch. Queries do not take this resource.
+Servo commands acquire `motion_controller` for each frame. The response returns the original target while the controller receives the folded poses. Queries do not take this resource. Pass `body=None` when omitting a torso target. When both end frames are empty, the original request is sent; specifying either side sends the per-side request.
 
 ```python
-servo_pose(*, left_arm: Pose3d, right_arm: Pose3d, body: Pose3d, end_frame: str = "", timeout_ms: int = 1000) -> WholeBodyPoseTarget
+servo_pose(*, left_arm: Pose3d, right_arm: Pose3d, body: Pose3d | None = None, left_end_frame: str = "", right_end_frame: str = "", timeout_ms: int = 1000) -> WholeBodyPoseTarget
 ```
 
 | Parameter | Type | Required / default | Summary |
 |-----------|------|--------------------|---------|
-| `left_arm` / `right_arm` / `body` | `Pose3d` | <ApiBadge kind="required" /> | Goal pose for each part |
-| `end_frame` | `str` | `""` | Controlled end shared by both arms; empty sends the original request and defaults to each side's TCP |
+| `left_arm` / `right_arm` | `Pose3d` | <ApiBadge kind="required" /> | Goal pose for each arm |
+| `body` | `Pose3d \| None` | `None` | Optional torso pose (always controls `body_link4`) |
+| `left_end_frame` / `right_end_frame` | `str` | `""` | Per-side controlled arm end; empty uses that side's active TCP or flange |
 | `timeout_ms` | `int` | `1000` | Per-call timeout in milliseconds |
 
 **Returns**: [`WholeBodyPoseTarget`](#wholebodyposetarget)
@@ -366,18 +367,18 @@ move_joint_path(waypoints: list[WholeBodyJointTarget], *, tolerance: float = 0.0
 
 <ApiMetaBar kind="operation" timeout="60 s" resource="motion_controller · queue" cancellable />
 
-Whole-body end-effector motion. Each goal pose supplies its own `frame_id`; an empty string selects the slot default.
+Whole-body end-effector motion. Each goal pose supplies its own `frame_id`; an empty string selects the slot default. Left and right arm ends are resolved independently via `left_end_frame` and `right_end_frame`; the body always controls `body_link4`.
 
 ```python
-move_pose(target: WholeBodyPoseTarget, *, end_frame: str = "", position_tolerance: float = 0.0, orientation_tolerance: float = 0.0, duration: float = 0.0, wait_timeout: float = 0.0, mode: TimingMode = TimingMode.DEFAULT, velocity: float = 0.0, acceleration: float = 0.0, jerk: float = 0.0, left_arm_position_tolerance: float = 0.0, left_arm_orientation_tolerance: float = 0.0, right_arm_position_tolerance: float = 0.0, right_arm_orientation_tolerance: float = 0.0, body_position_tolerance: float = 0.0, body_orientation_tolerance: float = 0.0) -> MovePoseOperation
+move_pose(target: WholeBodyPoseTarget, *, left_end_frame: str = "", right_end_frame: str = "", position_tolerance: float = 0.0, orientation_tolerance: float = 0.0, duration: float = 0.0, wait_timeout: float = 0.0, mode: TimingMode = TimingMode.DEFAULT, velocity: float = 0.0, acceleration: float = 0.0, jerk: float = 0.0, left_arm_position_tolerance: float = 0.0, left_arm_orientation_tolerance: float = 0.0, right_arm_position_tolerance: float = 0.0, right_arm_orientation_tolerance: float = 0.0, body_position_tolerance: float = 0.0, body_orientation_tolerance: float = 0.0) -> MovePoseOperation
 ```
 
 | Specific parameter | Type | Required / default | Summary |
 |--------------------|------|--------------------|---------|
-| `target` | `WholeBodyPoseTarget` | <ApiBadge kind="required" /> | Left arm, right arm, and body goal poses |
-| `end_frame` | `str` | `""` | Controlled frame; empty selects the TCP, or the flange with no tool |
+| `target` | `WholeBodyPoseTarget` | <ApiBadge kind="required" /> | Left arm, right arm, and optional body goal poses |
+| `left_end_frame` / `right_end_frame` | `str` | `""` | Per-side controlled arm end; empty selects that arm's active TCP or flange |
 | `position_tolerance` | `float` | `0.0` | Position arrival tolerance in meters; `0` keeps the default |
-| `orientation_tolerance` | `float` | `0.0` | Orientation arrival tolerance; `0` keeps the default |
+| `orientation_tolerance` | `float` | `0.0` | Orientation arrival tolerance in radians; `0` keeps the default |
 | `left_arm_position_tolerance` / `left_arm_orientation_tolerance` / `right_arm_position_tolerance` / `right_arm_orientation_tolerance` / `body_position_tolerance` / `body_orientation_tolerance` | `float` | `0.0` | Per-part arrival. `0` uses the shared value. Orientation is radians. Body fields cannot be above 0 when no body target is set |
 
 **Returns**: `MovePoseOperation`
@@ -386,7 +387,7 @@ move_pose(target: WholeBodyPoseTarget, *, end_frame: str = "", position_toleranc
 
 #### servo_joint
 
-1.2.0-alpha.5 · Send one joint target. The first frame checks mode and servo settings. Subsequent frames reuse the mode. When updates stop, the system requests HOLD and restores interpolation settings. Verify arrival separately from the command acknowledgment.
+1.2.0-alpha.5 · Send one joint target (requires a servo-capable whole-body backend with all four chains ready). The first frame checks mode and servo settings. Subsequent frames reuse the mode. When updates stop, the system requests HOLD and restores interpolation settings. Verify arrival separately from the command acknowledgment.
 
 ```python
 servo_joint(*, body: JointPositions, left_arm: JointPositions, right_arm: JointPositions, head: JointPositions, timeout_ms: int = 3000) -> WholeBodyJointTarget
@@ -396,7 +397,7 @@ Pair `names` with `positions` from the same `get_joint()` sample for each chain.
 
 #### get_base_target_pose
 
-Development builds after 1.2.0-alpha.5 · Read the whole-body controller’s base pose target. Use feedback for the measured position.
+1.2.0-beta.1 · Read the whole-body controller’s base pose target. Use feedback for the measured position.
 
 ```python
 get_base_target_pose(*, timeout_ms: int = 1000) -> Pose3d
@@ -404,7 +405,7 @@ get_base_target_pose(*, timeout_ms: int = 1000) -> Pose3d
 
 #### set_base_mode
 
-Development builds after 1.2.0-alpha.5 · Set the whole-body controller base mode. `BaseState` distinguishes `LOCKED`, `UNLOCKED` and `TRACKING`. `UNKNOWN` indicates missing state information.
+1.2.0-beta.1 · Set the whole-body controller base mode (requires WBC capability feedback with mobile base support, confirmed OCS2, and live joint feedback). `BaseState` distinguishes `LOCKED`, `UNLOCKED`, and `TRACKING`. `UNKNOWN` is read-only.
 
 ```python
 set_base_mode(mode: BaseState, *, timeout_ms: int = 2000) -> BaseState
@@ -412,7 +413,7 @@ set_base_mode(mode: BaseState, *, timeout_ms: int = 2000) -> BaseState
 
 #### servo_base_pose
 
-Development builds after 1.2.0-alpha.5 · Send a base pose to the whole-body controller. Chassis velocity commands use a separate interface.
+1.2.0-beta.1 · Send a base pose to the whole-body controller (also requires `BASE_TRACK` / `base_tracking_enabled`). Chassis velocity commands use a separate interface.
 
 ```python
 servo_base_pose(target: Pose3d | None = None, *, x: float = 0.0, y: float = 0.0, z: float = 0.0, qx: float = 0.0, qy: float = 0.0, qz: float = 0.0, qw: float = 1.0, frame_id: str = "", stamp_ns: int = 0, timeout_ms: int = 1000) -> Pose3d
@@ -420,7 +421,7 @@ servo_base_pose(target: Pose3d | None = None, *, x: float = 0.0, y: float = 0.0,
 
 #### move_joint_trajectory
 
-Development builds after 1.2.0-alpha.5 · Execute a named joint trajectory. Motion runtime 1.6.37 requires one controller and at least two `JointWaypoint` entries. Names must be unique. Order positions and per-axis limits by those names. Completion requires execution success and two fresh samples within endpoint tolerance.
+1.2.0-beta.1 · Execute a named joint trajectory (gated by backend capabilities; check `get_active_stack().supports_joint_trajectory`). Requires one controller and at least two `JointWaypoint` entries. Names must be unique. Order positions and per-axis limits by those names. Completion requires execution success and two fresh samples within endpoint tolerance.
 
 ```python
 move_joint_trajectory(*, joint_names: list[str], waypoints: list[JointWaypoint], use_waypoint_blend_ratio: bool = False, constrained: bool = False, tolerance: float = 0.0, wait_timeout: float = 0.0) -> MoveJointTrajectoryOperation
@@ -567,7 +568,8 @@ A `None` part keeps that part's current joint angles during the motion.
 
 | Field | Type | Default | Summary |
 |-------|------|---------|---------|
-| `left_arm` / `right_arm` / `body` | `Pose3d \| None` | `None` | Part pose; `servo_pose` requires all three |
+| `left_arm` / `right_arm` | `Pose3d \| None` | `None` | Goal poses for the left and right arms (required) |
+| `body` | `Pose3d \| None` | `None` | Optional torso goal pose (always controls `body_link4`) |
 
 ### WbcState
 
@@ -581,6 +583,7 @@ A `None` part keeps that part's current joint angles during the motion.
 | `stamp_ns` | `int` | `0` | Timestamp in nanoseconds; `0` means latest |
 | `home_joint_reference_enabled` | `bool` | `False` | Whether the Home joint reference is on |
 | `head_midpoint_gaze_active` | `bool` | `False` | Whether head midpoint gaze is active |
+| `base_mode` | `BaseState` | `UNKNOWN` | Whole-body controller base mode |
 
 ### ControlOwner
 
@@ -595,6 +598,7 @@ When `available=false`, `idle` cannot rule out other control sources.
 | `accepted_seq` / `sent_seq` | `int` | `0` | Accepted and sent sequence numbers |
 | `stop_confirmed` | `bool` | `False` | Whether stop is confirmed |
 | `reason` | `str` | `""` | Current reason |
+| `available` | `bool` | `False` | Whether the controller arbitrates command ownership |
 
 ### StackInfo
 
@@ -605,6 +609,9 @@ When `available=false`, `idle` cannot rule out other control sources.
 | `controller_namespace` | `str` | `""` | Controller namespace |
 | `spawn` | `str` | `""` | How the stack is started |
 | `hardware` | `str` | `""` | Hardware identifier |
+| `supports_move_preset` | `bool` | `False` | Whether `move_preset` is supported by this backend |
+| `supports_direct_head_pose` | `bool` | `False` | Whether direct head pose servo is supported |
+| `supports_joint_trajectory` | `bool` | `False` | Whether `move_joint_trajectory` is supported |
 
 ### WbcCapabilities
 
@@ -619,10 +626,13 @@ When `available=false`, `idle` cannot rule out other control sources.
 | `head_tracking_ee_enabled` | `bool` | `False` | Whether the head tracks the end effector |
 | `has_home_joint_reference` | `bool` | `False` | Whether the Home joint reference is available |
 | `head_midpoint_gaze_enabled` | `bool` | `False` | Whether head midpoint gaze is available |
+| `has_mobile_base` | `bool` | `False` | Whether a mobile base is present |
+| `base_tracking_enabled` | `bool` | `False` | Whether base tracking is enabled |
+| `has_holonomic_base` | `bool` | `False` | Whether the base is holonomic |
 
 ### CenterOfMass
 
-When `marginAvailable` is false, support status is `UNKNOWN`. The numeric default cannot establish stability.
+When `margin_available` is false, support status is `UNKNOWN`. The numeric default cannot establish stability.
 
 | Field | Type | Default | Summary |
 |-------|------|---------|---------|
@@ -630,6 +640,7 @@ When `marginAvailable` is false, support status is `UNKNOWN`. The numeric defaul
 | `status` | `SupportStatus` | `SAFE` | Support status |
 | `min_safe_margin` | `float` | `0.0` | Minimum margin to the support rectangle, meters |
 | `stamp_ns` | `int` | `0` | Timestamp in nanoseconds |
+| `margin_available` | `bool` | `False` | Whether the support polygon margin is available |
 
 <ApiDetails summary="Shared types used by this module (see Common Types)">
 

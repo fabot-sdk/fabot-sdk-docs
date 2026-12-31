@@ -36,8 +36,8 @@ with Robot.connect("127.0.0.1", 7557) as robot:
 预期输出形如：
 
 ```console
-系统版本: 1.2.0-alpha.5
-SDK 版本: 1.2.0-alpha.5
+系统版本: 1.2.0-beta.2
+SDK 版本: 1.2.0-beta.2
 运行模式: Idle 健康度: Normal
 ```
 

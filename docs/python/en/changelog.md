@@ -11,15 +11,54 @@ User-visible changes listed in reverse version order. Each release pairs with th
 
 The version dropdown in the top bar switches the documentation for each version; the changelog of a historical version only lists entries up to that version.
 
-## After 1.2.0-alpha.5 (in development)
+## After 1.2.0-beta.2 (in development)
 
 2026-12-31
 
 ### Added
 
-- [Temporary scenarios](./reference/scenarios.md#enter) acquire and release modules per session. Onboard VR capture can bind to a session. Fresh installations associate a default scenario.
-- [Frame alignment](./reference/skills/frame_align.md#framealignconfig) supports manual sources, anchors and required channels. Recording checks camera bindings and channel selection.
+- [Dual arms](./reference/arms.md) (`get_pose`, `servo_pose`, `move_pose`, `move_pose_relative`, `move_pose_path`, `move_pose_arc_by_points`, `move_pose_arc_by_center`) and [whole-body motion](./reference/motion.md) (`servo_pose`, `move_pose`) now accept independent `left_end_frame` and `right_end_frame` parameters.
+- [Motion service](./reference/services/ocs2.md) adds the `tuning` config domain to save, switch, and restore scenario-scoped motion tuning parameters isolated from machine connections and calibration.
+- [Scenarios](./reference/scenarios.md) generates the temporary-fields catalog from module config declarations, adds built-in scenarios (`current().builtins["vr_teleop"]`), and pairs with the [VR Teleop](./reference/skills/vr_teleop.md) session-scoped `preset` domain (`translation_scale`, `rotation_scale`, `sample_timeout_ms`).
+- [Dataset recording](./reference/skills/dataset_record.md) lists optional chest (`chest_camera/color`) and waist (`waist_camera/color`) color cameras under automatic alignment (unchecked by default); the recording studio expands settings by default and listens for stock VR recording combos in the foreground.
+
+### Changes and compatibility
+
+- **Breaking changes** · Upgrade the server first, then replace shared `end_frame` with `left_end_frame` and `right_end_frame` on `arms` and `motion`. `arms.get_pose()` now defaults to each side's active TCP (falling back to flange); specify `left_end_frame="left_eef", right_end_frame="right_eef"` for flange readings. Missing feedback on either arm returns `NotReady`. `arms.move_pose_relative` and `arms.move_pose_arc_by_center` accept flanges only (`NotSupported` for other frames). See [migration](./usage/testing/migration.md).
+
+### Fixes
+
+- Restored dual-arm `command_target` capture from controller position commands without backfilling feedback after dropouts (> 100 ms); missing recording sources at start wait one capture timeout window before returning `NotReady` (`sources_not_ready`) with the missing source reported, and the console offers one-click deselection.
+- Reduced weak-network flicker in console teleop shortcuts and live feedback, and preserved edited targets across brief feedback anomalies in the motion control panel.
+
+## 1.2.0-beta.2
+
+2026-12-31
+
+### Added
+
+- [Robot system operations](../robot-system/operations.md) adds `fabot motion start [--with-deps]` and `fabot motion stop [--cascade]` to start and stop local motion control via Manager module controls.
+- The console keeps dual-arm parameters and calibration expanded and supports validated JSON copy/paste.
+
+### Fixes
+
+- [Body](./reference/body.md) `move_joint` and `move_joint_path` on whole-body controllers now restore the prior body mode in MOVEJ after arrival if switching from OCS2 via HOLD reset it.
+- Motion capability checks now gate features by declared backend capabilities (distinguishing unsupported protocol, controller mismatch, and missing feedback).
+- Fixed cascade stop confirmation in the console when stopping motion with active dependent modules.
+
+## 1.2.0-beta.1
+
+2026-12-31
+
+### Added
+
+- [Temporary scenarios](./reference/scenarios.md#enter) acquire and release modules per session, with independent auto-reclaim bindings (`current().temporary_bindings`) for [onboard VR 3.14](./reference/skills/vr_teleop.md), [joystick teleop 1.3](./reference/skills/joystick_teleop.md), and [dataset recording 6.1](./reference/skills/dataset_record.md). Fresh installations associate a default scenario.
+- [Frame alignment 2.1](./reference/skills/frame_align.md#framealignconfig) supports manual sources, anchors and required channels. Recording checks camera bindings and channel selection.
 - [Motion](./reference/motion.md#move_joint_trajectory) adds named trajectories and base control. Other additions include controller targets, driver impedance state and physical gripper positions.
+
+### Changes and compatibility
+
+- [Joystick teleop 1.3](./reference/skills/joystick_teleop.md#start) keeps zero-argument `start()` and adds optional `temporary_binding`; explicit request objects change from `Empty` to `StartOptions`.
 
 ### Fixes
 

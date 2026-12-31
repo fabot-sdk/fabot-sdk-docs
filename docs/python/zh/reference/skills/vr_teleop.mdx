@@ -23,7 +23,7 @@ import { ApiBadge, ApiDetails, ApiHeader, ApiMetaBar } from '@theme';
 
 ## 核心概念与工作模型
 
-> 1.2.0-alpha.5 之后的开发版本 · 协议 3.14 新增机载采集绑定。先用 `get_capabilities()` 核对实际协议版本。
+> 1.2.0-beta.1 起 · 协议 3.14 新增机载采集绑定。先用 `get_capabilities()` 核对实际协议版本。1.2.0-beta.2 之后新增 `preset` 会话预设域与内置 `vr_teleop` 临时场景。
 
 机载 PICO 采集需要 [XRT](../services/xrt.md)。使用 `protocol_major=3` 打开会话。默认 `PREVIEW` 只采集。只有显式指定 `ROS_NODE_FOLLOW` 或由预览会话持有者调用 `request_follow` 才开始发布。普通会话无需心跳。急停会关闭会话。
 
@@ -189,7 +189,7 @@ get_controller_positions(*, session_id: str, timeout_ms: int = 200) -> Controlle
 
 ### open_session
 
-1.2.0-alpha.5 之后的开发版本 · 机载采集使用协议 3.14。通过[临时场景](../scenarios.md#enter)同时请求 `skills/fabot_vr_teleop` 和 `services/fabot_xrt`，设置 `bind_to="skills/fabot_vr_teleop"`。将返回的 `binding` 作为 `temporary_binding` 传入。准备就绪后 60 秒内未认领会自动回收。关闭已绑定的采集会释放对应需求，跟随仍需显式确认。
+1.2.0-beta.1 起 · 机载采集使用协议 3.14。可通过内置场景 `robot.scenarios.current().builtins["vr_teleop"]`（已含绑定目标与 `preset` 会话参数）或手动调用[临时场景](../scenarios.md#enter)同时请求 `skills/fabot_vr_teleop` 和 `services/fabot_xrt`（设置 `bind_to="skills/fabot_vr_teleop"`）。将返回的 `binding` 作为 `temporary_binding` 传入，并按 `job.session_config` 传入会话参数。准备就绪后 60 秒内未认领会自动回收。关闭已绑定的采集会释放对应需求，重新进入跟随时沿用同一实例的倍率；跟随仍需显式确认。
 
 <ApiMetaBar kind="operation" resource="session_transition" cancellable />
 
@@ -241,7 +241,7 @@ with robot.skills.vr_teleop.telemetry() as channel:
 | 属性 | 常见值 | 说明 |
 |------|------|------|
 | `protocolMajor` | `3` | 协议主版本 |
-| `protocolMinor` | `13` | 协议次版本 |
+| `protocolMinor` | `14` | 协议次版本 |
 | `profileRevision` | `0` | 配置修订号 |
 | `supportedBackends` / `supportedTransports` / `supportedParts` / `supportedMappings` / `supportedPaths` | `None` | 支持的后端、传输、部位、映射与执行路径 |
 | `onboardCapture` | `2` | [`CaptureLinkState`](#capturelinkstate)，缺省为服务已停 |
@@ -308,6 +308,8 @@ with robot.skills.vr_teleop.telemetry() as channel:
 配置域 `pico` 默认使用 `convention=openxr`、`max_scale=1.0`、`max_controller_range_m=4.0`、`grip_threshold=0.65`。对齐四元数由 `alignment_qx`、`alignment_qy`、`alignment_qz`、`alignment_qw` 指定，`alignment_ready` 默认为假。光学手须配置 `optical_model`。
 
 `pico.chassis_source` 默认 `disabled`，实机桥接用 `bridge`，隔离模拟用 `simulation`。旧配置 `mobile_recording` 在读取时自动映射，新字段优先，不改原文件。模拟录制须显式选择 `chassis/sim_twist_target` 和 `chassis/sim_odom`。见[数据集录制](./dataset_record.md)。
+
+1.2.0-beta.2 之后新增配置域 `preset`（会话级生效）：`translation_scale`（默认 `1.0`，范围 `(0, 1]` 且不超过 PICO 最大平移倍率）、`rotation_scale`（默认 `1.0`，范围 `(0, 1]`）与 `sample_timeout_ms`（默认 `80`，范围 `1–80` 毫秒）。连接时读取已生效的预设，本次连接与退回预览均保留。
 
 ## 状态、故障与资源并发
 

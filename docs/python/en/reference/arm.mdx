@@ -845,7 +845,7 @@ move_pose_arc_by_points(
 
 #### move_pose_arc_by_center
 
-Pose feedback must be at most 0.5 s old on this arm. Each moving arm must start off the rotation axis. Omitting `end_orientation` preserves the initial orientation at dispatch.
+Pose feedback must be at most 0.5 s old on this arm. Each moving arm must start off the rotation axis. Omitting `end_orientation` preserves the initial orientation at dispatch. `end_frame` supports this arm's flange only (empty or the flange name); other values return `NotSupported` before dispatch.
 
 <ApiMetaBar kind="operation" resource="arm · queue" cancellable />
 
@@ -913,7 +913,7 @@ move_compliance_path(
 
 #### servo_joint
 
-1.2.0-alpha.5 · Send one joint target. The first frame checks mode and servo settings. Subsequent frames reuse the mode. When updates stop, the system requests HOLD and restores interpolation settings. Verify arrival separately from the command acknowledgment.
+1.2.0-alpha.5 · Send one joint target (requires a servo-capable backend). The first frame checks mode and servo settings. Subsequent frames reuse the mode. When updates stop, the system requests HOLD and restores interpolation settings. Verify arrival separately from the command acknowledgment.
 
 ```python
 servo_joint(positions: list[float], *, timeout_ms: int = 3000) -> list[float]
@@ -923,7 +923,7 @@ Pair `names` with `positions` from the same `get_joint()` sample for each chain.
 
 #### get_target_pose
 
-Development builds after 1.2.0-alpha.5 · Read the latest pose target published by the controller. Use `get_pose()` for measurements. The target carries no request ID and cannot establish who sent it or confirm arrival.
+1.2.0-beta.1 · Read the latest pose target published by the controller. Use `get_pose()` for measurements. The target carries no request ID and cannot establish who sent it or confirm arrival.
 
 ```python
 get_target_pose(*, timeout_ms: int = 1000) -> Pose3d
@@ -931,7 +931,7 @@ get_target_pose(*, timeout_ms: int = 1000) -> Pose3d
 
 #### get_impedance_state
 
-Development builds after 1.2.0-alpha.5 · Read driver, raw mode, shared control flag and available stiffness and damping. Check capability flags before selecting a mode. Marvin `JOINT` preserves gains. `LOW` and `HIGH` change the first three stiffness entries. Keep Marvin’s seven Cartesian gains separate from Rokae’s six stiffness values.
+1.2.0-beta.1 · Read driver, raw mode, shared control flag and available stiffness and damping. Check capability flags before selecting a mode. Marvin `JOINT` preserves gains; `LOW` and `HIGH` change the first three stiffness entries; `CARTESIAN`, `PD`, and `MARVIN_CARTESIAN` require matching driver capability flags. Keep Marvin’s seven Cartesian gains separate from Rokae’s six stiffness values.
 
 ```python
 get_impedance_state(*, timeout_ms: int = 3000) -> ImpedanceState

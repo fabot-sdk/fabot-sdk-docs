@@ -20,7 +20,7 @@ fabot SDK 是面向集成开发者的客户端开发包，跑在你的应用进�
 
 两者通过 Zenoh native + FlatBuffers 与机器人上的控制面通信，**不依赖 ROS**，可以运行在任意满足依赖的主机上。机器人主机上那套提供控制面的软件（下称**机器人系统**）通常随机器人预装，它的安装、配置与现场运维另有一组页面。
 
-本站对应 SDK **1.2.0-alpha.5**。与已安装版本不一致时以 `fabot.__version__` / `Robot::sdk_version()` 为准，见 [版本配套](./robot-system/compatibility.md)。
+本站对应 SDK **1.2.0-beta.2**。与已安装版本不一致时以 `fabot.__version__` / `Robot::sdk_version()` 为准，见 [版本配套](./robot-system/compatibility.md)。
 
 ## 选择你的语言
 
@@ -64,7 +64,7 @@ with Robot.connect("127.0.0.1", 7557) as robot:   # 本机可省略地址：Robo
 ```
 
 ```console
-1.2.0-alpha.5 1.2.0-alpha.5
+1.2.0-beta.2 1.2.0-beta.2
 ```
 
 C++ 的等价写法（`connect` 返回 `Future<Result<Robot>>`）：

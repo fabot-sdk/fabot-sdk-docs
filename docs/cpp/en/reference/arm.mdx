@@ -737,7 +737,7 @@ Play a controller-local path in the compliance regime. The adapter confirms `HOL
 
 #### servo_joint
 
-1.2.0-alpha.5 · Send one joint target. The first frame checks mode and servo settings. Subsequent frames reuse the mode. When updates stop, the system requests HOLD and restores interpolation settings. Verify arrival separately from the command acknowledgment.
+1.2.0-alpha.5 · Send one joint target (requires a servo-capable backend). The first frame checks mode and servo settings. Subsequent frames reuse the mode. When updates stop, the system requests HOLD and restores interpolation settings. Verify arrival separately from the command acknowledgment.
 
 ```cpp
 [[nodiscard]] std::vector<double> servo_joint(
@@ -748,7 +748,7 @@ Pair `names` with `positions` from the same `get_joint()` sample for each chain.
 
 #### get_target_pose
 
-Development builds after 1.2.0-alpha.5 · Read the latest pose target published by the controller. Use `get_pose()` for measurements. The target carries no request ID and cannot establish who sent it or confirm arrival.
+1.2.0-beta.1 · Read the latest pose target published by the controller. Use `get_pose()` for measurements. The target carries no request ID and cannot establish who sent it or confirm arrival.
 
 ```cpp
 [[nodiscard]] ::fabot::types::Pose3d get_target_pose(
@@ -757,7 +757,7 @@ Development builds after 1.2.0-alpha.5 · Read the latest pose target published 
 
 #### get_impedance_state
 
-Development builds after 1.2.0-alpha.5 · Read driver, raw mode, shared control flag and available stiffness and damping. Check capability flags before selecting a mode. Marvin `JOINT` preserves gains. `LOW` and `HIGH` change the first three stiffness entries. Keep Marvin’s seven Cartesian gains separate from Rokae’s six stiffness values.
+1.2.0-beta.1 · Read driver, raw mode, shared control flag and available stiffness and damping. Check capability flags before selecting a mode. Marvin `JOINT` preserves gains; `LOW` and `HIGH` change the first three stiffness entries; `CARTESIAN`, `PD`, and `MARVIN_CARTESIAN` require matching driver capability flags. Keep Marvin’s seven Cartesian gains separate from Rokae’s six stiffness values.
 
 ```cpp
 [[nodiscard]] ::fabot::arms::ImpedanceState get_impedance_state(

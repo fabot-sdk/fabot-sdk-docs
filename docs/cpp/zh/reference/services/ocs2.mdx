@@ -1,9 +1,9 @@
 ---
 title: 运控服务 Ocs2
 status: draft
-description: C++ 运控服务的启停与启动配置。入口 robot.services().ocs2()。配置域 launch，下一次启动才生效。
+description: C++ 运控服务的启停、启动配置与场景调参。入口 robot.services().ocs2()。配置域 launch 与 tuning，下一次启动才生效。
 owner: fabot-core
-updated: 2026-12-30
+updated: 2026-12-31
 ---
 
 import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
@@ -16,7 +16,7 @@ import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
   domain="—"
   version="1.2.0"
   importPath="#include <fabot/services.hpp>"
-  summary="Ocs2ServiceHandle 只做进程启停和 launch 配置读写。set_config 返回 void。"
+  summary="Ocs2ServiceHandle 负责进程启停，以及 launch 启动配置与 tuning 场景调参读写。set_config 返回 void。"
   traits={[
     { label: '进程控制', kind: 'command' },
     { label: '启动配置', kind: 'property' },
@@ -29,12 +29,12 @@ import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
 
 ```mermaid
 flowchart LR
-    Cfg["launch 配置域\nget_config / set_config / edit_config"] --> Next["下次进程启动生效"]
+    Cfg["launch / tuning 配置域\nget_config / set_config / edit_config"] --> Next["下次进程启动生效"]
     Proc["进程控制\nstart / stop / restart / status"] --> Next
     Next --> Ctrl["OCS2 运控进程"]
 ```
 
-配置类型是 `fabot::services::ocs2::Ocs2Config`，域只有 `launch`。保存后要 `restart()`，新进程才按新配置拉起运控。`hardware` 的默认值是 `MockComponents`，不是真实硬件。
+配置类型是 `fabot::services::ocs2::Ocs2Config`，包含 `launch` 与 1.2.0-beta.2 之后新增的 `tuning`（场景运控调参，隔离本机连接与标定）。保存后要 `restart()`，新进程才按新配置拉起运控。`hardware` 的默认值是 `MockComponents`，不是真实硬件。受管启动时依次合并机型预设、本机差异 `robot.local.yaml`、机型覆盖档与已应用的 `fabot_ocs2.tuning`。
 
 ## 快速上手
 
@@ -161,6 +161,12 @@ void edit_config(const std::function<void(fabot::services::ocs2::Ocs2Config&)>& 
 左右末端的枚举成员：`None`、`Rg75`、`Epgi180`、`Ag2f90C`、`Ag2f90CSoft`、`Ag2f90D`、`Ag2f120s`、`Ag2f120sD`、`Erg32`、`LinkerhandO6`、`LinkerhandL6`、`LinkerhandO7`、`FreedomV1`、`FreedomV2`、`InspireE2`、`InspireF2`、`Xhand1`、`TheohandStd16a`、`WujiHand2`、`Dh37`、`RuiyanH2`。对应的配置文本是 `none`、`rg75`、`epgi180`、`ag2f90_c`、`ag2f90_c_soft`、`ag2f90_d`、`ag2f120s`、`ag2f120s_d`、`erg32`、`linkerhand_o6`、`linkerhand_l6`、`linkerhand_o7`、`freedom_v1`、`freedom_v2`、`inspire_e2`、`inspire_f2`、`xhand1`、`theohand_std16a`、`wuji_hand2`、`dh_3_7`、`ruiyan_h2`。
 
 `robot` 为 `Auto` 时按机型和 `entry` 选择描述。`Dual` 用裸臂，`Split` 与 `Full` 用整机。具体机型键只用于一次性覆盖。
+
+### 场景调参（`tuning` 域）
+
+1.2.0-beta.2 之后新增 · `Ocs2Config::tuning` 随场景保存、切换与还原，也可在[临时场景](../scenarios.md#enter)中按 `restart` 方式覆盖（须确认并重启运控生效）。所有数组成员（`std::vector<double>`）留空表示继承本机与覆盖档设置；标量覆盖传单元素数组；存在调参时 `model` 必须与本机机型匹配（不切换机型）。
+
+涵盖字段：`model`（`std::string`）、`home_1`、`home_2`、`joint_k_gains`、`joint_d_gains`、`cart_k_gains`、`cart_d_gains`、`inex_left_joint_stiffness`、`inex_right_joint_stiffness`、`inex_servo_lookahead_s`、`inex_servo_damping_ratio`、`inex_servo_ff_filter_tau_s`、`inex_servo_ff_gain`、`inex_servo_jerk_deg_s3`、`inex_servo_max_vel_deg_s`、`inex_servo_max_acc_deg_s2`。
 
 ## 状态、故障与资源并发
 

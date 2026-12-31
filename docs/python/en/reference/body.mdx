@@ -340,7 +340,7 @@ Each `move_*` returns a handle immediately, takes `body` (`queue`), and has `def
 
 <ApiMetaBar kind="operation" resource="body · queue" cancellable />
 
-Joint-space motion. The target is the torso's four joint angles.
+Joint-space motion. The target is the torso's four joint angles. On a whole-body controller (WBC), if exiting OCS2 through HOLD into MOVEJ resets the body mode, the adapter restores the original body mode in MOVEJ after arrival (confirmation may take up to another 500 ms; a restore timeout reports `body_mode_mismatch` even though the joints have already arrived—do not blindly resend the motion). Restoration is skipped on split controllers, when the mode is unknown or unchanged, on failure/cancel/E-stop, or when superseded by a newer mode write.
 
 ```python
 move_joint(
@@ -367,7 +367,7 @@ move_joint(
 
 <ApiMetaBar kind="operation" resource="body · queue" cancellable />
 
-Follow joint waypoints. Provide at least two. The current joints connect to the first waypoint.
+Follow joint waypoints. Provide at least two. The current joints connect to the first waypoint. Uses the same MOVEJ switch and WBC body-mode restoration rules as [`move_joint`](#move_joint).
 
 ```python
 move_joint_path(
@@ -477,7 +477,7 @@ move_pose(
 
 <ApiMetaBar kind="operation" resource="body · queue" cancellable />
 
-`target` is an increment from the current end pose. Parameters match [`move_pose`](#move_pose).
+`target` is an increment from the current end pose. Only `body_link4` is supported (empty or `body_link4`; other end frames are rejected before dispatch), and `TRACKING` mode is required. Parameters match [`move_pose`](#move_pose).
 
 ```python
 move_pose_relative(
@@ -501,7 +501,7 @@ move_pose_relative(
 
 #### servo_joint
 
-1.2.0-alpha.5 · Send one joint target. The first frame checks mode and servo settings. Subsequent frames reuse the mode. When updates stop, the system requests HOLD and restores interpolation settings. Verify arrival separately from the command acknowledgment.
+1.2.0-alpha.5 · Send one joint target (requires a servo-capable backend). The first frame checks mode and servo settings. Subsequent frames reuse the mode. When updates stop, the system requests HOLD and restores interpolation settings. Verify arrival separately from the command acknowledgment.
 
 ```python
 servo_joint(positions: list[float], *, timeout_ms: int = 3000) -> list[float]
@@ -511,7 +511,7 @@ Pair `names` with `positions` from the same `get_joint()` sample for each chain.
 
 #### get_target_pose
 
-Development builds after 1.2.0-alpha.5 · Read the latest pose target published by the controller. Use `get_pose()` for measurements. The target carries no request ID and cannot establish who sent it or confirm arrival.
+1.2.0-beta.1 · Read the latest pose target published by the controller. Use `get_pose()` for measurements. The target carries no request ID and cannot establish who sent it or confirm arrival.
 
 ```python
 get_target_pose(*, timeout_ms: int = 1000) -> Pose3d

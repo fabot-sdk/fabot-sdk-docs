@@ -36,8 +36,8 @@ with Robot.connect("127.0.0.1", 7557) as robot:
 Expected output looks like:
 
 ```console
-system: 1.2.0-alpha.5
-sdk: 1.2.0-alpha.5
+system: 1.2.0-beta.2
+sdk: 1.2.0-beta.2
 mode: Idle health: Normal
 ```
 

@@ -14,7 +14,7 @@ import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
   id="fabot_frame_align"
   slots={['robot.skills().frame_align()']}
   domain="perception"
-  version="2.0.0"
+  version="2.1.0"
   importPath="#include <fabot/skills.hpp>"
   summary="自动发现本机数据源，按统一帧率对齐相机与运动反馈。"
   traits={[{ label: "3 Commands · 1 Channel", kind: "command" }]}
@@ -120,13 +120,13 @@ std::cout << frame.sequence << std::endl;
 
 ### AlignedBundle
 
-`stamp_ns` 为对齐时刻。成员的 `source_stamp_ns` 为源时间，`delta_ns` 为源时间减去对齐时刻。移动录制中区分底盘实测里程计与平面速度目标。
+`stamp_ns` 为对齐时刻。成员的 `source_stamp_ns` 为源时间，`delta_ns` 为源时间减去对齐时刻。移动录制中区分底盘实测里程计与平面速度目标。双臂的 `command_target` 优先取控制器位置命令；每侧首次收到完整有效的控制器命令后只取控制器命令，断流超过 100 ms 后旧命令不再匹配，且反馈与 SDK 目标不会填补缺帧。
 
 用 `sequence` 和 `stamp_ns` 识别帧。检查 `complete` 和 `missing_required_count` 后再使用 `members`。空间对齐结果见 `transforms` 及成员的 `transform_in_base`。
 
 ### FrameAlignConfig
 
-1.2.0-alpha.5 之后的开发版本 · 默认 `alignment.mode=auto` 自动发现数据源。`fps` 默认 30，范围 1–120，录制跟随该值。以下为 `alignment` 域的手动配置。
+1.2.0-beta.1 起（技能 2.1.0）· 默认 `alignment.mode=auto` 自动发现数据源。`fps` 默认 30，范围 1–120，录制跟随该值。以下为 `alignment` 域的手动配置。
 
 ```yaml
 fps: 30

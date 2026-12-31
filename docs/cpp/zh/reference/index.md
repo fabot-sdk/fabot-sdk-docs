@@ -141,6 +141,6 @@ updated: 2026-12-31
 
 ## 文档对应的 SDK 基线
 
-本站对应 **fabot-sdk 1.2.0-alpha.5**。页面描述与已安装的包不一致时以已安装的头文件为准：`Robot::sdk_version()` 与 `<fabot/version.hpp>` 里的 `FABOT_SDK_VERSION` 给出实际版本。
+本站对应 **fabot-sdk 1.2.0-beta.2**。页面描述与已安装的包不一致时以已安装的头文件为准：`Robot::sdk_version()` 与 `<fabot/version.hpp>` 里的 `FABOT_SDK_VERSION` 给出实际版本。
 
 新增或调整接口后，可运行 `npm run check:api:cpp` 校验文档里出现的每个标题名在对应生成头中确实存在。

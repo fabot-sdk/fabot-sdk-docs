@@ -22,7 +22,7 @@ import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
 
 ## Core Concepts & Working Model
 
-> Development builds after 1.2.0-alpha.5 · A fresh installation creates and associates the default scenario at v1 without starting the workload. Upgrades preserve existing associations. Deleting the default does not recreate it. Identify scenarios by ID and version and handle an empty association.
+> Since 1.2.0-beta.1 · A fresh installation creates and associates the default scenario at v1 without starting the workload. Upgrades preserve existing associations. Deleting the default does not recreate it. Identify scenarios by ID and version and handle an empty association.
 
 > **Version note** — The switch stack and reapplication are available in 1.2.0-alpha.3. Use `update`, `activate` and `restore` for previews previously exposed as separate methods. Returned objects now use dataclasses. Read the active scene with `current().scene`.
 
@@ -206,7 +206,7 @@ Preview with `dry_run`, then pass the restore plan back to this method.
 
 ### Base configuration and temporary sessions
 
-Development builds after 1.2.0-alpha.5
+Since 1.2.0-beta.1 (built-in scenarios and session presets added after 1.2.0-beta.2)
 
 
 #### switch_to
@@ -253,7 +253,11 @@ plan = scenes.enter(spec, dry_run=True).plan
 print(plan.starting, plan.config_changes, plan.blocked, plan.conflicts)
 ```
 
-After review, use `job = scenes.enter(plan=plan, wait=True)` to enter. When finished, call `scenes.exit(job)`. Inspect sessions via `current().temporary`. Nest `config` by module, domain and field. Avoid specifying the same field in `values`. Check the current catalog for temporarily writable fields. `current(include_meta=True).catalog.temporary_fields`
+After review, use `job = scenes.enter(plan=plan, wait=True)` to enter. When finished, call `scenes.exit(job)`. Inspect sessions via `current().temporary`. Nest `config` by module, domain and field. Avoid specifying the same field in `values`. Temporarily writable fields are generated from module configuration declarations and reported in `current(include_meta=True).catalog.temporary_fields` (covering frame alignment FPS, simulated light, VR session presets, and managed motion tuning; shared fields require matching values, and restart-mode edits require separate confirmation).
+
+Check `current().temporary_bindings` for modules supporting automatic reclaim. Call `enter(..., bind_to=module_key, wait=True)` and pass `job.binding` as `temporary_binding` to onboard VR (`open_session`, 3.14+), joystick teleop (`start`, 1.3+), or dataset recording (`start_episode`, 6.1+); Manager reclaims the session when the workload ends or the skill process exits abnormally.
+
+On deployments with built-in scenarios, read `spec = scenes.current().builtins["vr_teleop"]` (which already carries `bind_to`) and pass it to `enter(spec, wait=True)` after confirming it exists; passing a conflicting `bind_to` raises an error. Session-scoped parameters (such as VR presets) are returned in `job.session_config`.
 
 ## Channels
 
@@ -275,7 +279,7 @@ The ID and version identify the scene. The `base` reference identifies its paren
 
 ### ScenarioState
 
-Check `scene` for the associated version, `drift` for deviations and `pending` for modules awaiting changes. Pass this snapshot as `base_state` to `update` when editing live settings.
+Check `scene` for the associated version, `drift` for deviations, `pending` for modules awaiting changes, `temporary` for active temporary sessions, `temporary_bindings` for module keys supporting auto-reclaim bindings, and `builtins` for built-in scenario specs (such as `"vr_teleop"`, each a `ScenarioSpec` with `bind_to`). Pass this snapshot as `base_state` to `update` when editing live settings.
 
 ### ScenarioResult
 

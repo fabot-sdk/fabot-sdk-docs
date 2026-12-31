@@ -9,15 +9,50 @@ updated: 2026-12-31
 
 按版本倒序列出 C++ SDK 的对外可见变更。C++ 与 Python 同源同版本，版本内容主体相同；本页只列 C++ 侧可见的部分，完整的 SDK 变更见 [Python 更新日志](../python/changelog.md)。
 
-## 1.2.0-alpha.5 之后（开发中）
+## 1.2.0-beta.2 之后（开发中）
 
 2026-12-31
 
 ### 新增
 
-- [临时场景](./reference/scenarios.md#enter) 支持按实例申请和释放模块，机载 VR 采集可绑定实例。首次安装自动关联默认场景。
-- [帧对齐](./reference/skills/frame_align.md#framealignconfig) 可手动选择通道、锚点与必选项。录制前检查相机绑定和通道选择。
-- [全身运动](./reference/motion.md#move_joint_trajectory) 新增具名关节轨迹和底座控制。补充控制器目标查询、驱动阻抗状态和夹爪物理位置接口。
+- [双臂](./reference/arms.md)与[全身运动](./reference/motion.md)支持分别指定左右末端 `left_end_frame` 与 `right_end_frame`。
+- [运控服务](./reference/services/ocs2.md)新增 `tuning` 场景调参域；[场景管理](./reference/scenarios.md)新增 `State::builtins`（如 `builtins.at("vr_teleop")`）、`Spec::bind_to` 与 `Session::session_config`，`TemporaryField` 数值范围改为 `std::optional<double>`（`min` / `max` / `exclusive_min`）；[VR 遥操](./reference/skills/vr_teleop.md)新增 `preset` 会话预设域。
+- [数据集录制](./reference/skills/dataset_record.md)支持自动对齐时按需选录胸部和腰部彩色相机，开录缺帧等待后返回 `NotReady`（`sources_not_ready`）并标出缺失源。
+
+### 变更与兼容性
+
+- **破坏性变更**　先升级服务端，再将 `arms` 与 `motion` 的共享 `end_frame` 拆为 `left_end_frame` 与 `right_end_frame`。C++ 查询请求换用 `fabot::arms::DualPoseQuery`（位置重载为 `get_pose(frame_id)` 或 `get_pose(frame_id, left_end_frame, right_end_frame)`），位姿运动请求结构体追加 `BySide`（如 `fabot::arms::PoseMoveBySide`、`fabot::motion::PoseMoveBySide`），`servo_pose` 指定末端时按左、右顺序传两个字符串。新版 `arms().get_pose()` 默认读各侧活动 TCP，需法兰读数时显式传 `"left_eef", "right_eef"`；任一侧缺反馈返回 `NotReady`。详见[差异与迁移](./usage/testing/migration.md)。
+
+### 修复
+
+- 恢复双臂关节目标（`command_target`）优先采集控制器位置命令，断流超过 100 ms 不以反馈补帧。
+
+## 1.2.0-beta.2
+
+2026-12-31
+
+### 新增
+
+- [机器人系统运维](../robot-system/operations.md)新增 `fabot motion start [--with-deps]` 与 `fabot motion stop [--cascade]`。
+
+### 修复
+
+- [躯干](./reference/body.md)在全身控制（WBC）下执行 `move_joint` / `move_joint_path` 切换到 MOVEJ 后，到位时自动恢复被重置的原躯干模式。
+- 运控接口按后端能力判断支持情况。
+
+## 1.2.0-beta.1
+
+2026-12-31
+
+### 新增
+
+- [临时场景](./reference/scenarios.md#enter)支持按实例申请和释放模块，[机载 VR 3.14](./reference/skills/vr_teleop.md)、[手柄遥操 1.3](./reference/skills/joystick_teleop.md)与[数据集录制 6.1](./reference/skills/dataset_record.md)均支持独立自动回收绑定（`State::temporary_bindings`）。首次安装自动关联默认场景。
+- [帧对齐 2.1](./reference/skills/frame_align.md#framealignconfig)可手动选择通道、锚点与必选项。录制前检查相机绑定和通道选择。
+- [全身运动](./reference/motion.md#move_joint_trajectory)新增具名关节轨迹和底座控制。补充控制器目标查询、驱动阻抗状态和夹爪物理位置接口。
+
+### 变更与兼容性
+
+- [手柄遥操 1.3](./reference/skills/joystick_teleop.md#start)保留无参 `start()`，新增 `start(*job.binding)` 与 `fabot::joystick_teleop::StartOptions` 请求体重载（替代 `fabot::types::Empty`）。
 
 ### 修复
 

@@ -41,8 +41,8 @@ flowchart LR
 - **体制**：`HOLD` 保持当前构型，`OCS2` 为全身控制，`MOVEJ` 为关节伺服，`COMPLIANCE` 为力位混合。`get_mode` 在控制器处于顺应状态时返回 `COMPLIANCE`。`set_mode` 接受这四个取值，返回实际生效体制，可能与请求不同；该调用默认超时 7000 ms。
 - **时序**：`TimingMode.DEFAULT` 沿用槽位限值与 [`get_default_duration()`](#关节限值与默认时长)。`DURATION` 要求 `duration > 0`。`VELOCITY` 要求 `velocity > 0`，关节运动单位 rad/s，位姿运动为线速度 m/s；`acceleration` / `jerk` 可选。
 - **单位**：关节角为弧度，位姿位置为米，时长与 `wait_timeout` 为秒。Command 的 `timeout_ms` 是毫秒，和 60 秒的 Operation 时限不是同一个数。`wait_timeout` 是轨迹结束后的额外到位等待，`0` 沿用缺省。
-- **目标缺省**：`WholeBodyJointTarget` 的某个部位为 `None` 时，该部位保持当前关节角。`move_joint_path` 至少两个路点，当前关节接到第一个路点。`move_pose` 的 `end_frame` 空串表示当前工具 TCP，无工具时为法兰；参考系取目标位姿自己的 `frame_id`。
-- **观测**：`WbcState.head_mode` 在没有头部模式观测时保持 `DISABLE`。`home_joint_reference_enabled` 与 `head_midpoint_gaze_active` 反映当前全身控制开关。质心 `position` 在 `base_footprint` 下，单位米。`servo_pose` 的 `end_frame` 空串发送原请求；非空值作用于左右臂。
+- **目标缺省**：`WholeBodyJointTarget` 的某个部位为 `None` 时，该部位保持当前关节角。`move_joint_path` 至少两个路点，当前关节接到第一个路点。`move_pose` 与 `servo_pose` 分别用 `left_end_frame` / `right_end_frame` 指定左右臂末端（1.2.0-beta.2 之后由原共享 `end_frame` 拆出，升级时须先升级服务端），某侧留空时取该侧活动 TCP 或法兰；躯干固定控制 `body_link4`；参考系取各目标位姿自己的 `frame_id`。
+- **观测**：`WbcState.head_mode` 在没有头部模式观测时保持 `DISABLE`。`home_joint_reference_enabled` 与 `head_midpoint_gaze_active` 反映当前全身控制开关。质心 `position` 在 `base_footprint` 下，单位米。`servo_pose` 两侧末端均留空时发送原请求，任一侧非空时使用分侧扩展请求（旧服务端会拒绝且不降级重发），返回原始目标。
 
 ## 快速上手
 
@@ -259,16 +259,17 @@ duration = robot.motion.get_default_duration()
 
 <ApiMetaBar kind="command" timeout="1000 ms" />
 
-伺服命令按帧申请 `motion_controller` 资源，回执只表示发令结果。查询不占用该资源。
+伺服命令按帧申请 `motion_controller` 资源，回执只表示发令结果（返回原始目标，控制器收到折算后的位姿）。查询不占用该资源。无躯干目标时传 `body=None`。两侧末端均留空时发送原请求；任一侧非空时发送分侧扩展请求。
 
 ```python
-servo_pose(*, left_arm: Pose3d, right_arm: Pose3d, body: Pose3d, end_frame: str = "", timeout_ms: int = 1000) -> WholeBodyPoseTarget
+servo_pose(*, left_arm: Pose3d, right_arm: Pose3d, body: Pose3d | None = None, left_end_frame: str = "", right_end_frame: str = "", timeout_ms: int = 1000) -> WholeBodyPoseTarget
 ```
 
 | 参数 | 类型 | 必填 / 默认 | 说明 |
 |------|------|-------------|------|
-| `left_arm` / `right_arm` / `body` | `Pose3d` | <ApiBadge kind="required" /> | 三个部位的目标位姿 |
-| `end_frame` | `str` | `""` | 左右臂共用的受控末端；空串发送原请求，缺省按侧选取 TCP |
+| `left_arm` / `right_arm` | `Pose3d` | <ApiBadge kind="required" /> | 左右臂目标位姿 |
+| `body` | `Pose3d \| None` | `None` | 躯干目标位姿（始终控制 `body_link4`）；无躯干目标时传 `None` |
+| `left_end_frame` / `right_end_frame` | `str` | `""` | 左右臂受控末端；空串为本侧活动 TCP 或法兰 |
 | `timeout_ms` | `int` | `1000` | 单次调用超时（毫秒） |
 
 **返回**：[`WholeBodyPoseTarget`](#wholebodyposetarget)
@@ -366,18 +367,18 @@ move_joint_path(waypoints: list[WholeBodyJointTarget], *, tolerance: float = 0.0
 
 <ApiMetaBar kind="operation" timeout="60 s" resource="motion_controller · queue" cancellable />
 
-全身末端位姿运动。参考系取各目标位姿的 `frame_id`，空串为槽位缺省基准。
+全身末端位姿运动。参考系取各目标位姿的 `frame_id`，空串为槽位缺省基准。左右臂分别按 `left_end_frame` / `right_end_frame` 折算，躯干固定控制 `body_link4`。
 
 ```python
-move_pose(target: WholeBodyPoseTarget, *, end_frame: str = "", position_tolerance: float = 0.0, orientation_tolerance: float = 0.0, duration: float = 0.0, wait_timeout: float = 0.0, mode: TimingMode = TimingMode.DEFAULT, velocity: float = 0.0, acceleration: float = 0.0, jerk: float = 0.0, left_arm_position_tolerance: float = 0.0, left_arm_orientation_tolerance: float = 0.0, right_arm_position_tolerance: float = 0.0, right_arm_orientation_tolerance: float = 0.0, body_position_tolerance: float = 0.0, body_orientation_tolerance: float = 0.0) -> MovePoseOperation
+move_pose(target: WholeBodyPoseTarget, *, left_end_frame: str = "", right_end_frame: str = "", position_tolerance: float = 0.0, orientation_tolerance: float = 0.0, duration: float = 0.0, wait_timeout: float = 0.0, mode: TimingMode = TimingMode.DEFAULT, velocity: float = 0.0, acceleration: float = 0.0, jerk: float = 0.0, left_arm_position_tolerance: float = 0.0, left_arm_orientation_tolerance: float = 0.0, right_arm_position_tolerance: float = 0.0, right_arm_orientation_tolerance: float = 0.0, body_position_tolerance: float = 0.0, body_orientation_tolerance: float = 0.0) -> MovePoseOperation
 ```
 
 | 特有参数 | 类型 | 必填 / 默认 | 说明 |
 |----------|------|-------------|------|
-| `target` | `WholeBodyPoseTarget` | <ApiBadge kind="required" /> | 左臂、右臂、躯干目标位姿 |
-| `end_frame` | `str` | `""` | 受控末端；空串为当前 TCP，无工具时为法兰 |
+| `target` | `WholeBodyPoseTarget` | <ApiBadge kind="required" /> | 左臂、右臂、躯干（可选）目标位姿 |
+| `left_end_frame` / `right_end_frame` | `str` | `""` | 左右臂受控末端；空串为本侧活动 TCP 或法兰 |
 | `position_tolerance` | `float` | `0.0` | 位置到位容差（米）；`0` 沿用缺省 |
-| `orientation_tolerance` | `float` | `0.0` | 姿态到位容差；`0` 沿用缺省 |
+| `orientation_tolerance` | `float` | `0.0` | 姿态到位容差（弧度）；`0` 沿用缺省 |
 | `left_arm_position_tolerance` / `left_arm_orientation_tolerance` / `right_arm_position_tolerance` / `right_arm_orientation_tolerance` / `body_position_tolerance` / `body_orientation_tolerance` | `float` | `0.0` | 按部位的到位容差。`0` 沿用共用值。姿态单位弧度。未给躯干目标时，躯干两项不能大于 0 |
 
 **返回**：`MovePoseOperation`
@@ -386,7 +387,7 @@ move_pose(target: WholeBodyPoseTarget, *, end_frame: str = "", position_toleranc
 
 #### servo_joint
 
-1.2.0-alpha.5 · 发送一帧关节目标。首帧检查模式和伺服参数，连续帧复用当前模式。停发后系统请求 HOLD 并恢复插值参数。返回值只确认已发令，到达情况需另查反馈。
+1.2.0-alpha.5 · 发送一帧关节目标（需支持关节伺服的全身后端且四条链就绪）。首帧检查模式和伺服参数，连续帧复用当前模式。停发后系统请求 HOLD 并恢复插值参数。返回值只确认已发令，到达情况需另查反馈。
 
 ```python
 servo_joint(*, body: JointPositions, left_arm: JointPositions, right_arm: JointPositions, head: JointPositions, timeout_ms: int = 3000) -> WholeBodyJointTarget
@@ -396,7 +397,7 @@ servo_joint(*, body: JointPositions, left_arm: JointPositions, right_arm: JointP
 
 #### get_base_target_pose
 
-1.2.0-alpha.5 之后的开发版本 · 读取全身控制器的底座目标位姿。该值不代表实测位置。
+1.2.0-beta.1 · 读取全身控制器的底座目标位姿。该值不代表实测位置。
 
 ```python
 get_base_target_pose(*, timeout_ms: int = 1000) -> Pose3d
@@ -404,7 +405,7 @@ get_base_target_pose(*, timeout_ms: int = 1000) -> Pose3d
 
 #### set_base_mode
 
-1.2.0-alpha.5 之后的开发版本 · 设置全身控制器底座模式。`BaseState` 区分 `LOCKED`、`UNLOCKED` 和 `TRACKING`。`UNKNOWN` 表示状态未知。
+1.2.0-beta.1 · 设置全身控制器底座模式（需带移动底座的 WBC 能力反馈、确认 OCS2 与新鲜反馈）。`BaseState` 区分 `LOCKED`、`UNLOCKED` 和 `TRACKING`。`UNKNOWN` 表示状态未知且只读。
 
 ```python
 set_base_mode(mode: BaseState, *, timeout_ms: int = 2000) -> BaseState
@@ -412,7 +413,7 @@ set_base_mode(mode: BaseState, *, timeout_ms: int = 2000) -> BaseState
 
 #### servo_base_pose
 
-1.2.0-alpha.5 之后的开发版本 · 向全身控制器发送底座位姿目标。与移动底盘的速度控制分开使用。
+1.2.0-beta.1 · 向全身控制器发送底座位姿目标（另需 `BASE_TRACK` / `base_tracking_enabled`）。与移动底盘的速度控制分开使用。
 
 ```python
 servo_base_pose(target: Pose3d | None = None, *, x: float = 0.0, y: float = 0.0, z: float = 0.0, qx: float = 0.0, qy: float = 0.0, qz: float = 0.0, qw: float = 1.0, frame_id: str = "", stamp_ns: int = 0, timeout_ms: int = 1000) -> Pose3d
@@ -420,7 +421,7 @@ servo_base_pose(target: Pose3d | None = None, *, x: float = 0.0, y: float = 0.0,
 
 #### move_joint_trajectory
 
-1.2.0-alpha.5 之后的开发版本 · 按名称执行多点关节轨迹。运控 1.6.37 仅支持单个控制器，至少两个 `JointWaypoint`。关节名不得重复，位置和逐轴约束均按这些名称排列。完成需执行成功且连续两份新反馈满足终点容差。
+1.2.0-beta.1 · 按名称执行多点关节轨迹（按当前后端能力判断支持情况，先检查 `get_active_stack().supports_joint_trajectory`）。单控制器至少两个 `JointWaypoint`，关节名不得重复，位置和逐轴约束均按这些名称排列。完成需执行成功且连续两份新反馈满足终点容差。
 
 ```python
 move_joint_trajectory(*, joint_names: list[str], waypoints: list[JointWaypoint], use_waypoint_blend_ratio: bool = False, constrained: bool = False, tolerance: float = 0.0, wait_timeout: float = 0.0) -> MoveJointTrajectoryOperation
@@ -567,7 +568,8 @@ with robot.motion.joint(qos_profile="latest") as ch:
 
 | 字段 | 类型 | 默认 | 说明 |
 |------|------|------|------|
-| `left_arm` / `right_arm` / `body` | `Pose3d \| None` | `None` | 部位位姿；`servo_pose` 三个都要给 |
+| `left_arm` / `right_arm` | `Pose3d \| None` | `None` | 左右臂目标位姿（必填） |
+| `body` | `Pose3d \| None` | `None` | 躯干目标位姿（可选，始终控制 `body_link4`） |
 
 ### WbcState
 
@@ -581,6 +583,7 @@ with robot.motion.joint(qos_profile="latest") as ch:
 | `stamp_ns` | `int` | `0` | 时间戳（纳秒）；`0` 表示最新 |
 | `home_joint_reference_enabled` | `bool` | `False` | Home 关节参考是否开启 |
 | `head_midpoint_gaze_active` | `bool` | `False` | 头部中点注视是否激活 |
+| `base_mode` | `BaseState` | `UNKNOWN` | WBC 底座模式 |
 
 ### ControlOwner
 
@@ -595,6 +598,7 @@ with robot.motion.joint(qos_profile="latest") as ch:
 | `accepted_seq` / `sent_seq` | `int` | `0` | 已受理与已下发序号 |
 | `stop_confirmed` | `bool` | `False` | 停机是否已确认 |
 | `reason` | `str` | `""` | 当前原因 |
+| `available` | `bool` | `False` | 控制器是否提供控制权仲裁 |
 
 ### StackInfo
 
@@ -605,6 +609,9 @@ with robot.motion.joint(qos_profile="latest") as ch:
 | `controller_namespace` | `str` | `""` | 控制器命名空间 |
 | `spawn` | `str` | `""` | 拉起方式 |
 | `hardware` | `str` | `""` | 硬件标识 |
+| `supports_move_preset` | `bool` | `False` | 当前后端是否支持 `move_preset` |
+| `supports_direct_head_pose` | `bool` | `False` | 当前后端是否支持头部直发位姿 |
+| `supports_joint_trajectory` | `bool` | `False` | 当前后端是否支持 `move_joint_trajectory` |
 
 ### WbcCapabilities
 
@@ -619,10 +626,13 @@ with robot.motion.joint(qos_profile="latest") as ch:
 | `head_tracking_ee_enabled` | `bool` | `False` | 头部是否跟踪末端 |
 | `has_home_joint_reference` | `bool` | `False` | 是否支持 Home 关节参考 |
 | `head_midpoint_gaze_enabled` | `bool` | `False` | 是否支持头部中点注视 |
+| `has_mobile_base` | `bool` | `False` | 是否具备移动底座 |
+| `base_tracking_enabled` | `bool` | `False` | 是否启用底座跟踪 |
+| `has_holonomic_base` | `bool` | `False` | 是否为全向底座 |
 
 ### CenterOfMass
 
-`marginAvailable` 为假时，支撑状态为 `UNKNOWN`，不能根据默认数值判断稳定性。
+`margin_available` 为假时，支撑状态为 `UNKNOWN`，不能根据默认数值判断稳定性。
 
 | 字段 | 类型 | 默认 | 说明 |
 |------|------|------|------|
@@ -630,6 +640,7 @@ with robot.motion.joint(qos_profile="latest") as ch:
 | `status` | `SupportStatus` | `SAFE` | 支撑状态 |
 | `min_safe_margin` | `float` | `0.0` | 相对支撑矩形的最小安全裕度，米 |
 | `stamp_ns` | `int` | `0` | 时间戳（纳秒） |
+| `margin_available` | `bool` | `False` | 支撑多边形裕度是否可用 |
 
 <ApiDetails summary="本模块引用的公共类型（详见「通用类型与枚举」）">
 

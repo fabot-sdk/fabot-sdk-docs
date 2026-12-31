@@ -10,6 +10,11 @@ updated: 2026-12-31
 
 The two SDKs share one version line and largely the same type and method names, so the Python pages read as valid reference material. But a handful of differences are **deliberate**, and you must know them when porting from Python.
 
+## After 1.2.0-beta.2
+
+- **Per-side end frames on dual-arm & whole-body calls (breaking)**: Upgrade the server first, then replace shared `end_frame` with `left_end_frame` and `right_end_frame` on `arms` and `motion`. C++ dual-arm pose queries switch to `fabot::arms::DualPoseQuery` (positional overloads `get_pose(frame_id)` or `get_pose(frame_id, left_end_frame, right_end_frame)`), dual-arm and whole-body pose motion request structs append `BySide` (such as `fabot::arms::PoseMoveBySide` and `fabot::motion::PoseMoveBySide`), and `servo_pose` takes both strings in left/right order when specifying end frames. `arms().get_pose()` now defaults to each side's active TCP; pass `"left_eef", "right_eef"` for flange readings. Missing feedback on either side returns `NotReady`.
+- **Joystick skill 1.3 (1.2.0-beta.1)**: Zero-argument `start()` remains valid alongside `start(*job.binding)` and the `fabot::joystick_teleop::StartOptions` request overload (replacing `fabot::types::Empty`).
+
 ## Since 1.2.0-alpha.4
 
 - Remove `fabot_camera_sync` from deployments and scenarios. Keep cameras streaming and switch to [FrameAlign](../../reference/skills/frame_align.md) `capture` or `bundles`. Remove old views and recording profiles. Use `list_sources()` and `sources_json`.

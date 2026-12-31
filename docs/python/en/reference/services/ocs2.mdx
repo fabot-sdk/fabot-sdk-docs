@@ -1,9 +1,9 @@
 ---
 title: Motion Service (Ocs2)
 status: draft
-description: Start, stop, and launch configuration for the motion service. Entry robot.services.ocs2. The launch domain takes effect on the next start.
+description: Start, stop, launch configuration, and scenario tuning for the motion service. Entry robot.services.ocs2. Both launch and tuning domains take effect on the next motion start.
 owner: fabot-core
-updated: 2026-12-30
+updated: 2026-12-31
 ---
 
 import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
@@ -16,7 +16,7 @@ import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
   domain="—"
   version="1.2.0"
   importPath="from fabot.services.ocs2 import Ocs2Config, LaunchConfig"
-  summary="Ocs2ServiceHandle only starts and stops the process and reads or writes the launch config. It has no graph or motion commands."
+  summary="Ocs2ServiceHandle starts and stops the process and reads or writes launch settings and scenario tuning. It has no graph or motion commands."
   traits={[
     { label: 'Process control', kind: 'command' },
     { label: 'Launch config', kind: 'property' },
@@ -29,12 +29,14 @@ import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
 
 ```mermaid
 flowchart LR
-    Cfg["launch Domain\nget_config / set_config / edit_config"] --> Next["Applied on Next Start"]
+    Cfg["launch / tuning Domains\nget_config / set_config / edit_config"] --> Next["Applied on Next Start"]
     Proc["Process Lifecycle\nstart / stop / restart / status"] --> Next
     Next --> Ctrl["OCS2 Motion Process"]
 ```
 
-The only config domain is `launch`. It describes the next motion start: version, who launches it, control mode, robot, hardware, graphics, and end effectors. A successful `set_config()` only saves the config. The new process after `restart()` is what launches with it.
+Config domains are `launch` (how the next motion process starts: version, spawn mode, control entry, robot, hardware, graphics, and end effectors) and, after 1.2.0-beta.2, `tuning` (scenario-scoped motion tuning parameters isolated from machine connections and calibration). A successful `set_config()` only saves the config; `restart()` is required for the new process to apply it.
+
+On managed startup, parameters merge in order: model preset → machine overrides (`robot.local.yaml`) → model overlay (`profiles/<name>.yaml`) → applied `fabot_ocs2.tuning` overrides, with later layers replacing vectors and scalars.
 
 The values below are the current enums. Call `Ocs2Config.field_options()` for the list that shipped with the SDK you have installed.
 
@@ -125,7 +127,7 @@ get_config() -> Ocs2Config
 set_config(config: Ocs2Config, *, only_domains=None) -> Ocs2Config
 ```
 
-The only domain is `launch`. A conflict raises `ConfigurationConflict`.
+Domains are `launch` and `tuning`. A conflict raises `ConfigurationConflict`.
 
 ### edit_config
 
@@ -152,7 +154,20 @@ This service does not inherit a capability proxy and has no service-level `event
 
 ### Ocs2Config
 
-`SERVICE_ID` is `fabot_ocs2`. The only field is `launch` (`LaunchConfig`).
+`SERVICE_ID` is `fabot_ocs2`. Fields are `launch` (`LaunchConfig`) and, after 1.2.0-beta.2, `tuning` (`TuningConfig`, scenario motion tuning; empty lists inherit machine and overlay values).
+
+### TuningConfig
+
+Added after 1.2.0-beta.2 · Saved, switched, and restored via scenarios or overridden via [temporary scenarios](../scenarios.md#enter) (`restart` apply mode; requires confirmation and a motion restart). Empty lists inherit machine values; scalar overrides use a single-element list. When overrides are present, `model` must match the machine model (never switches the model).
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `model` | `str` | `""` | Applicable model; must match the selected machine when overrides are set |
+| `home_1` / `home_2` | `list[float]` | `[]` | Body home pose 1 / 2 (complete vector for the model) |
+| `joint_k_gains` / `joint_d_gains` | `list[float]` | `[]` | Joint stiffness / joint damping |
+| `cart_k_gains` / `cart_d_gains` | `list[float]` | `[]` | Cartesian stiffness / Cartesian damping |
+| `inex_left_joint_stiffness` / `inex_right_joint_stiffness` | `list[float]` | `[]` | INEX left / right joint stiffness |
+| `inex_servo_lookahead_s` / `inex_servo_damping_ratio` / `inex_servo_ff_filter_tau_s` / `inex_servo_ff_gain` / `inex_servo_jerk_deg_s3` / `inex_servo_max_vel_deg_s` / `inex_servo_max_acc_deg_s2` | `list[float]` | `[]` | INEX servo parameters (single-element list for a scalar override, empty to inherit) |
 
 ### LaunchConfig
 

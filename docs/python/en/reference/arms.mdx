@@ -46,9 +46,10 @@ flowchart LR
   - `ImpedanceMode.DISABLED` returns to stiff position control. `LOW` and `HIGH` readback and gains depend on the driver. Check `get_impedance_state()` first.
 - **Frames and units**:
   - An empty `frame_id` uses the slot base. `base_frame` defaults to `arm_base`.
-  - An empty `end_frame` uses the active tool TCP, or the flange when no tool is mounted.
+  - `get_pose`, `servo_pose`, `move_pose`, `move_pose_path`, and `move_pose_arc_by_points` take per-side `left_end_frame` and `right_end_frame` (replacing the former shared `end_frame` after 1.2.0-beta.2; upgrade the server first). An empty side uses that arm's active TCP, falling back to its flange. Specify `left_end_frame="left_eef", right_end_frame="right_eef"` when flange readings are needed.
+  - `move_pose_relative` and `move_pose_arc_by_center` only support each arm's flange (empty or `left_eef` / `right_eef`); other frames return `NotSupported`.
   - Position is **metres**, joint angles **radians**, linear speed **m/s**, angular speed **rad/s**, linear acceleration **m/s²**, angular acceleration **rad/s²**, durations **seconds** (`timeout_ms` is milliseconds).
-  - `pose_orientation_tolerance` is `1 - |dot(q, q_target)|`, not radians.
+  - `pose_orientation_tolerance` is a rotation angle in **radians** (default `0.635` rad).
 - **`TimingMode`**: `DEFAULT` uses slot limits and `get_default_duration()`. `DURATION` requires `duration > 0`. `VELOCITY` requires `velocity > 0`; `acceleration` and `jerk` are optional. The solver result is a lower bound on time.
 - Servo commands acquire `arms` for each frame. The response acknowledges dispatch. Queries do not take this resource.
 
@@ -155,16 +156,17 @@ get_joint(*, timeout_ms: int = 1000) -> DualJointState
 
 <ApiMetaBar kind="command" timeout="1000 ms" />
 
-Read both end poses in the requested frames.
+Read both end poses in the requested frames. Feedback is required on both arms; missing feedback on either side returns `NotReady`. Pass `left_end_frame="left_eef", right_end_frame="right_eef"` to read flanges explicitly.
 
 ```python
-get_pose(*, frame_id: str = "", end_frame: str = "", timeout_ms: int = 1000) -> DualPose
+get_pose(*, frame_id: str = "", left_end_frame: str = "", right_end_frame: str = "", timeout_ms: int = 1000) -> DualPose
 ```
 
 | Parameter | Type | Required / default | Description |
 |-----------|------|--------------------|-------------|
 | `frame_id` | `str` | `""` | Reference frame. Empty uses the slot base (`base_frame`, default `arm_base`) |
-| `end_frame` | `str` | `""` | Controlled end. Empty uses the active TCP, or the flange when no tool is mounted |
+| `left_end_frame` | `str` | `""` | Left arm controlled end. Empty uses the left active TCP, falling back to its flange |
+| `right_end_frame` | `str` | `""` | Right arm controlled end. Empty uses the right active TCP, falling back to its flange |
 | `timeout_ms` | `int` | `1000` | Call timeout (ms) |
 
 **Returns**: [`DualPose`](#dualpose)
@@ -323,7 +325,7 @@ set_arrival_thresholds(
 |-----------|------|--------------------|-------------|
 | `joint_tolerance` | `float` | `0.02` | Joint arrival tolerance (rad); must be a finite positive number |
 | `pose_position_tolerance` | `float` | `0.02` | End position tolerance (m); must be a finite positive number |
-| `pose_orientation_tolerance` | `float` | `0.635` | Orientation tolerance, `1 - \|dot(q, q_target)\|`, not radians |
+| `pose_orientation_tolerance` | `float` | `0.635` | Orientation tolerance (rotation angle in radians; `0.635` rad matches the former `0.05` `1 - \|dot\|` default) |
 | `wait_timeout` | `float` | `5.0` | Extra arrival wait after the nominal duration (s) |
 | `timeout_ms` | `int` | `1000` | Call timeout (ms) |
 
@@ -366,17 +368,18 @@ Stop tracking by sending a new target or switching back to a trajectory. Do not 
 
 <ApiMetaBar kind="command" timeout="1000 ms" />
 
-`left` and `right` are keyword-only. The return value is the applied pair.
+`left` and `right` are keyword-only. Returns the dual flange poses in the controller base. When both end frames are empty, the original `DualPose` request is sent; specifying either side uses the per-side request, which older servers reject without fallback.
 
 ```python
-servo_pose(*, left: Pose3d, right: Pose3d, end_frame: str = "", timeout_ms: int = 1000) -> DualPose
+servo_pose(*, left: Pose3d, right: Pose3d, left_end_frame: str = "", right_end_frame: str = "", timeout_ms: int = 1000) -> DualPose
 ```
 
 | Parameter | Type | Required / default | Description |
 |-----------|------|--------------------|-------------|
 | `left` | [`Pose3d`](./types.md) | <ApiBadge kind="required" /> | Left target pose |
 | `right` | [`Pose3d`](./types.md) | <ApiBadge kind="required" /> | Right target pose |
-| `end_frame` | `str` | `""` | Controlled end shared by both arms; empty sends the original request and defaults to each side's TCP |
+| `left_end_frame` | `str` | `""` | Left arm controlled end; empty uses the left active TCP or flange |
+| `right_end_frame` | `str` | `""` | Right arm controlled end; empty uses the right active TCP or flange |
 | `timeout_ms` | `int` | `1000` | Call timeout (ms) |
 
 **Returns**: [`DualPose`](#dualpose)
@@ -468,7 +471,8 @@ Absolute motion of both ends. Each side uses its `Pose3d.frame_id`; an empty fra
 move_pose(
     target: DualPose,
     *,
-    end_frame: str = "",
+    left_end_frame: str = "",
+    right_end_frame: str = "",
     position_tolerance: float = 0.0,
     orientation_tolerance: float = 0.0,
     duration: float = 0.0,
@@ -487,9 +491,9 @@ move_pose(
 | Specific parameter | Type | Required / default | Description |
 |--------------------|------|--------------------|-------------|
 | `target` | [`DualPose`](#dualpose) | <ApiBadge kind="required" /> | Absolute poses for both ends |
-| `end_frame` | `str` | `""` | Controlled end. Empty uses the TCP or the flange |
+| `left_end_frame` / `right_end_frame` | `str` | `""` | Per-side controlled end. Empty uses that arm's active TCP or flange |
 | `position_tolerance` | `float` | `0.0` | Position tolerance (m). `0` uses the slot default |
-| `orientation_tolerance` | `float` | `0.0` | Orientation tolerance (`1 - \|dot\|`). `0` uses the slot default |
+| `orientation_tolerance` | `float` | `0.0` | Orientation tolerance (rad). `0` uses the slot default |
 | `left_position_tolerance` / `left_orientation_tolerance` / `right_position_tolerance` / `right_orientation_tolerance` | `float` | `0.0` | Per-arm arrival. `0` uses the shared value above. Per-arm orientation is a rotation angle in radians |
 
 **Returns**: `MovePoseOperation`
@@ -498,13 +502,14 @@ move_pose(
 
 <ApiMetaBar kind="operation" resource="arms · queue" cancellable />
 
-`target` is an increment from the current end pose on each side. The other parameters match [`move_pose`](#move_pose). Under `COUPLED`, the relative pose captured at enable time is still held.
+`target` is an increment from the current end pose on each side. Only each side's flange is supported (`left_end_frame` / `right_end_frame` empty or `left_eef` / `right_eef`; other frames return `NotSupported` before dispatch). The other parameters match [`move_pose`](#move_pose). Under `COUPLED`, the relative pose captured at enable time is still held.
 
 ```python
 move_pose_relative(
     target: DualPose,
     *,
-    end_frame: str = "",
+    left_end_frame: str = "",
+    right_end_frame: str = "",
     position_tolerance: float = 0.0,
     orientation_tolerance: float = 0.0,
     duration: float = 0.0,
@@ -532,7 +537,8 @@ Follow paired end-pose waypoints. Each waypoint may carry its own `frame_id`. Pr
 move_pose_path(
     waypoints: list[DualPose],
     *,
-    end_frame: str = "",
+    left_end_frame: str = "",
+    right_end_frame: str = "",
     position_tolerance: float = 0.0,
     orientation_tolerance: float = 0.0,
     duration: float = 0.0,
@@ -551,7 +557,7 @@ move_pose_path(
 | Specific parameter | Type | Required / default | Description |
 |--------------------|------|--------------------|-------------|
 | `waypoints` | `list[DualPose]` | <ApiBadge kind="required" /> | End-pose waypoints, at least 2. Elements are [`DualPose`](#dualpose) |
-| `end_frame` / `position_tolerance` / `orientation_tolerance` | `str` / `float` | `""` / `0.0` / `0.0` | Same as [`move_pose`](#move_pose), including per-side tolerances |
+| `left_end_frame` / `right_end_frame` / `position_tolerance` / `orientation_tolerance` | `str` / `float` | `""` / `0.0` / `0.0` | Same as [`move_pose`](#move_pose), including per-side tolerances |
 
 **Returns**: `MovePosePathOperation`
 
@@ -589,7 +595,8 @@ Three-point arc. The start is the current pose, then `via`, then `end`. Each sid
 move_pose_arc_by_points(
     target: DualPoseArcByPoints,
     *,
-    end_frame: str = "",
+    left_end_frame: str = "",
+    right_end_frame: str = "",
     position_tolerance: float = 0.0,
     orientation_tolerance: float = 0.0,
     duration: float = 0.0,
@@ -608,13 +615,13 @@ move_pose_arc_by_points(
 | Specific parameter | Type | Required / default | Description |
 |--------------------|------|--------------------|-------------|
 | `target` | [`DualPoseArcByPoints`](#dualposearcbypoints) | <ApiBadge kind="required" /> | Left and right arcs (`via` + `end`) |
-| `end_frame` / `position_tolerance` / `orientation_tolerance` | `str` / `float` | `""` / `0.0` / `0.0` | Same as [`move_pose`](#move_pose), including per-side tolerances |
+| `left_end_frame` / `right_end_frame` / `position_tolerance` / `orientation_tolerance` | `str` / `float` | `""` / `0.0` / `0.0` | Same as [`move_pose`](#move_pose), including per-side tolerances |
 
 **Returns**: `MovePoseArcByPointsOperation`
 
 #### move_pose_arc_by_center
 
-Pose feedback must be at most 0.5 s old on both arms, including a stationary arm. Each moving arm must start off the rotation axis. Omitting `end_orientation` preserves the initial orientation at dispatch.
+Pose feedback must be at most 0.5 s old on both arms, including a stationary arm. Each moving arm must start off the rotation axis. Omitting `end_orientation` preserves the initial orientation at dispatch. Only each moving side's flange is supported (empty or `left_eef` / `right_eef`); other frames return `NotSupported` before dispatch.
 
 <ApiMetaBar kind="operation" resource="arms · queue" cancellable />
 
@@ -624,7 +631,8 @@ Center arc. Each center is located by `center.frame_id`.
 move_pose_arc_by_center(
     target: DualPoseArcByCenter,
     *,
-    end_frame: str = "",
+    left_end_frame: str = "",
+    right_end_frame: str = "",
     position_tolerance: float = 0.0,
     orientation_tolerance: float = 0.0,
     duration: float = 0.0,
@@ -643,7 +651,7 @@ move_pose_arc_by_center(
 | Specific parameter | Type | Required / default | Description |
 |--------------------|------|--------------------|-------------|
 | `target` | [`DualPoseArcByCenter`](#dualposearcbycenter) | <ApiBadge kind="required" /> | Left and right center arcs |
-| `end_frame` / `position_tolerance` / `orientation_tolerance` | `str` / `float` | `""` / `0.0` / `0.0` | Same as [`move_pose`](#move_pose), including per-side tolerances |
+| `left_end_frame` / `right_end_frame` / `position_tolerance` / `orientation_tolerance` | `str` / `float` | `""` / `0.0` / `0.0` | Flange only per moving side; tolerances same as [`move_pose`](#move_pose) |
 
 **Returns**: `MovePoseArcByCenterOperation`
 
@@ -651,7 +659,7 @@ move_pose_arc_by_center(
 
 #### servo_joint
 
-1.2.0-alpha.5 · Send one joint target. The first frame checks mode and servo settings. Subsequent frames reuse the mode. When updates stop, the system requests HOLD and restores interpolation settings. Verify arrival separately from the command acknowledgment.
+1.2.0-alpha.5 · Send one joint target (requires a servo-capable backend). The first frame checks mode and servo settings. Subsequent frames reuse the mode. When updates stop, the system requests HOLD and restores interpolation settings. Verify arrival separately from the command acknowledgment.
 
 ```python
 servo_joint(*, left: JointPositions, right: JointPositions, timeout_ms: int = 3000) -> DualJoints
@@ -661,7 +669,7 @@ Pair `names` with `positions` from the same `get_joint()` sample for each chain.
 
 #### get_target_pose
 
-Development builds after 1.2.0-alpha.5 · Read the latest pose target published by the controller. Use `get_pose()` for measurements. The target carries no request ID and cannot establish who sent it or confirm arrival.
+1.2.0-beta.1 · Read the latest pose target published by the controller. Use `get_pose()` for measurements. The target carries no request ID and cannot establish who sent it or confirm arrival.
 
 ```python
 get_target_pose(*, timeout_ms: int = 1000) -> DualPose
@@ -669,7 +677,7 @@ get_target_pose(*, timeout_ms: int = 1000) -> DualPose
 
 #### get_impedance_state
 
-Development builds after 1.2.0-alpha.5 · Read driver, raw mode, shared control flag and available stiffness and damping. Check capability flags before selecting a mode. Marvin `JOINT` preserves gains. `LOW` and `HIGH` change the first three stiffness entries. Keep Marvin’s seven Cartesian gains separate from Rokae’s six stiffness values.
+1.2.0-beta.1 · Read driver, raw mode, shared control flag and available stiffness and damping. Check capability flags before selecting a mode. Marvin `JOINT` preserves gains; `LOW` and `HIGH` change the first three stiffness entries; `CARTESIAN`, `PD`, and `MARVIN_CARTESIAN` require matching driver capability flags. Keep Marvin’s seven Cartesian gains separate from Rokae’s six stiffness values.
 
 ```python
 get_impedance_state(*, timeout_ms: int = 3000) -> ImpedanceState
@@ -786,7 +794,7 @@ Paired center arcs. `left` / `right` are each a [`PoseArcByCenter`](./types.md) 
 |-------|------|---------|-------------|
 | `joint_tolerance` | `float` | `0.02` | Joint arrival tolerance (rad); finite and positive |
 | `pose_position_tolerance` | `float` | `0.02` | End position tolerance (m); finite and positive |
-| `pose_orientation_tolerance` | `float` | `0.635` | Orientation tolerance, `1 - \|dot(q, q_target)\|`, not radians |
+| `pose_orientation_tolerance` | `float` | `0.635` | Orientation tolerance (rotation angle in radians; `0.635` rad matches the former `0.05` `1 - \|dot\|` default) |
 | `wait_timeout` | `float` | `5.0` | Extra arrival wait after the motion duration (s) |
 
 `set_arrival_thresholds()` returns this struct. There is no separate Applied wrapper.

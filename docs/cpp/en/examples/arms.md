@@ -2,7 +2,7 @@
 title: Dual Arms Example
 status: draft
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
 # Dual Arms Example
@@ -20,7 +20,8 @@ const auto state = arms.get_joint();
 std::cout << state.left->positions.size() << ' '
           << state.right->positions.size() << '\n';
 
-arms.set_mode(fabot::arms::ArmsMode::IMPEDANCE);
+arms.set_mode(fabot::arms::ArmsMode::COUPLED);
+arms.set_impedance(fabot::arms::ImpedanceMode::LOW);
 const auto impedance = arms.get_impedance();
 std::cout << "impedance mode active\n";
 ```
@@ -34,7 +35,7 @@ fabot::types::Pose3d right_pose = left_pose;
 right_pose.y = -0.2;
 
 arms.servo_pose(left_pose, right_pose);
-arms.servo_pose(left_pose, right_pose, "tool_tip");
+arms.servo_pose(left_pose, right_pose, "left_tip", "right_tip");
 ```
 
 ## Synchronised trajectory

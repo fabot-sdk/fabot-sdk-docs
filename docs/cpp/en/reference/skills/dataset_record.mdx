@@ -14,7 +14,7 @@ import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
   id="fabot_dataset_record"
   slots={['robot.skills().dataset_record()']}
   domain="perception"
-  version="6.0.0"
+  version="6.1.0"
   importPath="#include <fabot/skills.hpp>"
   summary="Record, replay and manage episodes directly by dataset ID."
   traits={[{ label: "19 Commands · 3 Channels", kind: "command" }]}
@@ -26,7 +26,7 @@ import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
 
 `robot.skills().dataset_record()`
 
-Version 6.0 records one episode at a time by `dataset_id`. Use its ID to stop, split or discard. Upgrade SDK, console and recording tools together and use a new dataset ID.
+Version 6.1 records one episode at a time by `dataset_id` and adds `temporary_binding` for automatic temporary-scenario reclaim. Use the returned episode ID to stop, split or discard. Upgrade SDK, console and recording tools together and use a new dataset ID.
 
 ```mermaid
 flowchart LR
@@ -77,13 +77,13 @@ const auto stopped = rec.stop_episode(stop);
 
 ### warmup
 
-Development builds after 1.2.0-alpha.5 · In manual alignment mode, include every recording source in [FrameAlign](./frame_align.md#framealignconfig) `sources` before warmup or recording. The console blocks unbound cameras. Bind or deselect them first.
+Since 1.2.0-beta.1 · In manual alignment mode, include every recording source in [FrameAlign](./frame_align.md#framealignconfig) `sources` before warmup or recording. The console blocks unbound cameras. Bind or deselect them first.
 
 <ApiMetaBar kind="command" />
 
 ```cpp
 [[nodiscard]] ::fabot::dataset_record::Progress warmup(
-    const std::string& dataset_id, const std::string& sources_json = "", const std::string& capture_mode = "", const std::string& metadata_json = "", std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+    const std::string& dataset_id, const std::string& sources_json = "", const std::string& capture_mode = "", const std::string& metadata_json = "", const std::string& temporary_binding = "", std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
 ```
 
 Warm up cameras without creating a dataset or locking the writer. For pre-trigger capture, repeat warmup with identical options roughly every two seconds until recording starts.
@@ -94,10 +94,14 @@ Warm up cameras without creating a dataset or locking the writer. For pre-trigge
 
 ```cpp
 [[nodiscard]] ::fabot::dataset_record::Progress start_episode(
-    const std::string& dataset_id, const std::string& sources_json = "", const std::string& capture_mode = "", const std::string& metadata_json = "", std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+    const std::string& dataset_id, const std::string& sources_json = "", const std::string& capture_mode = "", const std::string& metadata_json = "", const std::string& temporary_binding = "", std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
 ```
 
-Omit `sources_json` to record head and wrist color cameras plus both arms’ joint feedback. An explicit list replaces the defaults and must contain at least one source, e.g. `["head_camera/color","left_arm/joints"]`. Action-only recording is supported. LeRobot training export also needs state data. Recording follows `alignment.fps`.
+Omit `sources_json` to record head and wrist color cameras plus both arms’ joint feedback. Under automatic alignment, `get_storage_summary()` also lists the chest (`chest_camera/color`) and waist (`waist_camera/color`) color cameras in `available_sources` even before they start streaming; both are unchecked by default and can be added to `sources_json` on demand. An explicit list replaces the defaults and must contain at least one source, e.g. `["head_camera/color","left_arm/joints"]`. Action-only recording is supported; LeRobot training export also needs state data. Dual-arm `command_target` prefers controller position commands (which may update while stationary) and never substitutes feedback for missing commands. Recording follows `alignment.fps`.
+
+When start-time checks detect missing frames, the recorder waits one capture timeout window (250 ms at 30 Hz); if still incomplete, it returns `NotReady` (`robot.sdk.not_ready`, condition `sources_not_ready`, with `resource` identifying one missing source such as `left_arm.command_target` when known).
+
+Since 1.2.0-beta.1 (skill 6.1) · Pass the ticket returned by [temporary scenarios](../scenarios.md#enter) (`bind_to="skills/fabot_dataset_record"`) via `EpisodeOptions::temporary_binding` (`start_episode` only). The claim spans consecutive splits and all pending writes, and releases automatically after stop or discard drains.
 
 ### stop_episode
 

@@ -335,7 +335,7 @@ std::unique_ptr<OperationSubscription> on_event(std::function<void(<Op>Event)> c
 
 <ApiMetaBar kind="operation" resource="body · queue" cancellable />
 
-目标为躯干 4 自由度关节角。
+目标为躯干 4 自由度关节角。在全身控制（WBC）下，从 OCS2 经 HOLD 切换到 MOVEJ 时若控制器重置了躯干模式，运动到位后会在 MOVEJ 下恢复原模式（确认反馈最多另等 500 ms；未确认时报 `body_mode_mismatch`，此时关节已到位，请勿直接重发）。分体控制、模式未变、运动失败/取消/急停或模式已有新写入时跳过恢复。
 
 ```cpp
 [[nodiscard]] MoveJointOperation move_joint(const ::fabot::body::JointMove& request) const;
@@ -347,7 +347,7 @@ std::unique_ptr<OperationSubscription> on_event(std::function<void(<Op>Event)> c
 
 <ApiMetaBar kind="operation" resource="body · queue" cancellable />
 
-至少 2 个路点，当前关节衔接到第一个路点。
+至少 2 个路点，当前关节衔接到第一个路点。遵循与 [`move_joint`](#move_joint) 相同的 MOVEJ 切换与全身躯干模式恢复规则。
 
 ```cpp
 [[nodiscard]] MoveJointPathOperation move_joint_path(const ::fabot::body::JointPath& request) const;
@@ -394,7 +394,7 @@ std::unique_ptr<OperationSubscription> on_event(std::function<void(<Op>Event)> c
 
 <ApiMetaBar kind="operation" resource="body · queue" cancellable />
 
-`request.target` 是相对当前末端的增量。请求体与 `move_pose` 相同。
+`request.target` 是相对当前末端的增量。仅支持 `body_link4`（留空或 `body_link4`，其他末端在发令前拒绝），并要求处于 `TRACKING` 模式。请求体与 `move_pose` 相同。
 
 ```cpp
 [[nodiscard]] MovePoseRelativeOperation move_pose_relative(
@@ -407,7 +407,7 @@ std::unique_ptr<OperationSubscription> on_event(std::function<void(<Op>Event)> c
 
 #### servo_joint
 
-1.2.0-alpha.5 · 发送一帧关节目标。首帧检查模式和伺服参数，连续帧复用当前模式。停发后系统请求 HOLD 并恢复插值参数。返回值只确认已发令，到达情况需另查反馈。
+1.2.0-alpha.5 · 发送一帧关节目标（需支持关节伺服的后端）。首帧检查模式和伺服参数，连续帧复用当前模式。停发后系统请求 HOLD 并恢复插值参数。返回值只确认已发令，到达情况需另查反馈。
 
 ```cpp
 [[nodiscard]] std::vector<double> servo_joint(
@@ -418,7 +418,7 @@ std::unique_ptr<OperationSubscription> on_event(std::function<void(<Op>Event)> c
 
 #### get_target_pose
 
-1.2.0-alpha.5 之后的开发版本 · 读取控制器最近发布的目标位姿。实测位姿用 `get_pose()` 查询。目标没有请求编号，不能据此识别发送者或确认到达。
+1.2.0-beta.1 · 读取控制器最近发布的目标位姿。实测位姿用 `get_pose()` 查询。目标没有请求编号，不能据此识别发送者或确认到达。
 
 ```cpp
 [[nodiscard]] ::fabot::types::Pose3d get_target_pose(

@@ -82,8 +82,8 @@ updated: 2026-12-31
 解压发行 zip，进入解压后的目录，执行安装脚本：
 
 ```console
-$ unzip fabot-system-full_1.2.0-alpha.5_amd64.zip
-$ cd fabot-system-full_1.2.0-alpha.5_amd64
+$ unzip fabot-system-full_1.2.0-beta.2_amd64.zip
+$ cd fabot-system-full_1.2.0-beta.2_amd64
 $ sudo ./fabot-install.sh
 ```
 
@@ -107,8 +107,8 @@ $ sudo ./fabot-install.sh
 ```console
 $ sudo ./fabot-install.sh --dry-run
 arch=amd64
-version=1.2.0-alpha.5
-apply=.../fpkg/fabot-system-full_1.2.0-alpha.5_amd64.fpkg
+version=1.2.0-beta.2
+apply=.../fpkg/fabot-system-full_1.2.0-beta.2_amd64.fpkg
 ```
 
 ## 首次启动

@@ -739,7 +739,7 @@ std::unique_ptr<OperationSubscription> on_event(std::function<void(<Op>Event)> c
 
 #### servo_joint
 
-1.2.0-alpha.5 · 发送一帧关节目标。首帧检查模式和伺服参数，连续帧复用当前模式。停发后系统请求 HOLD 并恢复插值参数。返回值只确认已发令，到达情况需另查反馈。
+1.2.0-alpha.5 · 发送一帧关节目标（需支持关节伺服的后端）。首帧检查模式和伺服参数，连续帧复用当前模式。停发后系统请求 HOLD 并恢复插值参数。返回值只确认已发令，到达情况需另查反馈。
 
 ```cpp
 [[nodiscard]] std::vector<double> servo_joint(
@@ -750,7 +750,7 @@ std::unique_ptr<OperationSubscription> on_event(std::function<void(<Op>Event)> c
 
 #### get_target_pose
 
-1.2.0-alpha.5 之后的开发版本 · 读取控制器最近发布的目标位姿。实测位姿用 `get_pose()` 查询。目标没有请求编号，不能据此识别发送者或确认到达。
+1.2.0-beta.1 · 读取控制器最近发布的目标位姿。实测位姿用 `get_pose()` 查询。目标没有请求编号，不能据此识别发送者或确认到达。
 
 ```cpp
 [[nodiscard]] ::fabot::types::Pose3d get_target_pose(
@@ -759,7 +759,7 @@ std::unique_ptr<OperationSubscription> on_event(std::function<void(<Op>Event)> c
 
 #### get_impedance_state
 
-1.2.0-alpha.5 之后的开发版本 · 查询驱动、原始模式、双臂共享标志及可用的刚度和阻尼。先核对能力标志再选模式。Marvin 的 `JOINT` 保留增益，`LOW` 和 `HIGH` 改前三项刚度。Marvin 的七项笛卡尔增益与络石的六维刚度不能互换。
+1.2.0-beta.1 · 查询驱动、原始模式、双臂共享标志及可用的刚度和阻尼。先核对能力标志再选模式。Marvin 的 `JOINT` 保留增益，`LOW` 和 `HIGH` 改前三项刚度；`CARTESIAN`、`PD` 与 `MARVIN_CARTESIAN` 分别要求对应驱动支持相应能力标志。Marvin 的七项笛卡尔增益与络石的六维刚度不能互换。
 
 ```cpp
 [[nodiscard]] ::fabot::arms::ImpedanceState get_impedance_state(

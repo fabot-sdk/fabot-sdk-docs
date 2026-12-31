@@ -40,7 +40,7 @@ flowchart LR
 
 - **成对数据与空指针**：`DualJointState`、`DualJoints`、`DualPose` 以及两种圆弧目标的 `left` / `right` 都是 `std::unique_ptr`。使用前先判空。`get_joint()` 的左右采样共用同一时间戳。
 - **耦合与导纳**：`ArmsMode::COUPLED` 保持切入耦合那一刻的左右末端相对位姿；`INDEPENDENT` 下两侧各自跟踪。`ImpedanceMode::DISABLED` 回到刚性位置控制，`LOW` 与 `HIGH` 的回读和增益行为取决于驱动。请先调用 `get_impedance_state()`。
-- **坐标系与单位**：`base_frame()` 返回 `arm_base`；`frame_id` 空串缺省该基准；`end_frame` 空串缺省当前 TCP，无工具时为法兰。位置 `m`，关节角 `rad`，线速度 `m/s`，角速度 `rad/s`。Command 超时是 `std::chrono::milliseconds`；`duration` / `wait_timeout` 是秒（`double`）。姿态容差 `pose_orientation_tolerance` 取 `1 - |dot(q, q_target)|`，不是弧度。
+- **坐标系与单位**：`base_frame()` 返回 `arm_base`；`frame_id` 空串缺省该基准；`get_pose`、`servo_pose`、`move_pose`、`move_pose_path` 与 `move_pose_arc_by_points` 分别用 `left_end_frame` / `right_end_frame` 指定左右末端（1.2.0-beta.2 之后由共享 `end_frame` 拆出，升级时先升级服务端），某侧留空时取本侧活动 TCP 或法兰；`move_pose_relative` 与 `move_pose_arc_by_center` 仅支持本侧法兰（留空或传 `left_eef` / `right_eef`），其他末端报 `NotSupported`。位置 `m`，关节角 `rad`，线速度 `m/s`，角速度 `rad/s`。Command 超时是 `std::chrono::milliseconds`；`duration` / `wait_timeout` 是秒（`double`）。姿态容差 `pose_orientation_tolerance` 为旋转角（弧度，缺省 `0.635` rad）。
 - **接口形态**：Command 同时有便捷重载（返回 `ArmsMode`、`double`、`DualPose` 等）和 request 重载（返回 `Mode`、`Float64`、`Impedance` 等包装）。Operation 只接收 `const Request&`，句柄提供 `id()`、`get()`、`cancel()` 与 `on_event(...)`。通道用 `on_frame` 推送 `std::variant<Frame, OperationError>`。
 - 伺服命令按帧申请 `arms` 资源，回执只表示发令结果。查询不占用该资源。
 
@@ -125,13 +125,13 @@ int main() {
 |------|------|----------|--------|------|
 | [`move_joint`](#move_joint) | <ApiBadge kind="operation" /> | — | `arms` | [`JointMove`](#jointmove) — 成对关节目标 |
 | [`move_joint_path`](#move_joint_path) | <ApiBadge kind="operation" /> | — | `arms` | [`JointPath`](#jointpath) — 至少 2 个路点 |
-| [`move_pose`](#move_pose) | <ApiBadge kind="operation" /> | — | `arms` | [`PoseMove`](#posemove) — 绝对末端位姿 |
-| [`move_pose_relative`](#move_pose_relative) | <ApiBadge kind="operation" /> | — | `arms` | [`PoseRelative`](#poserelative) — 相对增量 |
-| [`move_pose_path`](#move_pose_path) | <ApiBadge kind="operation" /> | — | `arms` | [`PosePath`](#posepath) — 末端路点 |
+| [`move_pose`](#move_pose) | <ApiBadge kind="operation" /> | — | `arms` | [`PoseMoveBySide`](#posemovebyside) — 绝对末端位姿 |
+| [`move_pose_relative`](#move_pose_relative) | <ApiBadge kind="operation" /> | — | `arms` | [`PoseRelativeBySide`](#poserelativebyside) — 相对增量（仅法兰） |
+| [`move_pose_path`](#move_pose_path) | <ApiBadge kind="operation" /> | — | `arms` | [`PosePathBySide`](#posepathbyside) — 末端路点 |
 | [`move_linear`](#move_linear) | <ApiBadge kind="operation" /> | — | `arms` | MOVEJ · 直线 IK |
 | [`move_circle_ik`](#move_circle_ik) | <ApiBadge kind="operation" /> | — | `arms` | MOVEJ · 圆弧 IK |
-| [`move_pose_arc_by_points`](#move_pose_arc_by_points) | <ApiBadge kind="operation" /> | — | `arms` | [`PoseArcByPointsMove`](#posearcbypointsmove) — 三点圆弧 |
-| [`move_pose_arc_by_center`](#move_pose_arc_by_center) | <ApiBadge kind="operation" /> | — | `arms` | [`PoseArcByCenterMove`](#posearcbycentermove) — 圆心圆弧 |
+| [`move_pose_arc_by_points`](#move_pose_arc_by_points) | <ApiBadge kind="operation" /> | — | `arms` | [`PoseArcByPointsMoveBySide`](#posearcbypointsmovebyside) — 三点圆弧 |
+| [`move_pose_arc_by_center`](#move_pose_arc_by_center) | <ApiBadge kind="operation" /> | — | `arms` | [`PoseArcByCenterMoveBySide`](#posearcbycentermovebyside) — 圆心圆弧（仅法兰） |
 | [`joint`](#joint) / [`pose`](#pose) | <ApiBadge kind="channel" /> | — | — | `DualJointState` / `DualPose` — 两路通道 |
 | [`fault_changed`](#事件) / [`lifecycle_changed`](#事件) | <ApiBadge kind="event" /> | — | — | `FaultChangedEvent` / `LifecycleChangedEvent` — 平台事件 |
 | [`servo_joint`](#servo_joint) | <ApiBadge kind="command" /> | `3000 ms` | `arms` | 发送一帧关节目标 |
@@ -163,23 +163,31 @@ int main() {
 
 #### get_pose
 
-<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="三重载" />
+
+读取左右末端位姿。两侧都必须已有反馈，否则返回 `NotReady`。位置参数提供「仅传 `frame_id`」与「同时传左右末端」两种形式，避免旧版单末端写法静默只改左臂；使用默认末端的一侧传 `""`。需要法兰读数时显式传 `"left_eef", "right_eef"`。
 
 ```cpp
 [[nodiscard]] ::fabot::arms::DualPose get_pose(
     const std::string& frame_id = "",
-    const std::string& end_frame = "",
     std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
 
 [[nodiscard]] ::fabot::arms::DualPose get_pose(
-    const ::fabot::types::PoseQuery& request,
+    const std::string& frame_id,
+    const std::string& left_end_frame,
+    const std::string& right_end_frame,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::arms::DualPose get_pose(
+    const ::fabot::arms::DualPoseQuery& request,
     std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
 ```
 
 | 参数 | 类型 | 默认 | 说明 |
 |------|------|------|------|
 | `frame_id` | `const std::string&` | `""` | 参考系；空串缺省 `arm_base` |
-| `end_frame` | `const std::string&` | `""` | 受控末端；空串缺省当前 TCP 或法兰 |
+| `left_end_frame` | `const std::string&` | `""` | 左臂受控末端；空串缺省左臂活动 TCP 或法兰 |
+| `right_end_frame` | `const std::string&` | `""` | 右臂受控末端；空串缺省右臂活动 TCP 或法兰 |
 | `timeout` | `std::chrono::milliseconds` | `1000 ms` | 调用超时 |
 
 **返回**：[`DualPose`](#dualpose)
@@ -378,7 +386,9 @@ const double default_s = robot.arms().get_default_duration();
 
 #### servo_pose
 
-<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="四重载" />
+
+指定末端时按左、右顺序传两个字符串，使用默认末端的一侧传 `""`。两侧都省略或都传空串时发送原 `DualPose` 请求；任一侧非空时发送 `DualPoseServoBySide`，旧服务端会拒绝且 SDK 不降级重发。`servo_pose(request, {})` 仍把 `{}` 当作超时。
 
 ```cpp
 [[nodiscard]] ::fabot::arms::DualPose servo_pose(
@@ -391,12 +401,18 @@ const double default_s = robot.arms().get_default_duration();
     std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
 
 [[nodiscard]] ::fabot::arms::DualPose servo_pose(
-    const ::fabot::arms::DualPose& request,
-    const std::string& end_frame,
-    std::chrono::milliseconds timeout) const;
-```
+    const ::fabot::types::Pose3d& left,
+    const ::fabot::types::Pose3d& right,
+    const std::string& left_end_frame,
+    const std::string& right_end_frame,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
 
-空串 `end_frame` 发送原请求。`servo_pose(request, {})` 仍把 `{}` 当作超时。
+[[nodiscard]] ::fabot::arms::DualPose servo_pose(
+    const ::fabot::arms::DualPose& request,
+    const std::string& left_end_frame,
+    const std::string& right_end_frame,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
 
 ### 长时运动操作
 
@@ -440,33 +456,33 @@ std::unique_ptr<OperationSubscription> on_event(std::function<void(<Op>Event)> c
 <ApiMetaBar kind="operation" resource="arms · queue" cancellable />
 
 ```cpp
-[[nodiscard]] MovePoseOperation move_pose(const ::fabot::arms::PoseMove& request) const;
+[[nodiscard]] MovePoseOperation move_pose(const ::fabot::arms::PoseMoveBySide& request) const;
 ```
 
-**参数**：[`PoseMove`](#posemove) · **返回**：`MovePoseOperation`
+**参数**：[`PoseMoveBySide`](#posemovebyside) · **返回**：`MovePoseOperation`
 
 #### move_pose_relative
 
 <ApiMetaBar kind="operation" resource="arms · queue" cancellable />
 
-`request.target` 是相对当前末端的成对增量。`COUPLED` 仍保持切入时锁定的左右相对位姿。
+`request.target` 是相对当前末端的成对增量。仅支持本侧法兰（留空或传 `left_eef` / `right_eef`），其他末端报 `NotSupported`。`COUPLED` 仍保持切入时锁定的左右相对位姿。
 
 ```cpp
 [[nodiscard]] MovePoseRelativeOperation move_pose_relative(
-    const ::fabot::arms::PoseRelative& request) const;
+    const ::fabot::arms::PoseRelativeBySide& request) const;
 ```
 
-**参数**：[`PoseRelative`](#poserelative) · **返回**：`MovePoseRelativeOperation`
+**参数**：[`PoseRelativeBySide`](#poserelativebyside) · **返回**：`MovePoseRelativeOperation`
 
 #### move_pose_path
 
 <ApiMetaBar kind="operation" resource="arms · queue" cancellable />
 
 ```cpp
-[[nodiscard]] MovePosePathOperation move_pose_path(const ::fabot::arms::PosePath& request) const;
+[[nodiscard]] MovePosePathOperation move_pose_path(const ::fabot::arms::PosePathBySide& request) const;
 ```
 
-**参数**：[`PosePath`](#posepath) · **返回**：`MovePosePathOperation`
+**参数**：[`PosePathBySide`](#posepathbyside) · **返回**：`MovePosePathOperation`
 
 #### move_linear
 
@@ -502,14 +518,14 @@ std::unique_ptr<OperationSubscription> on_event(std::function<void(<Op>Event)> c
 
 ```cpp
 [[nodiscard]] MovePoseArcByPointsOperation move_pose_arc_by_points(
-    const ::fabot::arms::PoseArcByPointsMove& request) const;
+    const ::fabot::arms::PoseArcByPointsMoveBySide& request) const;
 ```
 
-**参数**：[`PoseArcByPointsMove`](#posearcbypointsmove) · **返回**：`MovePoseArcByPointsOperation`
+**参数**：[`PoseArcByPointsMoveBySide`](#posearcbypointsmovebyside) · **返回**：`MovePoseArcByPointsOperation`
 
 #### move_pose_arc_by_center
 
-要求最近 0.5 秒内收到双臂位姿反馈，即使一侧保持不动也要检查该侧。运动侧起点不能位于旋转轴上。省略 `end_orientation` 时沿用下发前的起点姿态。
+要求最近 0.5 秒内收到双臂位姿反馈，即使一侧保持不动也要检查该侧。运动侧起点不能位于旋转轴上。省略 `end_orientation` 时沿用下发前的起点姿态。运动侧末端仅支持本侧法兰（留空或传 `left_eef` / `right_eef`），其他末端报 `NotSupported`。
 
 <ApiMetaBar kind="operation" resource="arms · queue" cancellable />
 
@@ -517,16 +533,16 @@ std::unique_ptr<OperationSubscription> on_event(std::function<void(<Op>Event)> c
 
 ```cpp
 [[nodiscard]] MovePoseArcByCenterOperation move_pose_arc_by_center(
-    const ::fabot::arms::PoseArcByCenterMove& request) const;
+    const ::fabot::arms::PoseArcByCenterMoveBySide& request) const;
 ```
 
-**参数**：[`PoseArcByCenterMove`](#posearcbycentermove) · **返回**：`MovePoseArcByCenterOperation`
+**参数**：[`PoseArcByCenterMoveBySide`](#posearcbycentermovebyside) · **返回**：`MovePoseArcByCenterOperation`
 
 ### 控制器目标与运动接口
 
 #### servo_joint
 
-1.2.0-alpha.5 · 发送一帧关节目标。首帧检查模式和伺服参数，连续帧复用当前模式。停发后系统请求 HOLD 并恢复插值参数。返回值只确认已发令，到达情况需另查反馈。
+1.2.0-alpha.5 · 发送一帧关节目标（需支持关节伺服的后端）。首帧检查模式和伺服参数，连续帧复用当前模式。停发后系统请求 HOLD 并恢复插值参数。返回值只确认已发令，到达情况需另查反馈。
 
 ```cpp
 [[nodiscard]] ::fabot::arms::DualJoints servo_joint(
@@ -537,7 +553,7 @@ std::unique_ptr<OperationSubscription> on_event(std::function<void(<Op>Event)> c
 
 #### get_target_pose
 
-1.2.0-alpha.5 之后的开发版本 · 读取控制器最近发布的目标位姿。实测位姿用 `get_pose()` 查询。目标没有请求编号，不能据此识别发送者或确认到达。
+1.2.0-beta.1 · 读取控制器最近发布的目标位姿。实测位姿用 `get_pose()` 查询。目标没有请求编号，不能据此识别发送者或确认到达。
 
 ```cpp
 [[nodiscard]] ::fabot::arms::DualPose get_target_pose(
@@ -546,7 +562,7 @@ std::unique_ptr<OperationSubscription> on_event(std::function<void(<Op>Event)> c
 
 #### get_impedance_state
 
-1.2.0-alpha.5 之后的开发版本 · 查询驱动、原始模式、双臂共享标志及可用的刚度和阻尼。先核对能力标志再选模式。Marvin 的 `JOINT` 保留增益，`LOW` 和 `HIGH` 改前三项刚度。Marvin 的七项笛卡尔增益与络石的六维刚度不能互换。
+1.2.0-beta.1 · 查询驱动、原始模式、双臂共享标志及可用的刚度和阻尼。先核对能力标志再选模式。Marvin 的 `JOINT` 保留增益，`LOW` 和 `HIGH` 改前三项刚度；`CARTESIAN`、`PD` 与 `MARVIN_CARTESIAN` 分别要求对应驱动支持相应能力标志。Marvin 的七项笛卡尔增益与络石的六维刚度不能互换。
 
 ```cpp
 [[nodiscard]] ::fabot::arms::ImpedanceState get_impedance_state(
@@ -679,7 +695,7 @@ request 重载的导纳包装。字段 `mode`，默认 `ImpedanceMode::DISABLED`
 |------|------|------|------|
 | `joint_tolerance` | `double` | `0.02` | 关节容差（弧度） |
 | `pose_position_tolerance` | `double` | `0.02` | 位置容差（米） |
-| `pose_orientation_tolerance` | `double` | `0.635` | 姿态容差，`1 - \|dot(q, q_target)\|` |
+| `pose_orientation_tolerance` | `double` | `0.635` | 姿态容差（旋转角，弧度） |
 | `wait_timeout` | `double` | `5.0` | 追加到位等待（秒） |
 
 ### JointMove
@@ -700,42 +716,50 @@ request 重载的导纳包装。字段 `mode`，默认 `ImpedanceMode::DISABLED`
 | `left_tolerance` / `right_tolerance` | `double` | `0.0` | 同 [`JointMove`](#jointmove) |
 | `mode` / `duration` / `wait_timeout` / `velocity` / `acceleration` / `jerk` | 见上 | `DEFAULT` / `0.0` | 通用时序字段 |
 
-### PoseMove
+### DualPoseQuery
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `frame_id` | `std::string` | `""` | 参考系；空串缺省 `arm_base` |
+| `left_end_frame` | `std::string` | `""` | 左臂受控末端；空串缺省左臂活动 TCP 或法兰 |
+| `right_end_frame` | `std::string` | `""` | 右臂受控末端；空串缺省右臂活动 TCP 或法兰 |
+
+### PoseMoveBySide
 
 | 字段 | 类型 | 默认 | 说明 |
 |------|------|------|------|
 | `target` | `std::unique_ptr<DualPose>` | 空 | 左右绝对位姿 |
-| `end_frame` | `std::string` | `""` | 受控末端 |
-| `position_tolerance` / `orientation_tolerance` | `double` | `0.0` | 位置（米）与姿态容差；`0` 沿用缺省 |
+| `left_end_frame` / `right_end_frame` | `std::string` | `""` | 左右臂受控末端；空串缺省本侧活动 TCP 或法兰 |
+| `position_tolerance` / `orientation_tolerance` | `double` | `0.0` | 位置（米）与姿态容差（弧度）；`0` 沿用缺省 |
 | `left_position_tolerance` / `left_orientation_tolerance` / `right_position_tolerance` / `right_orientation_tolerance` | `double` | `0.0` | 单侧到位容差。`0` 沿用共用值。分侧姿态是转角，单位弧度 |
 | `mode` / `duration` / `wait_timeout` / `velocity` / `acceleration` / `jerk` | 见上 | `DEFAULT` / `0.0` | 通用时序字段 |
 
-### PoseRelative
+### PoseRelativeBySide
 
-字段与 [`PoseMove`](#posemove) 相同。`target` 表示相对当前末端的增量。
+字段与 [`PoseMoveBySide`](#posemovebyside) 相同。`target` 表示相对当前末端的增量；`left_end_frame` / `right_end_frame` 仅支持本侧法兰（留空或传 `left_eef` / `right_eef`）。
 
-### PosePath
+### PosePathBySide
 
 | 字段 | 类型 | 默认 | 说明 |
 |------|------|------|------|
 | `waypoints` | `std::vector<std::unique_ptr<DualPose>>` | 空 | 至少 2 个路点，各自可带 `frame_id` |
-| `end_frame` / `position_tolerance` / `orientation_tolerance` | `std::string` / `double` | `""` / `0.0` | 同 [`PoseMove`](#posemove)，含分侧容差 |
+| `left_end_frame` / `right_end_frame` / `position_tolerance` / `orientation_tolerance` | `std::string` / `double` | `""` / `0.0` | 同 [`PoseMoveBySide`](#posemovebyside)，含分侧容差 |
 | `mode` / `duration` / `wait_timeout` / `velocity` / `acceleration` / `jerk` | 见上 | `DEFAULT` / `0.0` | 通用时序字段 |
 
-### PoseArcByPointsMove
+### PoseArcByPointsMoveBySide
 
 | 字段 | 类型 | 默认 | 说明 |
 |------|------|------|------|
 | `target` | `std::unique_ptr<DualPoseArcByPoints>` | 空 | 左右三点圆弧 |
-| `end_frame` / `position_tolerance` / `orientation_tolerance` | `std::string` / `double` | `""` / `0.0` | 同 [`PoseMove`](#posemove)，含分侧容差 |
+| `left_end_frame` / `right_end_frame` / `position_tolerance` / `orientation_tolerance` | `std::string` / `double` | `""` / `0.0` | 同 [`PoseMoveBySide`](#posemovebyside)，含分侧容差 |
 | `mode` / `duration` / `wait_timeout` / `velocity` / `acceleration` / `jerk` | 见上 | `DEFAULT` / `0.0` | 通用时序字段 |
 
-### PoseArcByCenterMove
+### PoseArcByCenterMoveBySide
 
 | 字段 | 类型 | 默认 | 说明 |
 |------|------|------|------|
 | `target` | `std::unique_ptr<DualPoseArcByCenter>` | 空 | 左右圆心圆弧 |
-| `end_frame` / `position_tolerance` / `orientation_tolerance` | `std::string` / `double` | `""` / `0.0` | 同 [`PoseMove`](#posemove)，含分侧容差 |
+| `left_end_frame` / `right_end_frame` / `position_tolerance` / `orientation_tolerance` | `std::string` / `double` | `""` / `0.0` | 末端仅支持本侧法兰；容差同 [`PoseMoveBySide`](#posemovebyside) |
 | `mode` / `duration` / `wait_timeout` / `velocity` / `acceleration` / `jerk` | 见上 | `DEFAULT` / `0.0` | 通用时序字段 |
 
 ## 状态、故障与资源并发

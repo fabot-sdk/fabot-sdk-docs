@@ -456,7 +456,7 @@ move_pose(
 
 #### servo_joint
 
-1.2.0-alpha.5 · Send one joint target. The first frame checks mode and servo settings. Subsequent frames reuse the mode. When updates stop, the system requests HOLD and restores interpolation settings. Verify arrival separately from the command acknowledgment.
+1.2.0-alpha.5 · Send one joint target (requires a servo-capable backend). The first frame checks mode and servo settings. Subsequent frames reuse the mode. When updates stop, the system requests HOLD and restores interpolation settings. Verify arrival separately from the command acknowledgment.
 
 ```python
 servo_joint(positions: list[float], *, timeout_ms: int = 3000) -> list[float]
@@ -466,7 +466,7 @@ Pair `names` with `positions` from the same `get_joint()` sample for each chain.
 
 #### get_target_pose
 
-Development builds after 1.2.0-alpha.5 · Read the latest pose target published by the controller. Use `get_pose()` for measurements. The target carries no request ID and cannot establish who sent it or confirm arrival.
+1.2.0-beta.1 · Read the latest pose target published by the controller. Use `get_pose()` for measurements. The target carries no request ID and cannot establish who sent it or confirm arrival.
 
 ```python
 get_target_pose(*, timeout_ms: int = 1000) -> Pose3d
@@ -474,7 +474,7 @@ get_target_pose(*, timeout_ms: int = 1000) -> Pose3d
 
 #### servo_pose_direct
 
-Development builds after 1.2.0-alpha.5 · Send a head pose directly. Use `servo_pose` for interpolation.
+1.2.0-beta.1 · Send a head pose directly (requires a whole-body backend with direct head pose support; accepts unstamped `head_link2` in `base_footprint` only). Use `servo_pose` for interpolation.
 
 ```python
 servo_pose_direct(target: Pose3d | None = None, *, x: float = 0.0, y: float = 0.0, z: float = 0.0, qx: float = 0.0, qy: float = 0.0, qz: float = 0.0, qw: float = 1.0, frame_id: str = "", stamp_ns: int = 0, timeout_ms: int = 1000) -> Pose3d

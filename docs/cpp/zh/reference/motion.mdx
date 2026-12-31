@@ -42,7 +42,7 @@ flowchart LR
 - **时序**：`TimingMode::DEFAULT` 沿用槽位限值与默认时长。`DURATION` 要求 `duration > 0`。`VELOCITY` 要求 `velocity > 0`（关节 rad/s，位姿为线速度 m/s）。`wait_timeout` 是轨迹结束后的额外到位等待，单位秒，`0` 沿用缺省。
 - **单位与指针**：关节角为弧度，位置为米。Command 超时是 `std::chrono::milliseconds`。请求体里的部位指针为 `nullptr` 时，该部位保持当前关节角。使用前判空。
 - **重载**：Command 都有便捷重载和 request 重载。五个 Operation **只接收 request**，没有便捷参数重载。句柄只有 `id()` / `get()` / `cancel()` / `on_event()`。本代理没有 `get_joints`。
-- **观测**：`WbcState::head_mode` 在没有头部模式观测时保持 `DISABLE`。`home_joint_reference_enabled` 与 `head_midpoint_gaze_active` 反映当前全身控制开关。质心坐标在 `base_footprint` 下，单位米。`servo_pose` 的空串 `end_frame` 发送原请求。
+- **观测**：`WbcState::head_mode` 在没有头部模式观测时保持 `DISABLE`。`home_joint_reference_enabled` 与 `head_midpoint_gaze_active` 反映当前全身控制开关。质心坐标在 `base_footprint` 下，单位米。`servo_pose` 与 `move_pose` 分别用 `left_end_frame` / `right_end_frame` 指定左右臂末端（1.2.0-beta.2 之后由原共享 `end_frame` 拆出，升级时须先升级服务端），躯干固定控制 `body_link4`；`servo_pose` 两侧都留空时发送原请求。
 
 ## 快速上手
 
@@ -110,7 +110,7 @@ int main() {
 | [`move_preset`](#move_preset) | <ApiBadge kind="operation" /> | `60 s` | `motion_controller` | 请求体 `Preset` |
 | [`move_joint`](#move_joint) | <ApiBadge kind="operation" /> | `60 s` | `motion_controller` | 请求体 `JointMove` |
 | [`move_joint_path`](#move_joint_path) | <ApiBadge kind="operation" /> | `60 s` | `motion_controller` | 请求体 `JointPath`，至少 2 个路点 |
-| [`move_pose`](#move_pose) | <ApiBadge kind="operation" /> | `60 s` | `motion_controller` | 请求体 `PoseMove` |
+| [`move_pose`](#move_pose) | <ApiBadge kind="operation" /> | `60 s` | `motion_controller` | 请求体 `PoseMoveBySide` |
 | [`joint`](#joint) / [`wbc_state`](#wbc_state) / [`center_of_mass`](#center_of_mass) | <ApiBadge kind="channel" /> | — | — | 关节、控制状态、质心流 |
 | [`fault_changed`](#事件) / [`lifecycle_changed`](#事件) | <ApiBadge kind="event" /> | — | — | 故障集合与生命周期 |
 | [`servo_joint`](#servo_joint) | <ApiBadge kind="command" /> | `3000 ms` | `motion_controller` | 发送一帧关节目标 |
@@ -283,9 +283,9 @@ int main() {
 
 #### servo_pose
 
-<ApiMetaBar kind="command" timeout="1000 ms" overloads="双重载" />
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="四重载" />
 
-伺服命令按帧申请 `motion_controller` 资源，回执只表示发令结果。查询不占用该资源。
+伺服命令按帧申请 `motion_controller` 资源，回执返回原始目标（控制器收到折算后的位姿）。查询不占用该资源。指定末端时按左、右顺序传两个字符串，使用默认末端的一侧传 `""`（躯干始终控制 `body_link4`）。两侧都留空时发送原 `WholeBodyPoseTarget`；任一侧非空时发送 `WholeBodyPoseServoBySide`，旧服务端会拒绝且不降级重发。`servo_pose(request, {})` 仍把 `{}` 当作超时。指定末端时，超时排在两个末端字符串之后。
 
 ```cpp
 [[nodiscard]] ::fabot::motion::WholeBodyPoseTarget servo_pose(
@@ -298,17 +298,17 @@ int main() {
     std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
 [[nodiscard]] ::fabot::motion::WholeBodyPoseTarget servo_pose(
     const ::fabot::motion::WholeBodyPoseTarget& request,
-    const std::string& end_frame,
-    std::chrono::milliseconds timeout) const;
+    const std::string& left_end_frame,
+    const std::string& right_end_frame,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
 [[nodiscard]] ::fabot::motion::WholeBodyPoseTarget servo_pose(
     const ::fabot::types::Pose3d& left_arm,
     const ::fabot::types::Pose3d& right_arm,
     const ::fabot::types::Pose3d& body,
-    const std::string& end_frame,
-    std::chrono::milliseconds timeout) const;
+    const std::string& left_end_frame,
+    const std::string& right_end_frame,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
 ```
-
-空串 `end_frame` 发送原请求。`servo_pose(request, {})` 仍把 `{}` 当作超时。指定末端时，超时排在末端之后。
 
 ### 全身运动
 
@@ -372,17 +372,17 @@ std::unique_ptr<OperationSubscription> on_event(std::function<void(<Op>Event)> c
 
 <ApiMetaBar kind="operation" timeout="60 s" resource="motion_controller · queue" cancellable />
 
-全身末端位姿运动。请求体 [`PoseMove`](#posemove)。`end_frame` 空串表示当前 TCP，无工具时为法兰。
+全身末端位姿运动。请求体 [`PoseMoveBySide`](#posemovebyside)。`left_end_frame` / `right_end_frame` 留空时取本侧活动 TCP 或法兰；躯干固定控制 `body_link4`。
 
 ```cpp
-[[nodiscard]] MovePoseOperation move_pose(const ::fabot::motion::PoseMove& request) const;
+[[nodiscard]] MovePoseOperation move_pose(const ::fabot::motion::PoseMoveBySide& request) const;
 ```
 
 ### 控制器目标与运动接口
 
 #### servo_joint
 
-1.2.0-alpha.5 · 发送一帧关节目标。首帧检查模式和伺服参数，连续帧复用当前模式。停发后系统请求 HOLD 并恢复插值参数。返回值只确认已发令，到达情况需另查反馈。
+1.2.0-alpha.5 · 发送一帧关节目标（需支持关节伺服的全身后端且四条链就绪）。首帧检查模式和伺服参数，连续帧复用当前模式。停发后系统请求 HOLD 并恢复插值参数。返回值只确认已发令，到达情况需另查反馈。
 
 ```cpp
 [[nodiscard]] ::fabot::motion::WholeBodyJointTarget servo_joint(
@@ -393,7 +393,7 @@ std::unique_ptr<OperationSubscription> on_event(std::function<void(<Op>Event)> c
 
 #### get_base_target_pose
 
-1.2.0-alpha.5 之后的开发版本 · 读取全身控制器的底座目标位姿。该值不代表实测位置。
+1.2.0-beta.1 · 读取全身控制器的底座目标位姿。该值不代表实测位置。
 
 ```cpp
 [[nodiscard]] ::fabot::types::Pose3d get_base_target_pose(
@@ -402,7 +402,7 @@ std::unique_ptr<OperationSubscription> on_event(std::function<void(<Op>Event)> c
 
 #### set_base_mode
 
-1.2.0-alpha.5 之后的开发版本 · 设置全身控制器底座模式。`BaseState` 区分 `LOCKED`、`UNLOCKED` 和 `TRACKING`。`UNKNOWN` 表示状态未知。
+1.2.0-beta.1 · 设置全身控制器底座模式（需带移动底座的 WBC 能力反馈、确认 OCS2 与新鲜反馈）。`BaseState` 区分 `LOCKED`、`UNLOCKED` 和 `TRACKING`。`UNKNOWN` 表示状态未知且只读。
 
 ```cpp
 [[nodiscard]] ::fabot::motion::BaseState set_base_mode(
@@ -411,7 +411,7 @@ std::unique_ptr<OperationSubscription> on_event(std::function<void(<Op>Event)> c
 
 #### servo_base_pose
 
-1.2.0-alpha.5 之后的开发版本 · 向全身控制器发送底座位姿目标。与移动底盘的速度控制分开使用。
+1.2.0-beta.1 · 向全身控制器发送底座位姿目标（另需 `BASE_TRACK` / `base_tracking_enabled`）。与移动底盘的速度控制分开使用。
 
 ```cpp
 [[nodiscard]] ::fabot::types::Pose3d servo_base_pose(
@@ -420,7 +420,7 @@ std::unique_ptr<OperationSubscription> on_event(std::function<void(<Op>Event)> c
 
 #### move_joint_trajectory
 
-1.2.0-alpha.5 之后的开发版本 · 按名称执行多点关节轨迹。运控 1.6.37 仅支持单个控制器，至少两个 `JointWaypoint`。关节名不得重复，位置和逐轴约束均按这些名称排列。完成需执行成功且连续两份新反馈满足终点容差。
+1.2.0-beta.1 · 按名称执行多点关节轨迹（按当前后端能力判断支持情况，先检查 `get_active_stack().supports_joint_trajectory`）。单控制器至少两个 `JointWaypoint`，关节名不得重复，位置和逐轴约束均按这些名称排列。完成需执行成功且连续两份新反馈满足终点容差。
 
 ```cpp
 [[nodiscard]] MoveJointTrajectoryOperation move_joint_trajectory(
@@ -587,6 +587,7 @@ ch.close();
 | `stamp_ns` | `uint64_t` | `0` | 时间戳（纳秒） |
 | `home_joint_reference_enabled` | `bool` | `false` | Home 关节参考是否开启 |
 | `head_midpoint_gaze_active` | `bool` | `false` | 头部中点注视是否激活 |
+| `base_mode` | `BaseState` | `UNKNOWN` | WBC 底座模式 |
 
 ### ControlOwner
 
@@ -601,6 +602,7 @@ ch.close();
 | `accepted_seq` / `sent_seq` | `uint64_t` | `0` | 已受理与已下发序号 |
 | `stop_confirmed` | `bool` | `false` | 停机是否已确认 |
 | `reason` | `std::string` | `""` | 当前原因 |
+| `available` | `bool` | `false` | 控制器是否提供控制权仲裁 |
 
 ### StackInfo
 
@@ -611,6 +613,9 @@ ch.close();
 | `controller_namespace` | `std::string` | `""` | 控制器命名空间 |
 | `spawn` | `std::string` | `""` | 拉起方式 |
 | `hardware` | `std::string` | `""` | 硬件标识 |
+| `supports_move_preset` | `bool` | `false` | 当前后端是否支持 `move_preset` |
+| `supports_direct_head_pose` | `bool` | `false` | 当前后端是否支持头部直发位姿 |
+| `supports_joint_trajectory` | `bool` | `false` | 当前后端是否支持 `move_joint_trajectory` |
 
 ### WbcCapabilities
 
@@ -625,6 +630,9 @@ ch.close();
 | `head_tracking_ee_enabled` | `bool` | `false` | 头部是否跟踪末端 |
 | `has_home_joint_reference` | `bool` | `false` | 是否支持 Home 关节参考 |
 | `head_midpoint_gaze_enabled` | `bool` | `false` | 是否支持头部中点注视 |
+| `has_mobile_base` | `bool` | `false` | 是否具备移动底座 |
+| `base_tracking_enabled` | `bool` | `false` | 是否启用底座跟踪 |
+| `has_holonomic_base` | `bool` | `false` | 是否为全向底座 |
 
 ### CenterOfMass
 
@@ -636,6 +644,7 @@ ch.close();
 | `status` | `SupportStatus` | `SAFE` | 支撑状态 |
 | `min_safe_margin` | `double` | `0.0` | 相对支撑矩形的最小裕度，米 |
 | `stamp_ns` | `uint64_t` | `0` | 时间戳（纳秒） |
+| `margin_available` | `bool` | `false` | 支撑多边形裕度是否可用 |
 
 ### Home
 
@@ -679,15 +688,15 @@ ch.close();
 | `body_tolerance` / `left_arm_tolerance` / `right_arm_tolerance` / `head_tolerance` | `double` | `0.0` | 同 [`JointMove`](#jointmove) |
 | `mode` / `duration` / `velocity` / `acceleration` / `jerk` / `wait_timeout` | `TimingMode` / `double` | `DEFAULT` / `0.0` | 通用时序参数 |
 
-### PoseMove
+### PoseMoveBySide
 
-`move_pose` 的 request。这里的 `PoseMove` 属于 `fabot::motion`，目标是全身位姿，不是底盘的平面 `PoseMove`。
+`move_pose` 的 request。这里的 `PoseMoveBySide` 属于 `fabot::motion`，目标是全身位姿（左臂、右臂分别指定末端，躯干固定控制 `body_link4`）。
 
 | 字段 | 类型 | 默认 | 说明 |
 |------|------|------|------|
 | `target` | `std::unique_ptr<WholeBodyPoseTarget>` | `nullptr` | 全身位姿目标 |
-| `end_frame` | `std::string` | `""` | 空串为当前 TCP 或法兰 |
-| `position_tolerance` / `orientation_tolerance` | `double` | `0.0` | 位置（米）/ 姿态到位容差；`0` 沿用缺省 |
+| `left_end_frame` / `right_end_frame` | `std::string` | `""` | 左右臂受控末端；空串为本侧活动 TCP 或法兰 |
+| `position_tolerance` / `orientation_tolerance` | `double` | `0.0` | 位置（米）/ 姿态到位容差（弧度）；`0` 沿用缺省 |
 | `left_arm_position_tolerance` / `left_arm_orientation_tolerance` / `right_arm_position_tolerance` / `right_arm_orientation_tolerance` / `body_position_tolerance` / `body_orientation_tolerance` | `double` | `0.0` | 按部位的到位容差。`0` 沿用共用值。姿态单位弧度。未给躯干目标时，躯干两项不能大于 0 |
 | `mode` / `duration` / `velocity` / `acceleration` / `jerk` / `wait_timeout` | `TimingMode` / `double` | `DEFAULT` / `0.0` | 通用时序参数 |
 

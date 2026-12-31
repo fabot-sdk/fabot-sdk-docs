@@ -80,7 +80,7 @@ auto robot2 = fabot::Robot::from_backend(backend);
 ## 设置系统版本
 
 ```cpp
-backend->set_version("1.2.0-alpha.5");
+backend->set_version("1.2.0-beta.2");
 ```
 
 `set_version` 写入产品版本，随后 `robot.info().system_version` 为该字符串。默认是 `"0.0.0"`。

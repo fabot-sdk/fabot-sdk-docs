@@ -1,9 +1,9 @@
 ---
 title: Motion Service (Ocs2)
 status: draft
-description: C++ start, stop, and launch configuration for the motion service. Entry robot.services().ocs2(). The launch domain takes effect on the next start.
+description: C++ start, stop, launch configuration, and scenario tuning for the motion service. Entry robot.services().ocs2(). Both launch and tuning domains take effect on the next start.
 owner: fabot-core
-updated: 2026-12-30
+updated: 2026-12-31
 ---
 
 import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
@@ -16,7 +16,7 @@ import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
   domain="—"
   version="1.2.0"
   importPath="#include <fabot/services.hpp>"
-  summary="Ocs2ServiceHandle only starts and stops the process and reads or writes the launch config. set_config returns void."
+  summary="Ocs2ServiceHandle starts and stops the process and reads or writes launch settings and scenario tuning. set_config returns void."
   traits={[
     { label: 'Process control', kind: 'command' },
     { label: 'Launch config', kind: 'property' },
@@ -29,12 +29,12 @@ import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
 
 ```mermaid
 flowchart LR
-    Cfg["launch Domain\nget_config / set_config / edit_config"] --> Next["Applied on Next Start"]
+    Cfg["launch / tuning Domains\nget_config / set_config / edit_config"] --> Next["Applied on Next Start"]
     Proc["Process Lifecycle\nstart / stop / restart / status"] --> Next
     Next --> Ctrl["OCS2 Motion Process"]
 ```
 
-The config type is `fabot::services::ocs2::Ocs2Config`. The only domain is `launch`. Call `restart()` after saving so the new process launches with the new config. The default `hardware` is `MockComponents`, not real hardware.
+The config type is `fabot::services::ocs2::Ocs2Config`, containing `launch` and, after 1.2.0-beta.2, `tuning` (scenario-scoped motion tuning isolated from machine connections and calibration). Call `restart()` after saving so the new process launches with the new config. The default `hardware` is `MockComponents`, not real hardware. On managed startup, parameters merge in order: model preset, machine overrides (`robot.local.yaml`), model overlay, and applied `fabot_ocs2.tuning`.
 
 ## Quick Start
 
@@ -161,6 +161,12 @@ This service does not inherit a capability proxy and has no service-level `event
 End-effector enumerators: `None`, `Rg75`, `Epgi180`, `Ag2f90C`, `Ag2f90CSoft`, `Ag2f90D`, `Ag2f120s`, `Ag2f120sD`, `Erg32`, `LinkerhandO6`, `LinkerhandL6`, `LinkerhandO7`, `FreedomV1`, `FreedomV2`, `InspireE2`, `InspireF2`, `Xhand1`, `TheohandStd16a`, `WujiHand2`, `Dh37`, `RuiyanH2`. The config tokens are `none`, `rg75`, `epgi180`, `ag2f90_c`, `ag2f90_c_soft`, `ag2f90_d`, `ag2f120s`, `ag2f120s_d`, `erg32`, `linkerhand_o6`, `linkerhand_l6`, `linkerhand_o7`, `freedom_v1`, `freedom_v2`, `inspire_e2`, `inspire_f2`, `xhand1`, `theohand_std16a`, `wuji_hand2`, `dh_3_7`, `ruiyan_h2`.
 
 `Auto` follows the selected model and `entry`. `Dual` uses the bare arm. `Split` and `Full` use the whole machine. Set an explicit robot key only for a one-off override.
+
+### Scenario Tuning (`tuning` Domain)
+
+Added after 1.2.0-beta.2 · `Ocs2Config::tuning` is saved, switched, and restored via scenarios or overridden via [temporary scenarios](../scenarios.md#enter) (`restart` apply mode; requires confirmation and a motion restart). Empty `std::vector<double>` fields inherit machine and overlay values; scalar overrides use a single-element vector. When overrides are present, `model` must match the machine model (never switches the model).
+
+Fields: `model` (`std::string`), `home_1`, `home_2`, `joint_k_gains`, `joint_d_gains`, `cart_k_gains`, `cart_d_gains`, `inex_left_joint_stiffness`, `inex_right_joint_stiffness`, `inex_servo_lookahead_s`, `inex_servo_damping_ratio`, `inex_servo_ff_filter_tau_s`, `inex_servo_ff_gain`, `inex_servo_jerk_deg_s3`, `inex_servo_max_vel_deg_s`, `inex_servo_max_acc_deg_s2`.
 
 ## Status, Faults & Resources
 

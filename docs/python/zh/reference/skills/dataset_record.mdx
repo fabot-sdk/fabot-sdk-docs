@@ -14,7 +14,7 @@ import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
   id="fabot_dataset_record"
   slots={['robot.skills.dataset_record']}
   domain="perception"
-  version="6.0.0"
+  version="6.1.0"
   importPath="from fabot.skills.dataset_record import DatasetRecord, DatasetRecordConfig"
   summary="按数据集直接录制、回放和管理录制段。"
   traits={[{ label: "19 Commands · 3 Channels", kind: "command" }]}
@@ -26,7 +26,7 @@ import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
 
 `robot.skills.dataset_record`
 
-6.0 按 `dataset_id` 录制，每次只录一段。用返回的段 ID 停录、切段或放弃。请同步更新 SDK、控制台和录制工具，新录制使用新的数据集 ID。
+6.1 按 `dataset_id` 录制，每次只录一段，并支持 `temporary_binding` 临时场景自动回收。用返回的段 ID 停录、切段或放弃。请同步更新 SDK、控制台和录制工具，新录制使用新的数据集 ID。
 
 ```mermaid
 flowchart LR
@@ -78,7 +78,7 @@ finally:
 
 ### warmup
 
-1.2.0-alpha.5 之后的开发版本 · 手动对齐时，预热和开录前请确认每路录制源都在 [FrameAlign](./frame_align.md#framealignconfig) 的 `sources` 中。控制台会拦截未绑定的相机，请先绑定或取消勾选。
+1.2.0-beta.1 起 · 手动对齐时，预热和开录前请确认每路录制源都在 [FrameAlign](./frame_align.md#framealignconfig) 的 `sources` 中。控制台会拦截未绑定的相机，请先绑定或取消勾选。
 
 <ApiMetaBar kind="command" />
 
@@ -93,10 +93,14 @@ warmup(*, dataset_id: str, sources_json: str = "", capture_mode: str = "", metad
 <ApiMetaBar kind="command" />
 
 ```python
-start_episode(*, dataset_id: str, sources_json: str = "", capture_mode: str = "", metadata_json: str = "", timeout_ms: int = 5000) -> Progress
+start_episode(*, dataset_id: str, sources_json: str = "", capture_mode: str = "", metadata_json: str = "", temporary_binding: str = "", timeout_ms: int = 5000) -> Progress
 ```
 
-省略 `sources_json` 默认录制头部和双腕彩色相机以及双臂关节反馈。显式列表替换默认选择，至少一路，例如 `["head_camera/color","left_arm/joints"]`。可只录动作目标，导出 LeRobot 训练数据还需状态流。帧率跟随 `alignment.fps`。
+省略 `sources_json` 默认录制头部和双腕彩色相机以及双臂关节反馈。自动对齐时，`get_storage_summary()` 的 `available_sources` 还会列出胸部相机（`chest_camera/color`）与腰部相机（`waist_camera/color`），即使尚未出流；两路默认不勾选，可按需加入 `sources_json`。显式列表替换默认选择，至少一路，例如 `["head_camera/color","left_arm/joints"]`。可只录动作目标，导出 LeRobot 训练数据还需状态流；双臂 `command_target` 优先采集控制器位置命令（静止时也可能持续更新），不会用反馈代替缺失指令。帧率跟随 `alignment.fps`。
+
+开录检查发现缺帧时，录制器会再等一个采集超时窗口（30 Hz 时为 250 ms）；仍未就绪则返回 `NotReady`（`robot.sdk.not_ready`，条件为 `sources_not_ready`，能确定缺失源时在 `resource` 中标出其中一路，如 `left_arm.command_target`）。
+
+1.2.0-beta.1 起（技能 6.1）· 通过[临时场景](../scenarios.md#enter)以 `bind_to="skills/fabot_dataset_record"` 申请的票据可传入 `temporary_binding`（仅 `start_episode` 使用）。绑定跨越连续切段与所有待落盘写入，停录或放弃并排空后自动回收。
 
 ### stop_episode
 

@@ -130,7 +130,7 @@ A command or operation with no matching handler fails, with a message containing
 
 ## Overriding robot-wide queries
 
-`MockBackend::set_version("1.2.0-alpha.5")` stores the product version, and `robot.info().system_version` then returns that string. The default before the call is `"0.0.0"`.
+`MockBackend::set_version("1.2.0-beta.2")` stores the product version, and `robot.info().system_version` then returns that string. The default before the call is `"0.0.0"`.
 
 Connection state comes from `connection()`:
 

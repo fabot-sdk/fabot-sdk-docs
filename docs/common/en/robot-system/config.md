@@ -2,7 +2,7 @@
 title: Configuring the Robot System
 status: draft
 owner: fabot-core
-updated: 2026-12-30
+updated: 2026-12-31
 ---
 
 # Configuring the Robot System
@@ -41,9 +41,10 @@ data/config/current/
 ├── robot_spec.yaml                          # optional: robot identity and frame extras
 ├── robot_config.yaml                        # optional: service and capability wiring overlay
 ├── environments/fabot_env_ros2/communication.yaml
-├── services/fabot_ocs2/launch.yaml
+├── services/fabot_ocs2/{launch,tuning}.yaml
 ├── services/fabot_obs_collector/obs.yaml
 ├── services/fabot_ros2/node.yaml
+├── skills/fabot_vr_teleop/{pico,preset}.yaml
 ├── slots/lift/config/fabot_lift_leadshine/{can,mechanics}.yaml
 ├── slots/head_camera/config/fabot_camera_orbbec/{camera,video}.yaml
 ├── slots/chassis/config/fabot_chassis/{network,motion}.yaml
@@ -121,7 +122,7 @@ In the console, open the `fabot_ocs2` service detail and use **Motion settings**
 - the body CAN interface appears only when the model description declares it — models such as S2 hard-code `can0` and do not show it;
 - the end-effector drive decides whether a serial port or an end-effector CAN interface is shown; `usb` / `usb_rs485` use a serial port, `usb_can` uses end-effector CAN.
 
-Restart motion control for changes to take effect. Review `fabot unit status fabot_ocs2` and run `fabot unit restart fabot_ocs2` when safe.
+Restart motion control for changes to take effect: while the workload is running, use `fabot motion stop` (add `--cascade` after reviewing active dependents) and `fabot motion start` (add `--with-deps` when upstream dependencies are stopped), or review `fabot unit status fabot_ocs2` and run `fabot unit restart fabot_ocs2` when safe. On managed startup, motion parameters merge in order: model preset → machine overrides (`robot.local.yaml`) → model overlay → applied `fabot_ocs2.tuning` scenario overrides, with later layers replacing vectors and scalars.
 
 :::warning CAN and serial ports must exist beforehand
 CAN interfaces must already be brought up by the system; the adapter only uses the interface and never sets the bitrate. Prefer stable names such as `/dev/serial/by-id/...` for serial ports, so a `/dev/ttyUSB0` does not point at a different device after USB re-enumeration.

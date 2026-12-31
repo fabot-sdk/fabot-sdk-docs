@@ -82,8 +82,8 @@ The zip needs no renaming: the installer recognizes version and architecture fro
 Unpack the release zip, enter the unpacked directory, and run the installer:
 
 ```console
-$ unzip fabot-system-full_1.2.0-alpha.5_amd64.zip
-$ cd fabot-system-full_1.2.0-alpha.5_amd64
+$ unzip fabot-system-full_1.2.0-beta.2_amd64.zip
+$ cd fabot-system-full_1.2.0-beta.2_amd64
 $ sudo ./fabot-install.sh
 ```
 
@@ -107,8 +107,8 @@ Run `--dry-run` first to confirm which package will be used:
 ```console
 $ sudo ./fabot-install.sh --dry-run
 arch=amd64
-version=1.2.0-alpha.5
-apply=.../fpkg/fabot-system-full_1.2.0-alpha.5_amd64.fpkg
+version=1.2.0-beta.2
+apply=.../fpkg/fabot-system-full_1.2.0-beta.2_amd64.fpkg
 ```
 
 ## First start

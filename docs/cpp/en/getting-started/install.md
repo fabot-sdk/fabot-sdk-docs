@@ -33,7 +33,7 @@ The C++ SDK is not part of the robot system package, and the `fabot sdk` command
 After unpacking, the archive root holds `include/`, `lib/`, `fabot_sdk_install.sh` and `fabot_sdk_uninstall.sh`. Run the installer:
 
 ```console
-$ unzip fabot-sdk-cpp_1.2.0-alpha.5_amd64.zip -d fabot-sdk-cpp
+$ unzip fabot-sdk-cpp_1.2.0-beta.2_amd64.zip -d fabot-sdk-cpp
 $ cd fabot-sdk-cpp
 $ sudo ./fabot_sdk_install.sh
 ```
@@ -111,7 +111,7 @@ int main()
 
 If it compiles and prints the version, the headers, library and CMake package are all in place. `Robot::mock()` opens no transport, so no robot is needed.
 
-`Robot::sdk_version()` reads `FABOT_SDK_VERSION` from the generated `<fabot/version.hpp>`; it shares its source with the Python `fabot.__version__` and `robot.sdk_version`, so all three report the product version (for example `1.2.0-alpha.5`).
+`Robot::sdk_version()` reads `FABOT_SDK_VERSION` from the generated `<fabot/version.hpp>`; it shares its source with the Python `fabot.__version__` and `robot.sdk_version`, so all three report the product version (for example `1.2.0-beta.2`).
 
 ## Library version and SONAME
 
@@ -119,7 +119,7 @@ The `libfabot_sdk.so` file name and SONAME follow the product version:
 
 | Product version | File name | SONAME |
 |-----------------|-----------|--------|
-| `1.2.0-alpha.5` | `libfabot_sdk.so.1.2.0` | `libfabot_sdk.so.1` |
+| `1.2.0-beta.2` | `libfabot_sdk.so.1.2.0` | `libfabot_sdk.so.1` |
 | `1.2.3` | `libfabot_sdk.so.1.2.3` | `libfabot_sdk.so.1` |
 
 An upgrade inside the same MAJOR keeps the link-time SONAME, so swapping the library at runtime needs no rebuild. The full version string lives only in `<fabot/version.hpp>`; `ls lib/` cannot show the pre-release number.

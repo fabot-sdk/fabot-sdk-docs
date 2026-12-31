@@ -86,8 +86,8 @@ target = WholeBodyJointTarget(
 )
 robot.motion.move_joint(target, mode=TimingMode.DURATION, duration=3.0).wait(timeout=60.0)
 
-# 全身位姿伺服（短周期）；空串 end_frame 走原请求
-# robot.motion.servo_pose(left_arm=left_pose, right_arm=right_pose, body=body_pose, end_frame="tool_tip")
+# 全身位姿伺服（短周期）；两侧末端留空时走原请求
+# robot.motion.servo_pose(left_arm=left_pose, right_arm=right_pose, body=body_pose, left_end_frame="left_tip", right_end_frame="right_tip")
 ```
 
 ## 读取一次全身关节并订阅流

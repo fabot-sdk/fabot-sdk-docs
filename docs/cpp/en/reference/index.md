@@ -141,6 +141,6 @@ Shared Proxy members are folded into a disclosure, not repeated under every meth
 
 ## Documented SDK baseline
 
-This site documents **fabot-sdk 1.2.0-alpha.5**. When a page and your installed package disagree, the installed headers win: `Robot::sdk_version()` and `FABOT_SDK_VERSION` in `<fabot/version.hpp>` report the actual version.
+This site documents **fabot-sdk 1.2.0-beta.2**. When a page and your installed package disagree, the installed headers win: `Robot::sdk_version()` and `FABOT_SDK_VERSION` in `<fabot/version.hpp>` report the actual version.
 
 After adding or changing an interface, run `npm run check:api:cpp` to verify that every heading name in the docs really exists in the generated headers.

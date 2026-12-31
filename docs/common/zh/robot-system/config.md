@@ -2,7 +2,7 @@
 title: 机器人系统配置
 status: draft
 owner: fabot-core
-updated: 2026-12-30
+updated: 2026-12-31
 ---
 
 # 机器人系统配置
@@ -41,9 +41,10 @@ data/config/current/
 ├── robot_spec.yaml                          # 可选：整机身份与坐标系补充
 ├── robot_config.yaml                        # 可选：服务与能力的接线覆盖
 ├── environments/fabot_env_ros2/communication.yaml
-├── services/fabot_ocs2/launch.yaml
+├── services/fabot_ocs2/{launch,tuning}.yaml
 ├── services/fabot_obs_collector/obs.yaml
 ├── services/fabot_ros2/node.yaml
+├── skills/fabot_vr_teleop/{pico,preset}.yaml
 ├── slots/lift/config/fabot_lift_leadshine/{can,mechanics}.yaml
 ├── slots/head_camera/config/fabot_camera_orbbec/{camera,video}.yaml
 ├── slots/chassis/config/fabot_chassis/{network,motion}.yaml
@@ -121,7 +122,7 @@ $ fabot start           # 新装后业务空闲时，按当前配置启动业务
 - 身体 CAN 接口只在机型描述声明了它时出现，S2 这类写死 `can0` 的机型不显示；
 - 末端驱动决定显示串口还是末端 CAN；`usb` / `usb_rs485` 用串口，`usb_can` 用末端 CAN。
 
-保存后重启运控生效。用 `fabot unit status fabot_ocs2` 核对影响范围，确认安全后执行 `fabot unit restart fabot_ocs2`。
+保存后重启运控生效：在业务运行时可用 `fabot motion stop`（如有下游依赖核对后加 `--cascade`）与 `fabot motion start`（缺少上游依赖时加 `--with-deps`），或用 `fabot unit status fabot_ocs2` 核对影响范围后执行 `fabot unit restart fabot_ocs2`。受管启动时，运控参数按「机型预设 → 本机差异 `robot.local.yaml` → 机型覆盖档 → 已应用的 `fabot_ocs2.tuning` 场景调参」顺序合并，数组与标量以后一层为准。
 
 :::warning CAN 与串口要事先准备好
 CAN 接口必须已经由系统拉起，适配器只使用接口、不负责设置波特率。串口建议用 `/dev/serial/by-id/...` 这类固定名字，避免 USB 重新枚举后 `/dev/ttyUSB0` 换了设备。

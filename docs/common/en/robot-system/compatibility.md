@@ -22,11 +22,11 @@ Interfaces, error codes, and behavior follow the installed `fabot-sdk` type hint
 
 ## Version this documentation covers
 
-This site (`main`) documents **1.2.0-alpha.5**. Compare it against `fabot.__version__` / `robot.sdk_version`; when they differ, the installed package wins.
+This site (`main`) documents **1.2.0-beta.2**. Compare it against `fabot.__version__` / `robot.sdk_version`; when they differ, the installed package wins.
 
-The "latest" entry in the top-bar version dropdown comes from the site's `package.json` at build time, which is why it reads `v1.2.0-alpha.5(latest)`. `1.2.0-alpha.5` is a pre-release; builds carrying a `-dev` / `-alpha` / `-beta` / `-rc` suffix are meant for integration and validation work rather than production as-is.
+The "latest" entry in the top-bar version dropdown comes from the site's `package.json` at build time, which is why it reads `v1.2.0-beta.2(latest)`. `1.2.0-beta.2` is a pre-release; builds carrying a `-dev` / `-alpha` / `-beta` / `-rc` suffix are meant for integration and validation work rather than production as-is.
 
-> This site also covers development APIs added after alpha.5. Check the changelog before using them with alpha.5.
+> This site also covers development APIs added after beta.2. Check the changelog before using them with beta.2.
 
 ## Reading a version number
 

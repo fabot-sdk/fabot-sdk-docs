@@ -46,9 +46,10 @@ flowchart LR
   - `ImpedanceMode.DISABLED` 回到刚性位置控制；`LOW` 与 `HIGH` 的回读和增益行为取决于驱动。请先调用 `get_impedance_state()`。
 - **坐标系与单位**：
   - `frame_id` 空串 `""` 缺省槽位基准，属性 `base_frame` 的缺省名是 `arm_base`。
-  - `end_frame` 空串缺省当前工具 TCP，无工具时为法兰。
+  - `get_pose`、`servo_pose`、`move_pose`、`move_pose_path` 与 `move_pose_arc_by_points` 分别用 `left_end_frame` / `right_end_frame` 指定左右末端（1.2.0-beta.2 之后将原共享 `end_frame` 拆为分侧参数，升级时须先升级服务端）；某侧留空时使用该侧活动 TCP，未设置时取本侧法兰。需要法兰读数时显式传 `left_end_frame="left_eef", right_end_frame="right_eef"`。
+  - `move_pose_relative` 与 `move_pose_arc_by_center` 仅支持本侧法兰（留空或传 `left_eef` / `right_eef`），传入其他末端会报 `NotSupported`。
   - 位置 **米**，关节角 **弧度**，线速度 **m/s**，角速度 **rad/s**，线加速度 **m/s²**，角加速度 **rad/s²**，时长 **秒**（`timeout_ms` 为毫秒）。
-  - 姿态到位容差 `pose_orientation_tolerance` 取 `1 - |dot(q, q_target)|`，不是弧度。
+  - 姿态到位容差 `pose_orientation_tolerance` 为旋转角，单位 **弧度**（缺省 `0.635` rad）。
 - **时序模式（`TimingMode`）**：`DEFAULT` 沿用槽位限值与 `get_default_duration()`；`DURATION` 要求 `duration > 0`；`VELOCITY` 要求 `velocity > 0`，`acceleration` / `jerk` 可选，求解结果是时间下界。
 - 伺服命令按帧申请 `arms` 资源，回执只表示发令结果。查询不占用该资源。
 
@@ -155,16 +156,17 @@ get_joint(*, timeout_ms: int = 1000) -> DualJointState
 
 <ApiMetaBar kind="command" timeout="1000 ms" />
 
-读取左右末端在指定参考系下的位姿。
+读取左右末端在指定参考系下的位姿。两侧都必须已有反馈，任一侧尚无反馈时返回 `NotReady`。需要沿用旧版法兰读数时，显式传入 `left_end_frame="left_eef"`、`right_end_frame="right_eef"`。
 
 ```python
-get_pose(*, frame_id: str = "", end_frame: str = "", timeout_ms: int = 1000) -> DualPose
+get_pose(*, frame_id: str = "", left_end_frame: str = "", right_end_frame: str = "", timeout_ms: int = 1000) -> DualPose
 ```
 
 | 参数 | 类型 | 必填 / 默认 | 说明 |
 |------|------|-------------|------|
 | `frame_id` | `str` | `""` | 参考坐标系；空串为槽位基准（`base_frame`，缺省 `arm_base`） |
-| `end_frame` | `str` | `""` | 受控末端；空串为当前工具 TCP，无工具时为法兰 |
+| `left_end_frame` | `str` | `""` | 左臂受控末端；空串为左臂活动 TCP，未设置时取左臂法兰 |
+| `right_end_frame` | `str` | `""` | 右臂受控末端；空串为右臂活动 TCP，未设置时取右臂法兰 |
 | `timeout_ms` | `int` | `1000` | 调用超时（毫秒） |
 
 **返回**：[`DualPose`](#dualpose)
@@ -323,7 +325,7 @@ set_arrival_thresholds(
 |------|------|-------------|------|
 | `joint_tolerance` | `float` | `0.02` | 关节到位容差（弧度）；须为有限正数 |
 | `pose_position_tolerance` | `float` | `0.02` | 末端位置容差（米）；须为有限正数 |
-| `pose_orientation_tolerance` | `float` | `0.635` | 姿态容差，取 `1 - \|dot(q, q_target)\|`，不是弧度 |
+| `pose_orientation_tolerance` | `float` | `0.635` | 姿态容差（旋转角，弧度；`0.635` rad 对应旧版 `1 - \|dot\|` 缺省 `0.05`） |
 | `wait_timeout` | `float` | `5.0` | 轨迹名义时长之上的到位等待上限（秒） |
 | `timeout_ms` | `int` | `1000` | 调用超时（毫秒） |
 
@@ -366,17 +368,18 @@ set_cartesian_impedance(*, stiffness: list[float], timeout_ms: int = 7000) -> li
 
 <ApiMetaBar kind="command" timeout="1000 ms" />
 
-`left` / `right` 都是关键字参数。返回实际生效的成对位姿。
+`left` / `right` 都是关键字参数。返回控制基座下的双臂法兰位姿。两侧末端均留空时发送原请求；任一侧非空时使用分侧扩展请求，旧服务端会拒绝且 SDK 不降级重发。
 
 ```python
-servo_pose(*, left: Pose3d, right: Pose3d, end_frame: str = "", timeout_ms: int = 1000) -> DualPose
+servo_pose(*, left: Pose3d, right: Pose3d, left_end_frame: str = "", right_end_frame: str = "", timeout_ms: int = 1000) -> DualPose
 ```
 
 | 参数 | 类型 | 必填 / 默认 | 说明 |
 |------|------|-------------|------|
 | `left` | [`Pose3d`](./types.md) | <ApiBadge kind="required" /> | 左臂目标位姿 |
 | `right` | [`Pose3d`](./types.md) | <ApiBadge kind="required" /> | 右臂目标位姿 |
-| `end_frame` | `str` | `""` | 左右臂共用的受控末端；空串发送原请求，缺省按侧选取 TCP |
+| `left_end_frame` | `str` | `""` | 左臂受控末端；空串为左臂活动 TCP 或法兰 |
+| `right_end_frame` | `str` | `""` | 右臂受控末端；空串为右臂活动 TCP 或法兰 |
 | `timeout_ms` | `int` | `1000` | 调用超时（毫秒） |
 
 **返回**：[`DualPose`](#dualpose)
@@ -468,7 +471,8 @@ move_joint_path(
 move_pose(
     target: DualPose,
     *,
-    end_frame: str = "",
+    left_end_frame: str = "",
+    right_end_frame: str = "",
     position_tolerance: float = 0.0,
     orientation_tolerance: float = 0.0,
     duration: float = 0.0,
@@ -487,9 +491,9 @@ move_pose(
 | 特有参数 | 类型 | 必填 / 默认 | 说明 |
 |----------|------|-------------|------|
 | `target` | [`DualPose`](#dualpose) | <ApiBadge kind="required" /> | 左右绝对目标位姿 |
-| `end_frame` | `str` | `""` | 受控末端；空串为当前 TCP 或法兰 |
+| `left_end_frame` / `right_end_frame` | `str` | `""` | 左右臂受控末端；空串为本侧活动 TCP 或法兰 |
 | `position_tolerance` | `float` | `0.0` | 位置容差（米）；`0` 沿用缺省 |
-| `orientation_tolerance` | `float` | `0.0` | 姿态容差（`1 - \|dot\|`）；`0` 沿用缺省 |
+| `orientation_tolerance` | `float` | `0.0` | 姿态容差（弧度）；`0` 沿用缺省 |
 | `left_position_tolerance` / `left_orientation_tolerance` / `right_position_tolerance` / `right_orientation_tolerance` | `float` | `0.0` | 单侧到位容差。`0` 沿用上方共用值。分侧姿态是转角，单位弧度 |
 
 **返回**：`MovePoseOperation`
@@ -498,13 +502,14 @@ move_pose(
 
 <ApiMetaBar kind="operation" resource="arms · queue" cancellable />
 
-`target` 的左右位姿是相对当前末端的增量。其余参数与 [`move_pose`](#move_pose) 相同。`COUPLED` 下仍保持切入耦合时锁定的左右相对关系。
+`target` 的左右位姿是相对当前末端的增量。仅支持本侧法兰（`left_end_frame` / `right_end_frame` 留空或传 `left_eef` / `right_eef`，其他值在发令前报 `NotSupported`）。其余参数与 [`move_pose`](#move_pose) 相同。`COUPLED` 下仍保持切入耦合时锁定的左右相对关系。
 
 ```python
 move_pose_relative(
     target: DualPose,
     *,
-    end_frame: str = "",
+    left_end_frame: str = "",
+    right_end_frame: str = "",
     position_tolerance: float = 0.0,
     orientation_tolerance: float = 0.0,
     duration: float = 0.0,
@@ -532,7 +537,8 @@ move_pose_relative(
 move_pose_path(
     waypoints: list[DualPose],
     *,
-    end_frame: str = "",
+    left_end_frame: str = "",
+    right_end_frame: str = "",
     position_tolerance: float = 0.0,
     orientation_tolerance: float = 0.0,
     duration: float = 0.0,
@@ -551,7 +557,7 @@ move_pose_path(
 | 特有参数 | 类型 | 必填 / 默认 | 说明 |
 |----------|------|-------------|------|
 | `waypoints` | `list[DualPose]` | <ApiBadge kind="required" /> | 末端路点，至少 2 个。元素见 [`DualPose`](#dualpose) |
-| `end_frame` / `position_tolerance` / `orientation_tolerance` | `str` / `float` | `""` / `0.0` / `0.0` | 同 [`move_pose`](#move_pose)，含分侧容差 |
+| `left_end_frame` / `right_end_frame` / `position_tolerance` / `orientation_tolerance` | `str` / `float` | `""` / `0.0` / `0.0` | 同 [`move_pose`](#move_pose)，含分侧容差 |
 
 **返回**：`MovePosePathOperation`
 
@@ -589,7 +595,8 @@ move_circle_ik(target: DualIkCircle, *, duration: float = 3.0, time_mode: bool =
 move_pose_arc_by_points(
     target: DualPoseArcByPoints,
     *,
-    end_frame: str = "",
+    left_end_frame: str = "",
+    right_end_frame: str = "",
     position_tolerance: float = 0.0,
     orientation_tolerance: float = 0.0,
     duration: float = 0.0,
@@ -608,13 +615,13 @@ move_pose_arc_by_points(
 | 特有参数 | 类型 | 必填 / 默认 | 说明 |
 |----------|------|-------------|------|
 | `target` | [`DualPoseArcByPoints`](#dualposearcbypoints) | <ApiBadge kind="required" /> | 左右圆弧（`via` + `end`） |
-| `end_frame` / `position_tolerance` / `orientation_tolerance` | `str` / `float` | `""` / `0.0` / `0.0` | 同 [`move_pose`](#move_pose)，含分侧容差 |
+| `left_end_frame` / `right_end_frame` / `position_tolerance` / `orientation_tolerance` | `str` / `float` | `""` / `0.0` / `0.0` | 同 [`move_pose`](#move_pose)，含分侧容差 |
 
 **返回**：`MovePoseArcByPointsOperation`
 
 #### move_pose_arc_by_center
 
-要求最近 0.5 秒内收到双臂位姿反馈，即使一侧保持不动也要检查该侧。运动侧起点不能位于旋转轴上。省略 `end_orientation` 时沿用下发前的起点姿态。
+要求最近 0.5 秒内收到双臂位姿反馈，即使一侧保持不动也要检查该侧。运动侧起点不能位于旋转轴上。省略 `end_orientation` 时沿用下发前的起点姿态。运动侧末端仅支持本侧法兰（留空或传 `left_eef` / `right_eef`），其他值在发令前报 `NotSupported`。
 
 <ApiMetaBar kind="operation" resource="arms · queue" cancellable />
 
@@ -624,7 +631,8 @@ move_pose_arc_by_points(
 move_pose_arc_by_center(
     target: DualPoseArcByCenter,
     *,
-    end_frame: str = "",
+    left_end_frame: str = "",
+    right_end_frame: str = "",
     position_tolerance: float = 0.0,
     orientation_tolerance: float = 0.0,
     duration: float = 0.0,
@@ -643,7 +651,7 @@ move_pose_arc_by_center(
 | 特有参数 | 类型 | 必填 / 默认 | 说明 |
 |----------|------|-------------|------|
 | `target` | [`DualPoseArcByCenter`](#dualposearcbycenter) | <ApiBadge kind="required" /> | 左右圆心圆弧 |
-| `end_frame` / `position_tolerance` / `orientation_tolerance` | `str` / `float` | `""` / `0.0` / `0.0` | 同 [`move_pose`](#move_pose)，含分侧容差 |
+| `left_end_frame` / `right_end_frame` / `position_tolerance` / `orientation_tolerance` | `str` / `float` | `""` / `0.0` / `0.0` | 末端仅支持本侧法兰；容差同 [`move_pose`](#move_pose) |
 
 **返回**：`MovePoseArcByCenterOperation`
 
@@ -651,7 +659,7 @@ move_pose_arc_by_center(
 
 #### servo_joint
 
-1.2.0-alpha.5 · 发送一帧关节目标。首帧检查模式和伺服参数，连续帧复用当前模式。停发后系统请求 HOLD 并恢复插值参数。返回值只确认已发令，到达情况需另查反馈。
+1.2.0-alpha.5 · 发送一帧关节目标（需支持关节伺服的后端）。首帧检查模式和伺服参数，连续帧复用当前模式。停发后系统请求 HOLD 并恢复插值参数。返回值只确认已发令，到达情况需另查反馈。
 
 ```python
 servo_joint(*, left: JointPositions, right: JointPositions, timeout_ms: int = 3000) -> DualJoints
@@ -661,7 +669,7 @@ servo_joint(*, left: JointPositions, right: JointPositions, timeout_ms: int = 30
 
 #### get_target_pose
 
-1.2.0-alpha.5 之后的开发版本 · 读取控制器最近发布的目标位姿。实测位姿用 `get_pose()` 查询。目标没有请求编号，不能据此识别发送者或确认到达。
+1.2.0-beta.1 · 读取控制器最近发布的目标位姿。实测位姿用 `get_pose()` 查询。目标没有请求编号，不能据此识别发送者或确认到达。
 
 ```python
 get_target_pose(*, timeout_ms: int = 1000) -> DualPose
@@ -669,7 +677,7 @@ get_target_pose(*, timeout_ms: int = 1000) -> DualPose
 
 #### get_impedance_state
 
-1.2.0-alpha.5 之后的开发版本 · 查询驱动、原始模式、双臂共享标志及可用的刚度和阻尼。先核对能力标志再选模式。Marvin 的 `JOINT` 保留增益，`LOW` 和 `HIGH` 改前三项刚度。Marvin 的七项笛卡尔增益与络石的六维刚度不能互换。
+1.2.0-beta.1 · 查询驱动、原始模式、双臂共享标志及可用的刚度和阻尼。先核对能力标志再选模式。Marvin 的 `JOINT` 保留增益，`LOW` 和 `HIGH` 改前三项刚度；`CARTESIAN`、`PD` 与 `MARVIN_CARTESIAN` 分别要求对应驱动支持相应能力标志。Marvin 的七项笛卡尔增益与络石的六维刚度不能互换。
 
 ```python
 get_impedance_state(*, timeout_ms: int = 3000) -> ImpedanceState
@@ -786,7 +794,7 @@ with robot.arms.joint(qos_profile="latest") as ch:
 |------|------|------|------|
 | `joint_tolerance` | `float` | `0.02` | 关节到位容差（弧度）；须为有限正数 |
 | `pose_position_tolerance` | `float` | `0.02` | 末端位置容差（米）；须为有限正数 |
-| `pose_orientation_tolerance` | `float` | `0.635` | 姿态容差，取 `1 - \|dot(q, q_target)\|`，不是弧度 |
+| `pose_orientation_tolerance` | `float` | `0.635` | 姿态容差（旋转角，弧度；`0.635` rad 对应旧版 `1 - \|dot\|` 缺省 `0.05`） |
 | `wait_timeout` | `float` | `5.0` | 运动时长之上的到位等待上限（秒） |
 
 `set_arrival_thresholds()` 直接返回该结构，没有单独的 Applied 包装。

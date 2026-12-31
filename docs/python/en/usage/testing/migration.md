@@ -9,6 +9,12 @@ updated: 2026-12-31
 
 1.1.0 is a breaking release: the state model, fault structure, method names and config surface all changed. This page gives the old→new mapping, three worked conversions, and a checklist you can grep for. Version semantics and upgrade steps are in [Version Compatibility](../../../robot-system/compatibility.md).
 
+## After 1.2.0-beta.2
+
+- **Per-side end frames on dual-arm & whole-body calls (breaking)**: Upgrade the server first, then replace shared `end_frame` with `left_end_frame` and `right_end_frame` on `arms` (`get_pose`, `servo_pose`, `move_pose`, `move_pose_relative`, `move_pose_path`, `move_pose_arc_by_points`, `move_pose_arc_by_center`) and `motion` (`servo_pose`, `move_pose`). Pass the same name on both sides when sharing a frame. Older servers reject the new requests and the SDK does not fall back.
+- **`arms.get_pose()` defaults and feedback checks**: Now defaults to each arm's active TCP (falling back to flange). Pass `left_end_frame="left_eef", right_end_frame="right_eef"` when flange readings are needed. Missing feedback on either arm returns `NotReady`. `arms.move_pose_relative` and `arms.move_pose_arc_by_center` accept flanges only (`NotSupported` for other frames).
+- **Joystick skill 1.3 (1.2.0-beta.1)**: Zero-argument `start()` still works and adds optional `temporary_binding`; when constructing a request explicitly, replace `fabot.types.Empty` with `fabot.joystick_teleop.StartOptions`.
+
 ## Since 1.2.0-alpha.4
 
 - Remove `fabot_camera_sync` from deployments and scenarios. Keep cameras streaming and switch to [FrameAlign](../../reference/skills/frame_align.md) `capture` or `bundles`. Remove old views and recording profiles. Use `list_sources()` and `sources_json`.
@@ -16,7 +22,7 @@ updated: 2026-12-31
 
 ## From the 1.1.0 docs to the current development line
 
-The current development line (site version 1.2.0-alpha.5) renames another set of names relative to the 1.1.0 docs. The table is the breaking renames. Additions such as `info`, `urdf`, `frame_align`, `host` and `tf` are in the [changelog](../../changelog.md). Samples in the 1.0.x to 1.1.0 sections below still use the 1.1.0 names; apply this table again when moving onto the current line.
+The current development line (site version 1.2.0-beta.2) renames another set of names relative to the 1.1.0 docs. The table is the breaking renames. Additions such as `info`, `urdf`, `frame_align`, `host` and `tf` are in the [changelog](../../changelog.md). Samples in the 1.0.x to 1.1.0 sections below still use the 1.1.0 names; apply this table again when moving onto the current line.
 
 | 1.1.0 docs | Current development line |
 |------------|--------------------------|

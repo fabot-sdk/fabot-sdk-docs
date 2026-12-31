@@ -456,7 +456,7 @@ move_pose(
 
 #### servo_joint
 
-1.2.0-alpha.5 · 发送一帧关节目标。首帧检查模式和伺服参数，连续帧复用当前模式。停发后系统请求 HOLD 并恢复插值参数。返回值只确认已发令，到达情况需另查反馈。
+1.2.0-alpha.5 · 发送一帧关节目标（需支持关节伺服的后端）。首帧检查模式和伺服参数，连续帧复用当前模式。停发后系统请求 HOLD 并恢复插值参数。返回值只确认已发令，到达情况需另查反馈。
 
 ```python
 servo_joint(positions: list[float], *, timeout_ms: int = 3000) -> list[float]
@@ -466,7 +466,7 @@ servo_joint(positions: list[float], *, timeout_ms: int = 3000) -> list[float]
 
 #### get_target_pose
 
-1.2.0-alpha.5 之后的开发版本 · 读取控制器最近发布的目标位姿。实测位姿用 `get_pose()` 查询。目标没有请求编号，不能据此识别发送者或确认到达。
+1.2.0-beta.1 · 读取控制器最近发布的目标位姿。实测位姿用 `get_pose()` 查询。目标没有请求编号，不能据此识别发送者或确认到达。
 
 ```python
 get_target_pose(*, timeout_ms: int = 1000) -> Pose3d
@@ -474,7 +474,7 @@ get_target_pose(*, timeout_ms: int = 1000) -> Pose3d
 
 #### servo_pose_direct
 
-1.2.0-alpha.5 之后的开发版本 · 直接发送头部位姿目标。需要插值时使用 `servo_pose`。
+1.2.0-beta.1 · 直接发送头部位姿目标（需支持头部直发的全身后端，只接受无时间戳、`base_footprint` 下的 `head_link2`）。需要插值时使用 `servo_pose`。
 
 ```python
 servo_pose_direct(target: Pose3d | None = None, *, x: float = 0.0, y: float = 0.0, z: float = 0.0, qx: float = 0.0, qy: float = 0.0, qz: float = 0.0, qw: float = 1.0, frame_id: str = "", stamp_ns: int = 0, timeout_ms: int = 1000) -> Pose3d

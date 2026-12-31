@@ -42,7 +42,7 @@ flowchart LR
 - **Timing**: `TimingMode::DEFAULT` uses the slot limits and the default duration. `DURATION` requires `duration > 0`. `VELOCITY` requires `velocity > 0` (rad/s for joints, linear m/s for poses). `wait_timeout` is extra arrival wait after the trajectory, in seconds; `0` keeps the default.
 - **Units and pointers**: joint angles are radians and positions are meters. Command timeouts are `std::chrono::milliseconds`. A null part pointer keeps that part's current joint angles. Test pointers before use.
 - **Overloads**: every Command has a convenience overload and a request overload. The five Operations **accept only a request**. Handles expose `id()` / `get()` / `cancel()` / `on_event()` and no blocking wait. This proxy has no `get_joints`.
-- **Observation**: `WbcState::head_mode` stays `DISABLE` when head mode is not observed. `home_joint_reference_enabled` and `head_midpoint_gaze_active` report the current whole-body switches. Center-of-mass coordinates are in `base_footprint`, in meters. An empty `end_frame` on `servo_pose` sends the original request.
+- **Observation**: `WbcState::head_mode` stays `DISABLE` when head mode is not observed. `home_joint_reference_enabled` and `head_midpoint_gaze_active` report the current whole-body switches. Center-of-mass coordinates are in `base_footprint`, in meters. `servo_pose` and `move_pose` take per-side `left_end_frame` and `right_end_frame` for the arms (split from the former shared `end_frame` after 1.2.0-beta.2; upgrade the server first), while the body always controls `body_link4`. When both end frames on `servo_pose` are empty, the original request is sent.
 
 ## Quick Start
 
@@ -110,7 +110,7 @@ int main() {
 | [`move_preset`](#move_preset) | <ApiBadge kind="operation" /> | `60 s` | `motion_controller` | Request type `Preset` |
 | [`move_joint`](#move_joint) | <ApiBadge kind="operation" /> | `60 s` | `motion_controller` | Request type `JointMove` |
 | [`move_joint_path`](#move_joint_path) | <ApiBadge kind="operation" /> | `60 s` | `motion_controller` | Request type `JointPath`, at least 2 waypoints |
-| [`move_pose`](#move_pose) | <ApiBadge kind="operation" /> | `60 s` | `motion_controller` | Request type `PoseMove` |
+| [`move_pose`](#move_pose) | <ApiBadge kind="operation" /> | `60 s` | `motion_controller` | Request type `PoseMoveBySide` |
 | [`joint`](#joint) / [`wbc_state`](#wbc_state) / [`center_of_mass`](#center_of_mass) | <ApiBadge kind="channel" /> | — | — | Joint, control-state, and center-of-mass streams |
 | [`fault_changed`](#events) / [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | — | Fault set and lifecycle |
 | [`servo_joint`](#servo_joint) | <ApiBadge kind="command" /> | `3000 ms` | `motion_controller` | Send one joint target |
@@ -283,9 +283,9 @@ Eight scalar accessors share one dual-overload pattern. The default timeout is *
 
 #### servo_pose
 
-<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="4 overloads" />
 
-Servo commands acquire `motion_controller` for each frame. The response acknowledges dispatch. Queries do not take this resource.
+Servo commands acquire `motion_controller` for each frame. The response returns the original target while the controller receives the folded poses. Queries do not take this resource. Pass both `left_end_frame` and `right_end_frame` when specifying end frames (`""` uses that side's default TCP or flange; the body always controls `body_link4`). When both are omitted or empty, the original `WholeBodyPoseTarget` is sent; specifying either side sends `WholeBodyPoseServoBySide`, which older servers reject without fallback. `servo_pose(request, {})` still treats `{}` as the timeout; when end frames are given, the timeout comes after both strings.
 
 ```cpp
 [[nodiscard]] ::fabot::motion::WholeBodyPoseTarget servo_pose(
@@ -298,17 +298,17 @@ Servo commands acquire `motion_controller` for each frame. The response acknowle
     std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
 [[nodiscard]] ::fabot::motion::WholeBodyPoseTarget servo_pose(
     const ::fabot::motion::WholeBodyPoseTarget& request,
-    const std::string& end_frame,
-    std::chrono::milliseconds timeout) const;
+    const std::string& left_end_frame,
+    const std::string& right_end_frame,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
 [[nodiscard]] ::fabot::motion::WholeBodyPoseTarget servo_pose(
     const ::fabot::types::Pose3d& left_arm,
     const ::fabot::types::Pose3d& right_arm,
     const ::fabot::types::Pose3d& body,
-    const std::string& end_frame,
-    std::chrono::milliseconds timeout) const;
+    const std::string& left_end_frame,
+    const std::string& right_end_frame,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
 ```
-
-An empty `end_frame` sends the original request. `servo_pose(request, {})` still treats `{}` as the timeout. When an end frame is given, the timeout comes after it.
 
 ### Whole-Body Motion
 
@@ -372,17 +372,17 @@ Joint waypoint sequence. The request is [`JointPath`](#jointpath). Provide at le
 
 <ApiMetaBar kind="operation" timeout="60 s" resource="motion_controller · queue" cancellable />
 
-Whole-body end-effector motion. The request is [`PoseMove`](#posemove). An empty `end_frame` selects the current TCP, or the flange when no tool is mounted.
+Whole-body end-effector motion. The request is [`PoseMoveBySide`](#posemovebyside). Empty `left_end_frame` / `right_end_frame` select each arm's active TCP or flange; the body always controls `body_link4`.
 
 ```cpp
-[[nodiscard]] MovePoseOperation move_pose(const ::fabot::motion::PoseMove& request) const;
+[[nodiscard]] MovePoseOperation move_pose(const ::fabot::motion::PoseMoveBySide& request) const;
 ```
 
 ### Controller targets and motion
 
 #### servo_joint
 
-1.2.0-alpha.5 · Send one joint target. The first frame checks mode and servo settings. Subsequent frames reuse the mode. When updates stop, the system requests HOLD and restores interpolation settings. Verify arrival separately from the command acknowledgment.
+1.2.0-alpha.5 · Send one joint target (requires a servo-capable whole-body backend with all four chains ready). The first frame checks mode and servo settings. Subsequent frames reuse the mode. When updates stop, the system requests HOLD and restores interpolation settings. Verify arrival separately from the command acknowledgment.
 
 ```cpp
 [[nodiscard]] ::fabot::motion::WholeBodyJointTarget servo_joint(
@@ -393,7 +393,7 @@ Pair `names` with `positions` from the same `get_joint()` sample for each chain.
 
 #### get_base_target_pose
 
-Development builds after 1.2.0-alpha.5 · Read the whole-body controller’s base pose target. Use feedback for the measured position.
+1.2.0-beta.1 · Read the whole-body controller’s base pose target. Use feedback for the measured position.
 
 ```cpp
 [[nodiscard]] ::fabot::types::Pose3d get_base_target_pose(
@@ -402,7 +402,7 @@ Development builds after 1.2.0-alpha.5 · Read the whole-body controller’s bas
 
 #### set_base_mode
 
-Development builds after 1.2.0-alpha.5 · Set the whole-body controller base mode. `BaseState` distinguishes `LOCKED`, `UNLOCKED` and `TRACKING`. `UNKNOWN` indicates missing state information.
+1.2.0-beta.1 · Set the whole-body controller base mode (requires WBC capability feedback with mobile base support, confirmed OCS2, and live joint feedback). `BaseState` distinguishes `LOCKED`, `UNLOCKED`, and `TRACKING`. `UNKNOWN` is read-only.
 
 ```cpp
 [[nodiscard]] ::fabot::motion::BaseState set_base_mode(
@@ -411,7 +411,7 @@ Development builds after 1.2.0-alpha.5 · Set the whole-body controller base mod
 
 #### servo_base_pose
 
-Development builds after 1.2.0-alpha.5 · Send a base pose to the whole-body controller. Chassis velocity commands use a separate interface.
+1.2.0-beta.1 · Send a base pose to the whole-body controller (also requires `BASE_TRACK` / `base_tracking_enabled`). Chassis velocity commands use a separate interface.
 
 ```cpp
 [[nodiscard]] ::fabot::types::Pose3d servo_base_pose(
@@ -420,7 +420,7 @@ Development builds after 1.2.0-alpha.5 · Send a base pose to the whole-body con
 
 #### move_joint_trajectory
 
-Development builds after 1.2.0-alpha.5 · Execute a named joint trajectory. Motion runtime 1.6.37 requires one controller and at least two `JointWaypoint` entries. Names must be unique. Order positions and per-axis limits by those names. Completion requires execution success and two fresh samples within endpoint tolerance.
+1.2.0-beta.1 · Execute a named joint trajectory (gated by backend capabilities; check `get_active_stack().supports_joint_trajectory`). Requires one controller and at least two `JointWaypoint` entries. Names must be unique. Order positions and per-axis limits by those names. Completion requires execution success and two fresh samples within endpoint tolerance.
 
 ```cpp
 [[nodiscard]] MoveJointTrajectoryOperation move_joint_trajectory(
@@ -587,6 +587,7 @@ A null pointer keeps that part's current joint angles during the motion.
 | `stamp_ns` | `uint64_t` | `0` | Timestamp in nanoseconds |
 | `home_joint_reference_enabled` | `bool` | `false` | Whether the Home joint reference is on |
 | `head_midpoint_gaze_active` | `bool` | `false` | Whether head midpoint gaze is active |
+| `base_mode` | `BaseState` | `UNKNOWN` | Whole-body controller base mode |
 
 ### ControlOwner
 
@@ -601,6 +602,7 @@ When `available=false`, `idle` cannot rule out other control sources.
 | `accepted_seq` / `sent_seq` | `uint64_t` | `0` | Accepted and sent sequence numbers |
 | `stop_confirmed` | `bool` | `false` | Whether stop is confirmed |
 | `reason` | `std::string` | `""` | Current reason |
+| `available` | `bool` | `false` | Whether the controller arbitrates command ownership |
 
 ### StackInfo
 
@@ -611,6 +613,9 @@ When `available=false`, `idle` cannot rule out other control sources.
 | `controller_namespace` | `std::string` | `""` | Controller namespace |
 | `spawn` | `std::string` | `""` | How the stack is started |
 | `hardware` | `std::string` | `""` | Hardware identifier |
+| `supports_move_preset` | `bool` | `false` | Whether `move_preset` is supported by this backend |
+| `supports_direct_head_pose` | `bool` | `false` | Whether direct head pose servo is supported |
+| `supports_joint_trajectory` | `bool` | `false` | Whether `move_joint_trajectory` is supported |
 
 ### WbcCapabilities
 
@@ -625,6 +630,9 @@ When `available=false`, `idle` cannot rule out other control sources.
 | `head_tracking_ee_enabled` | `bool` | `false` | Whether the head tracks the end effector |
 | `has_home_joint_reference` | `bool` | `false` | Whether the Home joint reference is available |
 | `head_midpoint_gaze_enabled` | `bool` | `false` | Whether head midpoint gaze is available |
+| `has_mobile_base` | `bool` | `false` | Whether a mobile base is present |
+| `base_tracking_enabled` | `bool` | `false` | Whether base tracking is enabled |
+| `has_holonomic_base` | `bool` | `false` | Whether the base is holonomic |
 
 ### CenterOfMass
 
@@ -636,6 +644,7 @@ When `margin_available` is false, support status is `UNKNOWN`. The numeric defau
 | `status` | `SupportStatus` | `SAFE` | Support status |
 | `min_safe_margin` | `double` | `0.0` | Minimum margin to the support rectangle, meters |
 | `stamp_ns` | `uint64_t` | `0` | Timestamp in nanoseconds |
+| `margin_available` | `bool` | `false` | Whether the support polygon margin is available |
 
 ### Home
 
@@ -679,15 +688,15 @@ Request for `move_joint_path`.
 | `body_tolerance` / `left_arm_tolerance` / `right_arm_tolerance` / `head_tolerance` | `double` | `0.0` | Same as [`JointMove`](#jointmove) |
 | `mode` / `duration` / `velocity` / `acceleration` / `jerk` / `wait_timeout` | `TimingMode` / `double` | `DEFAULT` / `0.0` | Shared timing parameters |
 
-### PoseMove
+### PoseMoveBySide
 
-Request for `move_pose`. This `PoseMove` belongs to `fabot::motion` and carries a whole-body pose, which is separate from the planar chassis `PoseMove`.
+Request for `move_pose`. This `PoseMoveBySide` belongs to `fabot::motion` and carries a whole-body pose with per-side arm end frames (the body always controls `body_link4`).
 
 | Field | Type | Default | Summary |
 |-------|------|---------|---------|
 | `target` | `std::unique_ptr<WholeBodyPoseTarget>` | `nullptr` | Whole-body pose goal |
-| `end_frame` | `std::string` | `""` | Empty selects the current TCP or the flange |
-| `position_tolerance` / `orientation_tolerance` | `double` | `0.0` | Position (meters) and orientation arrival tolerances; `0` keeps the default |
+| `left_end_frame` / `right_end_frame` | `std::string` | `""` | Per-side controlled arm end; empty selects that side's active TCP or flange |
+| `position_tolerance` / `orientation_tolerance` | `double` | `0.0` | Position (meters) and orientation (radians) arrival tolerances; `0` keeps the default |
 | `left_arm_position_tolerance` / `left_arm_orientation_tolerance` / `right_arm_position_tolerance` / `right_arm_orientation_tolerance` / `body_position_tolerance` / `body_orientation_tolerance` | `double` | `0.0` | Per-part arrival. `0` uses the shared value. Orientation is radians. Body fields cannot be above 0 when no body target is set |
 | `mode` / `duration` / `velocity` / `acceleration` / `jerk` / `wait_timeout` | `TimingMode` / `double` | `DEFAULT` / `0.0` | Shared timing parameters |
 

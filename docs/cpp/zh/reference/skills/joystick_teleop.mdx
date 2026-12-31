@@ -3,7 +3,7 @@ title: 手柄遥操 JoystickTeleop
 status: draft
 description: 手柄遥操 通过两个同步命令启停技能，按键由机器人系统处理。
 owner: fabot-core
-updated: 2026-12-30
+updated: 2026-12-31
 ---
 
 import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
@@ -14,7 +14,7 @@ import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
   id="fabot_joystick_teleop"
   slots={['robot.skills().joystick_teleop()']}
   domain="motion"
-  version="1.2.0"
+  version="1.3.0"
   importPath="#include <fabot/skills.hpp>"
   summary="手柄遥操 通过两个同步命令启停技能，按键由机器人系统处理。"
   traits={[{ label: '2 Commands', kind: 'command' }, { label: 'status()', kind: 'property' }]}
@@ -57,14 +57,21 @@ if (joy.is_available()) {
 
 ### start
 
-<ApiMetaBar kind="command" timeout="5000 ms" />
+<ApiMetaBar kind="command" timeout="5000 ms" overloads="双重载" />
 
 ```cpp
 [[nodiscard]] ::fabot::types::Outcome start(
+    const std::string& temporary_binding = "",
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
+
+[[nodiscard]] ::fabot::types::Outcome start(
+    const ::fabot::joystick_teleop::StartOptions& request,
     std::chrono::milliseconds timeout = std::chrono::milliseconds{5000}) const;
 ```
 
-无需提供后端或模式。直接检查返回的 `Outcome`，不调用 `wait()`。
+无需提供后端或模式。直接检查返回的 `Outcome`，不调用 `wait()`。保留无参 `start()` 写法；显式构造请求体时，原 `fabot::types::Empty` 换为 `fabot::joystick_teleop::StartOptions`。
+
+1.2.0-beta.1 起（技能版本 1.3.0）· 支持通过[临时场景](../scenarios.md#enter)按需启动：以 `bind_to="skills/fabot_joystick_teleop"` 进入临时场景后，直接调用 `robot.skills().joystick_teleop().start(*job.binding)` 传入票据。热插拔和驱动切换会保留绑定，`stop()` 后自动回收。
 
 ### stop
 

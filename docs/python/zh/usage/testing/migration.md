@@ -9,6 +9,12 @@ updated: 2026-12-31
 
 1.1.0 是一次破坏性更新：状态模型、故障结构、方法名与配置接口都变了。本页给出旧→新对照、典型改造与一份可以直接在代码里搜的检查清单。版本号语义与升级步骤见 [版本配套](../../../robot-system/compatibility.md)。
 
+## 自 1.2.0-beta.2 之后
+
+- **双臂与全身分侧末端（破坏性变更）**：先升级服务端，再将 `arms`（`get_pose`、`servo_pose`、`move_pose`、`move_pose_relative`、`move_pose_path`、`move_pose_arc_by_points`、`move_pose_arc_by_center`）和 `motion`（`servo_pose`、`move_pose`）上共享的 `end_frame` 拆为 `left_end_frame` 和 `right_end_frame`；需共用时两侧传同名。旧服务端会拒绝新版请求且 SDK 不降级重发。
+- **双臂 `get_pose()` 默认值与反馈检查**：新版默认读取各侧活动 TCP（无工具时取法兰）；若需要法兰读数，读写两端显式传入 `left_end_frame="left_eef", right_end_frame="right_eef"`。任一侧尚无反馈时返回 `NotReady`。`arms.move_pose_relative` 与 `arms.move_pose_arc_by_center` 仅支持本侧法兰，传入其他末端报 `NotSupported`。
+- **手柄技能 1.3（1.2.0-beta.1）**：保留无参 `start()`，新增可选 `temporary_binding`；显式构造请求对象时将 `fabot.types.Empty` 换为 `fabot.joystick_teleop.StartOptions`。
+
 ## 自 1.2.0-alpha.4 起
 
 - 从旧部署和场景删除 `fabot_camera_sync`，保持相机出流，改用 [FrameAlign](../../reference/skills/frame_align.md) 的 `capture` 或 `bundles`。删除旧视图与录制配方，改用 `list_sources()` 和 `sources_json`。
@@ -16,7 +22,7 @@ updated: 2026-12-31
 
 ## 从 1.1.0 文档迁到当前开发线
 
-当前开发线（站点版本 1.2.0-alpha.5）相对 1.1.0 文档又改了一批名字。下表是破坏性改名；新增的 `info` / `urdf` / `frame_align` / `host` / `tf` 等见 [更新日志](../../changelog.md)。下文「从 1.0.x 到 1.1.0」的示例仍使用 1.1.0 的名字，接到当前开发线时按本表再改一次。
+当前开发线（站点版本 1.2.0-beta.2）相对 1.1.0 文档又改了一批名字。下表是破坏性改名；新增的 `info` / `urdf` / `frame_align` / `host` / `tf` 等见 [更新日志](../../changelog.md)。下文「从 1.0.x 到 1.1.0」的示例仍使用 1.1.0 的名字，接到当前开发线时按本表再改一次。
 
 | 1.1.0 文档 | 当前开发线 |
 |------------|------------|

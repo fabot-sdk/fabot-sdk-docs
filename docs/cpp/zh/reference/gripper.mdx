@@ -247,7 +247,7 @@ int main() {
 
 #### servo_position
 
-1.2.0-alpha.5 之后的开发版本 · 按实际关节单位发送夹爪位置。可写回 `get_joint()` 的实测位置，须在模型行程内。`servo_joint` 仍使用归一化值。
+1.2.0-beta.1 · 按实际关节单位发送夹爪位置。可写回 `get_joint()` 的实测位置，须在模型行程内。`servo_joint` 仍使用归一化值。
 
 ```cpp
 [[nodiscard]] double servo_position(
@@ -256,7 +256,7 @@ int main() {
 
 #### move_position
 
-1.2.0-alpha.5 之后的开发版本 · 按实际关节单位移动夹爪并等待到达。容差与目标同单位。`move_joint` 仍使用归一化值。
+1.2.0-beta.1 · 按实际关节单位移动夹爪并等待到达。容差与目标同单位。`move_joint` 仍使用归一化值。
 
 ```cpp
 [[nodiscard]] MovePositionOperation move_position(

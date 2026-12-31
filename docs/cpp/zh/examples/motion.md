@@ -2,7 +2,7 @@
 title: 运动示例
 status: draft
 owner: fabot-core
-updated: 2026-12-24
+updated: 2026-12-31
 ---
 
 # 运动示例
@@ -64,7 +64,7 @@ fabot::types::Pose3d left;
 left.qw = 1.0;
 fabot::types::Pose3d right = left;
 fabot::types::Pose3d body = left;
-robot.motion().servo_pose(left, right, body, "tool_tip");
+robot.motion().servo_pose(left, right, body, "left_tip", "right_tip");
 ```
 
 ## 相关

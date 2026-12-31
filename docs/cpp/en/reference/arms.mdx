@@ -40,7 +40,7 @@ flowchart LR
 
 - **Paired data and null pointers**: `left` / `right` on `DualJointState`, `DualJoints`, `DualPose`, and both arc targets are `std::unique_ptr`. Check them before use. The two sides of `get_joint()` share one timestamp.
 - **Coupling and admittance**: `ArmsMode::COUPLED` keeps the relative end pose captured when coupling is enabled. `INDEPENDENT` tracks each side on its own. `ImpedanceMode::DISABLED` returns to stiff position control. `LOW` and `HIGH` readback and gains depend on the driver. Check `get_impedance_state()` first.
-- **Frames and units**: `base_frame()` returns `arm_base`; an empty `frame_id` uses that base. An empty `end_frame` uses the active TCP, or the flange when no tool is mounted. Position is `m`, joint angles are `rad`, linear speed is `m/s`, angular speed is `rad/s`. Command timeouts are `std::chrono::milliseconds`. `duration` and `wait_timeout` are seconds (`double`). `pose_orientation_tolerance` is `1 - |dot(q, q_target)|`, not radians.
+- **Frames and units**: `base_frame()` returns `arm_base`; an empty `frame_id` uses that base. `get_pose`, `servo_pose`, `move_pose`, `move_pose_path`, and `move_pose_arc_by_points` take per-side `left_end_frame` and `right_end_frame` (split from the former shared `end_frame` after 1.2.0-beta.2; upgrade the server first); an empty side uses that arm's active TCP or flange. `move_pose_relative` and `move_pose_arc_by_center` only support each arm's flange (`""` or `left_eef` / `right_eef`); other frames return `NotSupported`. Position is `m`, joint angles are `rad`, linear speed is `m/s`, angular speed is `rad/s`. Command timeouts are `std::chrono::milliseconds`. `duration` and `wait_timeout` are seconds (`double`). `pose_orientation_tolerance` is a rotation angle in radians (default `0.635` rad).
 - **Call shape**: each Command has a convenience overload (`ArmsMode`, `double`, `DualPose`, …) and a request overload (`Mode`, `Float64`, `Impedance`, …). Operations take only `const Request&`. Handles expose `id()`, `get()`, `cancel()`, and `on_event(...)`. Channels push `std::variant<Frame, OperationError>` through `on_frame`.
 - Servo commands acquire `arms` for each frame. The response acknowledges dispatch. Queries do not take this resource.
 
@@ -125,13 +125,13 @@ int main() {
 |-------|------|-----------------|----------|-------------|
 | [`move_joint`](#move_joint) | <ApiBadge kind="operation" /> | — | `arms` | [`JointMove`](#jointmove) — Paired joint target |
 | [`move_joint_path`](#move_joint_path) | <ApiBadge kind="operation" /> | — | `arms` | [`JointPath`](#jointpath) — At least 2 waypoints |
-| [`move_pose`](#move_pose) | <ApiBadge kind="operation" /> | — | `arms` | [`PoseMove`](#posemove) — Absolute end poses |
-| [`move_pose_relative`](#move_pose_relative) | <ApiBadge kind="operation" /> | — | `arms` | [`PoseRelative`](#poserelative) — Relative increments |
-| [`move_pose_path`](#move_pose_path) | <ApiBadge kind="operation" /> | — | `arms` | [`PosePath`](#posepath) — End-pose waypoints |
+| [`move_pose`](#move_pose) | <ApiBadge kind="operation" /> | — | `arms` | [`PoseMoveBySide`](#posemovebyside) — Absolute end poses |
+| [`move_pose_relative`](#move_pose_relative) | <ApiBadge kind="operation" /> | — | `arms` | [`PoseRelativeBySide`](#poserelativebyside) — Relative increments (flanges only) |
+| [`move_pose_path`](#move_pose_path) | <ApiBadge kind="operation" /> | — | `arms` | [`PosePathBySide`](#posepathbyside) — End-pose waypoints |
 | [`move_linear`](#move_linear) | <ApiBadge kind="operation" /> | — | `arms` | MOVEJ · linear IK |
 | [`move_circle_ik`](#move_circle_ik) | <ApiBadge kind="operation" /> | — | `arms` | MOVEJ · circular IK |
-| [`move_pose_arc_by_points`](#move_pose_arc_by_points) | <ApiBadge kind="operation" /> | — | `arms` | [`PoseArcByPointsMove`](#posearcbypointsmove) — Three-point arc |
-| [`move_pose_arc_by_center`](#move_pose_arc_by_center) | <ApiBadge kind="operation" /> | — | `arms` | [`PoseArcByCenterMove`](#posearcbycentermove) — Center arc |
+| [`move_pose_arc_by_points`](#move_pose_arc_by_points) | <ApiBadge kind="operation" /> | — | `arms` | [`PoseArcByPointsMoveBySide`](#posearcbypointsmovebyside) — Three-point arc |
+| [`move_pose_arc_by_center`](#move_pose_arc_by_center) | <ApiBadge kind="operation" /> | — | `arms` | [`PoseArcByCenterMoveBySide`](#posearcbycentermovebyside) — Center arc (flanges only) |
 | [`joint`](#joint) / [`pose`](#pose) | <ApiBadge kind="channel" /> | — | — | `DualJointState` / `DualPose` — Two channels |
 | [`fault_changed`](#events) / [`lifecycle_changed`](#events) | <ApiBadge kind="event" /> | — | — | `FaultChangedEvent` / `LifecycleChangedEvent` — Platform events |
 | [`servo_joint`](#servo_joint) | <ApiBadge kind="command" /> | `3000 ms` | `arms` | Send one joint target |
@@ -163,23 +163,31 @@ Read both joint samples. Check `left` and `right` before use.
 
 #### get_pose
 
-<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="3 overloads" />
+
+Read both end poses. Feedback is required on both arms; otherwise `NotReady` is returned. Positional overloads accept either `frame_id` alone or both `left_end_frame` and `right_end_frame` together (preventing a legacy single-frame call from silently applying to the left arm only). Pass `""` for a side that should use its default end, or `"left_eef", "right_eef"` for explicit flange readings.
 
 ```cpp
 [[nodiscard]] ::fabot::arms::DualPose get_pose(
     const std::string& frame_id = "",
-    const std::string& end_frame = "",
     std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
 
 [[nodiscard]] ::fabot::arms::DualPose get_pose(
-    const ::fabot::types::PoseQuery& request,
+    const std::string& frame_id,
+    const std::string& left_end_frame,
+    const std::string& right_end_frame,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+
+[[nodiscard]] ::fabot::arms::DualPose get_pose(
+    const ::fabot::arms::DualPoseQuery& request,
     std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
 ```
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `frame_id` | `const std::string&` | `""` | Reference frame. Empty uses `arm_base` |
-| `end_frame` | `const std::string&` | `""` | Controlled end. Empty uses the TCP or the flange |
+| `left_end_frame` | `const std::string&` | `""` | Left controlled end. Empty uses the left active TCP or flange |
+| `right_end_frame` | `const std::string&` | `""` | Right controlled end. Empty uses the right active TCP or flange |
 | `timeout` | `std::chrono::milliseconds` | `1000 ms` | Call timeout |
 
 **Returns**: [`DualPose`](#dualpose)
@@ -324,7 +332,7 @@ const double default_s = robot.arms().get_default_duration();
 
 <ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
 
-Replace the arrival thresholds and return the applied values. The write stays in memory. The orientation default is `0.635`, measured as `1 - |dot(q, q_target)|`.
+Replace the arrival thresholds and return the applied values. The write stays in memory. The orientation default is `0.635` rad (rotation angle).
 
 ```cpp
 [[nodiscard]] ::fabot::arms::ArrivalThresholds set_arrival_thresholds(
@@ -378,7 +386,9 @@ A write requires `HOLD`. The first three axes are in `(0, 3000]`; the last three
 
 #### servo_pose
 
-<ApiMetaBar kind="command" timeout="1000 ms" overloads="2 overloads" />
+<ApiMetaBar kind="command" timeout="1000 ms" overloads="4 overloads" />
+
+Pass both `left_end_frame` and `right_end_frame` when specifying end frames (`""` uses that side's default TCP or flange). When both are omitted or empty, the original `DualPose` request is sent; specifying either side sends `DualPoseServoBySide`, which older servers reject without fallback. `servo_pose(request, {})` still treats `{}` as the timeout.
 
 ```cpp
 [[nodiscard]] ::fabot::arms::DualPose servo_pose(
@@ -391,12 +401,18 @@ A write requires `HOLD`. The first three axes are in `(0, 3000]`; the last three
     std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
 
 [[nodiscard]] ::fabot::arms::DualPose servo_pose(
-    const ::fabot::arms::DualPose& request,
-    const std::string& end_frame,
-    std::chrono::milliseconds timeout) const;
-```
+    const ::fabot::types::Pose3d& left,
+    const ::fabot::types::Pose3d& right,
+    const std::string& left_end_frame,
+    const std::string& right_end_frame,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
 
-An empty `end_frame` sends the original request. `servo_pose(request, {})` still treats `{}` as the timeout.
+[[nodiscard]] ::fabot::arms::DualPose servo_pose(
+    const ::fabot::arms::DualPose& request,
+    const std::string& left_end_frame,
+    const std::string& right_end_frame,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{1000}) const;
+```
 
 ### Motion Operations
 
@@ -440,33 +456,33 @@ Provide at least two waypoints. The current joints connect to the first waypoint
 <ApiMetaBar kind="operation" resource="arms · queue" cancellable />
 
 ```cpp
-[[nodiscard]] MovePoseOperation move_pose(const ::fabot::arms::PoseMove& request) const;
+[[nodiscard]] MovePoseOperation move_pose(const ::fabot::arms::PoseMoveBySide& request) const;
 ```
 
-**Parameter**: [`PoseMove`](#posemove) · **Returns**: `MovePoseOperation`
+**Parameter**: [`PoseMoveBySide`](#posemovebyside) · **Returns**: `MovePoseOperation`
 
 #### move_pose_relative
 
 <ApiMetaBar kind="operation" resource="arms · queue" cancellable />
 
-`request.target` is a paired increment from the current ends. Under `COUPLED`, the relative pose captured at enable time is still held.
+`request.target` is a paired increment from the current ends. Only each arm's flange is supported (`""` or `left_eef` / `right_eef`); other end frames return `NotSupported`. Under `COUPLED`, the relative pose captured at enable time is still held.
 
 ```cpp
 [[nodiscard]] MovePoseRelativeOperation move_pose_relative(
-    const ::fabot::arms::PoseRelative& request) const;
+    const ::fabot::arms::PoseRelativeBySide& request) const;
 ```
 
-**Parameter**: [`PoseRelative`](#poserelative) · **Returns**: `MovePoseRelativeOperation`
+**Parameter**: [`PoseRelativeBySide`](#poserelativebyside) · **Returns**: `MovePoseRelativeOperation`
 
 #### move_pose_path
 
 <ApiMetaBar kind="operation" resource="arms · queue" cancellable />
 
 ```cpp
-[[nodiscard]] MovePosePathOperation move_pose_path(const ::fabot::arms::PosePath& request) const;
+[[nodiscard]] MovePosePathOperation move_pose_path(const ::fabot::arms::PosePathBySide& request) const;
 ```
 
-**Parameter**: [`PosePath`](#posepath) · **Returns**: `MovePosePathOperation`
+**Parameter**: [`PosePathBySide`](#posepathbyside) · **Returns**: `MovePosePathOperation`
 
 #### move_linear
 
@@ -502,14 +518,14 @@ The start is the current pose, then `via`, then `end`.
 
 ```cpp
 [[nodiscard]] MovePoseArcByPointsOperation move_pose_arc_by_points(
-    const ::fabot::arms::PoseArcByPointsMove& request) const;
+    const ::fabot::arms::PoseArcByPointsMoveBySide& request) const;
 ```
 
-**Parameter**: [`PoseArcByPointsMove`](#posearcbypointsmove) · **Returns**: `MovePoseArcByPointsOperation`
+**Parameter**: [`PoseArcByPointsMoveBySide`](#posearcbypointsmovebyside) · **Returns**: `MovePoseArcByPointsOperation`
 
 #### move_pose_arc_by_center
 
-Pose feedback must be at most 0.5 s old on both arms, including a stationary arm. Each moving arm must start off the rotation axis. Omitting `end_orientation` preserves the initial orientation at dispatch.
+Pose feedback must be at most 0.5 s old on both arms, including a stationary arm. Each moving arm must start off the rotation axis. Omitting `end_orientation` preserves the initial orientation at dispatch. Only each moving side's flange is supported (`""` or `left_eef` / `right_eef`); other end frames return `NotSupported`.
 
 <ApiMetaBar kind="operation" resource="arms · queue" cancellable />
 
@@ -517,16 +533,16 @@ The center is located by `center.frame_id`.
 
 ```cpp
 [[nodiscard]] MovePoseArcByCenterOperation move_pose_arc_by_center(
-    const ::fabot::arms::PoseArcByCenterMove& request) const;
+    const ::fabot::arms::PoseArcByCenterMoveBySide& request) const;
 ```
 
-**Parameter**: [`PoseArcByCenterMove`](#posearcbycentermove) · **Returns**: `MovePoseArcByCenterOperation`
+**Parameter**: [`PoseArcByCenterMoveBySide`](#posearcbycentermovebyside) · **Returns**: `MovePoseArcByCenterOperation`
 
 ### Controller targets and motion
 
 #### servo_joint
 
-1.2.0-alpha.5 · Send one joint target. The first frame checks mode and servo settings. Subsequent frames reuse the mode. When updates stop, the system requests HOLD and restores interpolation settings. Verify arrival separately from the command acknowledgment.
+1.2.0-alpha.5 · Send one joint target (requires a servo-capable backend). The first frame checks mode and servo settings. Subsequent frames reuse the mode. When updates stop, the system requests HOLD and restores interpolation settings. Verify arrival separately from the command acknowledgment.
 
 ```cpp
 [[nodiscard]] ::fabot::arms::DualJoints servo_joint(
@@ -537,7 +553,7 @@ Pair `names` with `positions` from the same `get_joint()` sample for each chain.
 
 #### get_target_pose
 
-Development builds after 1.2.0-alpha.5 · Read the latest pose target published by the controller. Use `get_pose()` for measurements. The target carries no request ID and cannot establish who sent it or confirm arrival.
+1.2.0-beta.1 · Read the latest pose target published by the controller. Use `get_pose()` for measurements. The target carries no request ID and cannot establish who sent it or confirm arrival.
 
 ```cpp
 [[nodiscard]] ::fabot::arms::DualPose get_target_pose(
@@ -546,7 +562,7 @@ Development builds after 1.2.0-alpha.5 · Read the latest pose target published 
 
 #### get_impedance_state
 
-Development builds after 1.2.0-alpha.5 · Read driver, raw mode, shared control flag and available stiffness and damping. Check capability flags before selecting a mode. Marvin `JOINT` preserves gains. `LOW` and `HIGH` change the first three stiffness entries. Keep Marvin’s seven Cartesian gains separate from Rokae’s six stiffness values.
+1.2.0-beta.1 · Read driver, raw mode, shared control flag and available stiffness and damping. Check capability flags before selecting a mode. Marvin `JOINT` preserves gains; `LOW` and `HIGH` change the first three stiffness entries; `CARTESIAN`, `PD`, and `MARVIN_CARTESIAN` require matching driver capability flags. Keep Marvin’s seven Cartesian gains separate from Rokae’s six stiffness values.
 
 ```cpp
 [[nodiscard]] ::fabot::arms::ImpedanceState get_impedance_state(
@@ -679,7 +695,7 @@ Request for `set_brake`. Field `open`, default `false`.
 |-------|------|---------|-------------|
 | `joint_tolerance` | `double` | `0.02` | Joint tolerance (rad) |
 | `pose_position_tolerance` | `double` | `0.02` | Position tolerance (m) |
-| `pose_orientation_tolerance` | `double` | `0.635` | Orientation tolerance, `1 - \|dot(q, q_target)\|` |
+| `pose_orientation_tolerance` | `double` | `0.635` | Orientation tolerance (rotation angle in radians) |
 | `wait_timeout` | `double` | `5.0` | Extra arrival wait (s) |
 
 ### JointMove
@@ -700,42 +716,50 @@ Request for `set_brake`. Field `open`, default `false`.
 | `left_tolerance` / `right_tolerance` | `double` | `0.0` | Same as [`JointMove`](#jointmove) |
 | `mode` / `duration` / `wait_timeout` / `velocity` / `acceleration` / `jerk` | see above | `DEFAULT` / `0.0` | Shared timing fields |
 
-### PoseMove
+### DualPoseQuery
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `frame_id` | `std::string` | `""` | Reference frame. Empty uses `arm_base` |
+| `left_end_frame` | `std::string` | `""` | Left controlled end. Empty uses the left active TCP or flange |
+| `right_end_frame` | `std::string` | `""` | Right controlled end. Empty uses the right active TCP or flange |
+
+### PoseMoveBySide
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `target` | `std::unique_ptr<DualPose>` | null | Absolute poses for both ends |
-| `end_frame` | `std::string` | `""` | Controlled end |
-| `position_tolerance` / `orientation_tolerance` | `double` | `0.0` | Position (m) and orientation tolerance. `0` uses the default |
+| `left_end_frame` / `right_end_frame` | `std::string` | `""` | Per-side controlled end. Empty uses that arm's active TCP or flange |
+| `position_tolerance` / `orientation_tolerance` | `double` | `0.0` | Position (m) and orientation tolerance (rad). `0` uses the default |
 | `left_position_tolerance` / `left_orientation_tolerance` / `right_position_tolerance` / `right_orientation_tolerance` | `double` | `0.0` | Per-arm arrival. `0` uses the shared value. Per-arm orientation is a rotation angle in radians |
 | `mode` / `duration` / `wait_timeout` / `velocity` / `acceleration` / `jerk` | see above | `DEFAULT` / `0.0` | Shared timing fields |
 
-### PoseRelative
+### PoseRelativeBySide
 
-Fields match [`PoseMove`](#posemove). `target` is an increment from the current ends.
+Fields match [`PoseMoveBySide`](#posemovebyside). `target` is an increment from the current ends. `left_end_frame` / `right_end_frame` support each side's flange only (`""` or `left_eef` / `right_eef`).
 
-### PosePath
+### PosePathBySide
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `waypoints` | `std::vector<std::unique_ptr<DualPose>>` | empty | At least 2 waypoints, each may carry `frame_id` |
-| `end_frame` / `position_tolerance` / `orientation_tolerance` | `std::string` / `double` | `""` / `0.0` | Same as [`PoseMove`](#posemove), including per-side tolerances |
+| `left_end_frame` / `right_end_frame` / `position_tolerance` / `orientation_tolerance` | `std::string` / `double` | `""` / `0.0` | Same as [`PoseMoveBySide`](#posemovebyside), including per-side tolerances |
 | `mode` / `duration` / `wait_timeout` / `velocity` / `acceleration` / `jerk` | see above | `DEFAULT` / `0.0` | Shared timing fields |
 
-### PoseArcByPointsMove
+### PoseArcByPointsMoveBySide
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `target` | `std::unique_ptr<DualPoseArcByPoints>` | null | Paired three-point arcs |
-| `end_frame` / `position_tolerance` / `orientation_tolerance` | `std::string` / `double` | `""` / `0.0` | Same as [`PoseMove`](#posemove), including per-side tolerances |
+| `left_end_frame` / `right_end_frame` / `position_tolerance` / `orientation_tolerance` | `std::string` / `double` | `""` / `0.0` | Same as [`PoseMoveBySide`](#posemovebyside), including per-side tolerances |
 | `mode` / `duration` / `wait_timeout` / `velocity` / `acceleration` / `jerk` | see above | `DEFAULT` / `0.0` | Shared timing fields |
 
-### PoseArcByCenterMove
+### PoseArcByCenterMoveBySide
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `target` | `std::unique_ptr<DualPoseArcByCenter>` | null | Paired center arcs |
-| `end_frame` / `position_tolerance` / `orientation_tolerance` | `std::string` / `double` | `""` / `0.0` | Same as [`PoseMove`](#posemove), including per-side tolerances |
+| `left_end_frame` / `right_end_frame` / `position_tolerance` / `orientation_tolerance` | `std::string` / `double` | `""` / `0.0` | Flange only per moving side; tolerances same as [`PoseMoveBySide`](#posemovebyside) |
 | `mode` / `duration` / `wait_timeout` / `velocity` / `acceleration` / `jerk` | see above | `DEFAULT` / `0.0` | Shared timing fields |
 
 ## Status, Faults & Resources

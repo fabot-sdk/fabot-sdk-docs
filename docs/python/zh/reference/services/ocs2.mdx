@@ -1,9 +1,9 @@
 ---
 title: 运控服务 Ocs2
 status: draft
-description: 运控服务的启停与启动配置。入口 robot.services.ocs2。配置域 launch，下一次启动才生效。
+description: 运控服务的启停、启动配置与场景调参。入口 robot.services.ocs2。配置域 launch 与 tuning，均在下一次启动运控时生效。
 owner: fabot-core
-updated: 2026-12-30
+updated: 2026-12-31
 ---
 
 import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
@@ -16,7 +16,7 @@ import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
   domain="—"
   version="1.2.0"
   importPath="from fabot.services.ocs2 import Ocs2Config, LaunchConfig"
-  summary="Ocs2ServiceHandle 只做进程启停和 launch 配置读写。没有图查询或运动命令。"
+  summary="Ocs2ServiceHandle 负责进程启停，以及 launch 启动配置与 tuning 场景调参读写。没有图查询或运动命令。"
   traits={[
     { label: '进程控制', kind: 'command' },
     { label: '启动配置', kind: 'property' },
@@ -29,12 +29,14 @@ import { ApiBadge, ApiHeader, ApiMetaBar } from '@theme';
 
 ```mermaid
 flowchart LR
-    Cfg["launch 配置域\nget_config / set_config / edit_config"] --> Next["下次进程启动生效"]
+    Cfg["launch / tuning 配置域\nget_config / set_config / edit_config"] --> Next["下次进程启动生效"]
     Proc["进程控制\nstart / stop / restart / status"] --> Next
     Next --> Ctrl["OCS2 运控进程"]
 ```
 
-配置域只有 `launch`。它描述下一次启动时怎么拉起运控：版本、由谁启动、控制模式、机型、硬件、图形以及末端。`set_config()` 成功只表示配置已保存，要 `restart()` 之后的新进程才按新配置启动。
+配置域包含 `launch`（启动方式：版本、拉起方式、控制模式、机型、硬件、图形与末端）与 1.2.0-beta.2 之后新增的 `tuning`（随场景保存、切换与还原的运控调参，隔离本机连接与标定）。`set_config()` 成功只表示配置已保存，要 `restart()` 之后的新进程才按新配置启动。
+
+受管启动时，参数按「机型预设 → 本机差异 `robot.local.yaml` → 机型覆盖档 `profiles/<name>.yaml` → 已应用的 `fabot_ocs2.tuning`」顺序合并，数组与标量以后一层为准。
 
 枚举的当前取值列在下面。增删以 `Ocs2Config.field_options()` 为准，不要把列表写死在业务代码里。
 
@@ -125,7 +127,7 @@ get_config() -> Ocs2Config
 set_config(config: Ocs2Config, *, only_domains=None) -> Ocs2Config
 ```
 
-域只有 `launch`。冲突抛 `ConfigurationConflict`。
+配置域包括 `launch` 与 `tuning`。冲突抛 `ConfigurationConflict`。
 
 ### edit_config
 
@@ -152,7 +154,20 @@ with robot.services.ocs2.edit_config() as cfg:
 
 ### Ocs2Config
 
-`SERVICE_ID` 为 `fabot_ocs2`。唯一字段是 `launch`（`LaunchConfig`）。
+`SERVICE_ID` 为 `fabot_ocs2`。包含 `launch`（`LaunchConfig`）与 1.2.0-beta.2 之后新增的 `tuning`（`TuningConfig`，场景运控调参；空数组表示沿用本机与覆盖档设置）。
+
+### TuningConfig
+
+1.2.0-beta.2 之后新增 · 可通过场景版本保存、切换、还原，也可在[临时场景](../scenarios.md#enter)中覆盖（`restart` 生效方式，须单独确认并重启运控）。空数组沿用本机设置，标量覆盖传单元素数组；有调参时 `model` 必须与本机机型一致（不切换机型）。
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `model` | `str` | `""` | 适用机型；存在调参时必须与本机机型匹配 |
+| `home_1` / `home_2` | `list[float]` | `[]` | 躯干初始姿态 1 / 2（按机型填整组数值） |
+| `joint_k_gains` / `joint_d_gains` | `list[float]` | `[]` | 关节刚度 / 关节阻尼 |
+| `cart_k_gains` / `cart_d_gains` | `list[float]` | `[]` | 笛卡尔刚度 / 笛卡尔阻尼 |
+| `inex_left_joint_stiffness` / `inex_right_joint_stiffness` | `list[float]` | `[]` | INEX 左 / 右臂关节刚度 |
+| `inex_servo_lookahead_s` / `inex_servo_damping_ratio` / `inex_servo_ff_filter_tau_s` / `inex_servo_ff_gain` / `inex_servo_jerk_deg_s3` / `inex_servo_max_vel_deg_s` / `inex_servo_max_acc_deg_s2` | `list[float]` | `[]` | INEX 伺服参数（单个数值填 1 元素列表，留空继承本机值） |
 
 ### LaunchConfig
 

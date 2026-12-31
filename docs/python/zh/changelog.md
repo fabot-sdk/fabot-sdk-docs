@@ -11,15 +11,54 @@ updated: 2026-12-31
 
 顶栏版本下拉可切换各版本对应的文档；某个历史版本的更新日志只包含到该版本为止的条目。
 
-## 1.2.0-alpha.5 之后（开发中）
+## 1.2.0-beta.2 之后（开发中）
 
 2026-12-31
 
 ### 新增
 
-- [临时场景](./reference/scenarios.md#enter) 支持按实例申请和释放模块，机载 VR 采集可绑定实例。首次安装自动关联默认场景。
-- [帧对齐](./reference/skills/frame_align.md#framealignconfig) 可手动选择通道、锚点与必选项。录制前检查相机绑定和通道选择。
-- [全身运动](./reference/motion.md#move_joint_trajectory) 新增具名关节轨迹和底座控制。补充控制器目标查询、驱动阻抗状态和夹爪物理位置接口。
+- [双臂](./reference/arms.md)（`get_pose`、`servo_pose`、`move_pose`、`move_pose_relative`、`move_pose_path`、`move_pose_arc_by_points`、`move_pose_arc_by_center`）与[全身运动](./reference/motion.md)（`servo_pose`、`move_pose`）支持分别指定左右末端 `left_end_frame` 与 `right_end_frame`。
+- [运控服务](./reference/services/ocs2.md)新增 `tuning` 配置域，支持在模块配置与场景版本中保存、切换和还原场景运控调参（隔离本机连接与标定）。
+- [场景管理](./reference/scenarios.md)按模块配置声明生成临时可改字段目录，新增内置 VR 遥操场景（`current().builtins["vr_teleop"]`）与 [VR 遥操](./reference/skills/vr_teleop.md) `preset` 会话预设域（`translation_scale`、`rotation_scale`、`sample_timeout_ms`）。
+- [数据集录制](./reference/skills/dataset_record.md)在自动对齐时支持按需选录胸部（`chest_camera/color`）和腰部（`waist_camera/color`）彩色相机（默认关闭）；录制工作台默认展开录制设置并前台自动监听原版 VR 录制组合键。
+
+### 变更与兼容性
+
+- **破坏性变更**　先升级服务端，再将 `arms` 与 `motion` 原共享 `end_frame` 拆为 `left_end_frame` 与 `right_end_frame`。新版 `arms.get_pose()` 默认读取各侧活动 TCP（无工具时取法兰），需要法兰读数时显式传入 `left_end_frame="left_eef", right_end_frame="right_eef"`；任一侧缺反馈返回 `NotReady`。`arms.move_pose_relative` 与 `arms.move_pose_arc_by_center` 仅支持本侧法兰，传入其他末端报 `NotSupported`。详见[迁移指引](./usage/testing/migration.md)。
+
+### 修复
+
+- 恢复双臂关节目标（`command_target`）优先采集控制器位置命令并在断流超过 100 ms 后拒绝用反馈补帧；开录缺帧等待一个采集超时窗口后返回 `NotReady`（`sources_not_ready`）并提示缺失源，控制台支持一键取消勾选缺失目标。
+- 优化控制台弱网显示与运动控制面板短暂反馈异常后的草稿保留和复核，减少遥操快捷键与实时反馈闪烁。
+
+## 1.2.0-beta.2
+
+2026-12-31
+
+### 新增
+
+- [机器人系统运维](../robot-system/operations.md)新增 `fabot motion start [--with-deps]` 与 `fabot motion stop [--cascade]`，复用模块控制启停本机运控。
+- 控制台固定展开双臂参数与标定，支持整组 JSON 复制与校验粘贴。
+
+### 修复
+
+- [躯干](./reference/body.md)在全身控制（WBC）下执行 `move_joint` / `move_joint_path` 从 OCS2 经 HOLD 切换到 MOVEJ 时，到位后自动恢复被控制器重置的原躯干模式。
+- 运控接口按后端能力判断支持情况（区分协议不支持、控制器不匹配与反馈缺失）。
+- 修复控制台在运控存在下游依赖模块时无法确认级联停止的问题。
+
+## 1.2.0-beta.1
+
+2026-12-31
+
+### 新增
+
+- [临时场景](./reference/scenarios.md#enter)支持按实例申请和释放模块，[机载 VR 3.14](./reference/skills/vr_teleop.md)、[手柄遥操 1.3](./reference/skills/joystick_teleop.md)与[数据集录制 6.1](./reference/skills/dataset_record.md)均支持独立自动回收绑定（`current().temporary_bindings`）。首次安装自动关联默认场景。
+- [帧对齐 2.1](./reference/skills/frame_align.md#framealignconfig)可手动选择通道、锚点与必选项。录制前检查相机绑定和通道选择。
+- [全身运动](./reference/motion.md#move_joint_trajectory)新增具名关节轨迹和底座控制。补充控制器目标查询、驱动阻抗状态和夹爪物理位置接口。
+
+### 变更与兼容性
+
+- [手柄遥操 1.3](./reference/skills/joystick_teleop.md#start)保留无参 `start()`，新增可选 `temporary_binding`；显式构造请求对象时由 `Empty` 改为 `StartOptions`。
 
 ### 修复
 

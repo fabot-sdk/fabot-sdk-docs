@@ -258,7 +258,7 @@ move_joint(
 
 #### servo_position
 
-Development builds after 1.2.0-alpha.5 · Send a physical gripper position within model travel. Use this for positions read from `get_joint()`. `servo_joint` still takes normalized values.
+1.2.0-beta.1 · Send a physical gripper position within model travel. Use this for positions read from `get_joint()`. `servo_joint` still takes normalized values.
 
 ```python
 servo_position(value: float, *, timeout_ms: int = 1000) -> float
@@ -266,7 +266,7 @@ servo_position(value: float, *, timeout_ms: int = 1000) -> float
 
 #### move_position
 
-Development builds after 1.2.0-alpha.5 · Move the gripper to a physical position and monitor arrival. Tolerance uses the same unit. `move_joint` still takes normalized values.
+1.2.0-beta.1 · Move the gripper to a physical position and monitor arrival. Tolerance uses the same unit. `move_joint` still takes normalized values.
 
 ```python
 move_position(target: float, *, tolerance: float = 0.0, wait_timeout: float = 0.0) -> MovePositionOperation

@@ -10,6 +10,11 @@ updated: 2026-12-31
 
 两套 SDK 同源同版本，类型名与方法名大体一致，可以直接把 Python 的页面当参照读。但有几处是**有意不同**的，从 Python 迁过来时必须知道。
 
+## 自 1.2.0-beta.2 之后
+
+- **双臂与全身分侧末端（破坏性变更）**：先升级服务端，再将 `arms` 与 `motion` 的共享 `end_frame` 拆为 `left_end_frame` / `right_end_frame`。C++ 查询请求换用 `fabot::arms::DualPoseQuery`（位置重载为 `get_pose(frame_id)` 或 `get_pose(frame_id, left_end_frame, right_end_frame)`），双臂与全身位姿运动请求结构体追加 `BySide`（如 `fabot::arms::PoseMoveBySide`、`fabot::motion::PoseMoveBySide`），`servo_pose` 指定末端时按左、右顺序传两个字符串。新版 `arms().get_pose()` 默认读各侧活动 TCP，需法兰读数时显式传 `"left_eef", "right_eef"`；任一侧缺反馈返回 `NotReady`。
+- **手柄技能 1.3（1.2.0-beta.1）**：保留无参 `start()`，新增 `start(*job.binding)` 与 `fabot::joystick_teleop::StartOptions` 请求体重载（替代 `fabot::types::Empty`）。
+
 ## 自 1.2.0-alpha.4 起
 
 - 从旧部署和场景删除 `fabot_camera_sync`，保持相机出流，改用 [FrameAlign](../../reference/skills/frame_align.md) 的 `capture` 或 `bundles`。删除旧视图与录制配方，改用 `list_sources()` 和 `sources_json`。
